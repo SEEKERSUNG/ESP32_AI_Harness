@@ -12,6 +12,23 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(64, Config(root).get("max_turns"))
 
+    def test_wifi_txpower_defaults_to_10_dbm(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(10, Config(root).get("wifi_txpower_dbm"))
+
+    def test_wifi_txpower_is_clamped_to_driver_range(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text(
+                json.dumps({"wifi_txpower_dbm": 40}), encoding="utf-8")
+            self.assertEqual(20, Config(root).get("wifi_txpower_dbm"))
+            path.write_text(
+                json.dumps({"wifi_txpower_dbm": 1}), encoding="utf-8")
+            self.assertEqual(2, Config(root).get("wifi_txpower_dbm"))
+            path.write_text(
+                json.dumps({"wifi_txpower_dbm": "high"}), encoding="utf-8")
+            self.assertEqual(10, Config(root).get("wifi_txpower_dbm"))
+
     def test_round_trip_and_secret_separation(self):
         with tempfile.TemporaryDirectory() as root:
             config = Config(root)

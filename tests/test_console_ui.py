@@ -500,6 +500,18 @@ class ApplicationConstructionTests(unittest.TestCase):
             self.assertEqual(0, app.background_seq)
             self.assertFalse(app.background_active())
 
+    def test_network_uses_configured_wifi_txpower(self):
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch("harness.console.SerialUI",
+                            lambda _feed: FakeSerial()):
+                app = Application(
+                    root=root,
+                    config=DummyConfig(
+                        web_enabled=False, wifi_txpower_dbm=15),
+                    supervisor=QuietSupervisor(),
+                )
+            self.assertEqual(15, app.network._txpower)
+
     def test_main_executor_observes_web_stop_request(self):
         with tempfile.TemporaryDirectory() as root:
             with mock.patch("harness.console.SerialUI",

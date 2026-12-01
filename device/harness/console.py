@@ -551,7 +551,10 @@ class Application:
         self._serial_ui = SerialUI(self.idle)
         self.ui = UIRouter(self._serial_ui)
         self.board = Board()
-        self.network = network or Network(self.feed)
+        self.network = network or Network(
+            self.feed,
+            txpower=self.config.get("wifi_txpower_dbm", 10),
+        )
         self.network.feed = self.feed
         self.time_sync = TimeSync(self.config, self.network)
         self.http = http or HttpClient(self.feed)
@@ -3163,6 +3166,10 @@ class Application:
             network.get("ap_ip", "") or "-"))
         if network.get("last_error"):
             self.ui.line("Wi-Fi error: %s" % network["last_error"])
+        reader = getattr(self.network, "txpower", None)
+        txpower = reader() if reader is not None else None
+        if txpower is not None:
+            self.ui.line("Wi-Fi TX power: %s dBm" % txpower)
         self.ui.line("Web console: %s; %s" % (
             "enabled" if self.config.get("web_enabled", True) else "disabled",
             ", ".join(self.web_urls()) or "no URL"))

@@ -33,9 +33,11 @@ class FakeWLAN:
         self.internal_state_errors = 0
         self.disconnect_keeps_connecting = False
         self.essid_error = False
+        self.txpower_error = False
         self.connect_calls = 0
         self.disconnect_calls = 0
         self.config_calls = []
+        self._txpower = 20
 
     def active(self, value=None):
         if value is None:
@@ -83,14 +85,20 @@ class FakeWLAN:
 
     def config(self, key=None, **kwargs):
         if kwargs:
+            if self.txpower_error and "txpower" in kwargs:
+                raise OSError("txpower unsupported")
             self.config_calls.append(kwargs)
             if "essid" in kwargs:
                 self._essid = kwargs["essid"]
+            if "txpower" in kwargs:
+                self._txpower = kwargs["txpower"]
             return None
         if key == "essid":
             if self.essid_error:
                 raise OSError("essid unavailable")
             return self._essid
+        if key == "txpower":
+            return self._txpower
         return None
 
     def ifconfig(self, value=None):
@@ -164,6 +172,33 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual("home", status["sta_ssid"])
         self.assertEqual("apsta", status["mode"])
         self.assertEqual(5, status["ap_off_in_s"])
+        self.assertEqual(1, self.sta.connect_calls)
+
+    def test_connect_applies_default_txpower(self):
+        with mock.patch("harness.device._sleep_ms", lambda _ms: None):
+            self.network.connect("home", "pw", timeout=0)
+        self.assertIn({"txpower": 10}, self.sta.config_calls)
+        self.assertEqual(10, self.network.txpower())
+
+    def test_connect_applies_configured_txpower(self):
+        network = Network(
+            feed=lambda: None,
+            wlan_factory=self.radios,
+            unique_id=lambda: b"\xaa\xbb\xcc\xdd",
+            auth_mode=4,
+            clock=self.clock,
+            txpower=17,
+        )
+        with mock.patch("harness.device._sleep_ms", lambda _ms: None):
+            network.connect("home", "pw", timeout=0)
+        self.assertIn({"txpower": 17}, self.sta.config_calls)
+        self.assertEqual(17, network.txpower())
+
+    def test_connect_ignores_unsupported_txpower(self):
+        self.sta.txpower_error = True
+        with mock.patch("harness.device._sleep_ms", lambda _ms: None):
+            status = self.network.connect("home", "pw", timeout=0)
+        self.assertTrue(status["connected"])
         self.assertEqual(1, self.sta.connect_calls)
 
     def test_connect_failure_records_error(self):

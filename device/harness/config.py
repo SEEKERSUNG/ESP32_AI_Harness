@@ -139,6 +139,9 @@ DEFAULTS = {
     "ap_fallback_enabled": True,
     "wifi_lost_grace_ms": 30000,
     "wifi_reconnect_interval": 60000,
+    # Some boards cannot associate at the firmware's 20 dBm default because of
+    # a marginal antenna, so the harness connects at 10 dBm unless raised.
+    "wifi_txpower_dbm": 10,
     "web_setup_ap_only": True,
 }
 
@@ -296,6 +299,8 @@ class Config:
             ("background_max_jobs", 4, 1, 4),
             ("background_max_records", 8, 2, 16),
             ("background_thread_stack_kb", 32, 8, 64),
+            # ESP-IDF accepts 2-21 dBm; keep one step below its maximum.
+            ("wifi_txpower_dbm", 10, 2, 20),
         ):
             try:
                 value = int(self.values.get(name, default))

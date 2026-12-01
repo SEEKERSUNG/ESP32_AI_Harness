@@ -126,8 +126,12 @@ class Board:
 
 class Network:
     def __init__(self, feed=None, wlan_factory=None, unique_id=None,
-                 auth_mode=None, clock=None):
+                 auth_mode=None, clock=None, txpower=10):
         self.feed = feed or (lambda: None)
+        # Some boards ship with a marginal antenna that cannot associate at the
+        # firmware default of 20 dBm. 10 dBm is the compatibility default;
+        # config.json may raise it up to 20 for boards with a good antenna.
+        self._txpower = txpower
         self._time_synced = False
         self._time_synced_ms = None
         self._time_syncing = False
@@ -195,6 +199,29 @@ class Network:
             except ValueError:
                 return ""
         return value or ""
+
+    def _apply_txpower(self, wlan):
+        """Limit the STA transmit power before connecting.
+
+        The ESP32 default of 20 dBm fails to associate on boards with a poor
+        antenna, so the harness requests a lower budget on every connection.
+        Ports or drivers without the ``txpower`` option keep their own default
+        instead of failing the connection.
+        """
+        value = self._txpower
+        if value is None:
+            return
+        try:
+            wlan.config(txpower=value)
+        except Exception:
+            pass
+
+    def txpower(self):
+        """Return the driver's current STA TX power, or None if unavailable."""
+        try:
+            return self._wlan("sta").config("txpower")
+        except Exception:
+            return None
 
     def _wlan_reason(self, wlan):
         """Return (constant name, human text) for WLAN.status(), if available."""
@@ -413,6 +440,7 @@ class Network:
         try:
             wlan = self._wlan("sta")
             wlan.active(True)
+            self._apply_txpower(wlan)
             started_connected = bool(wlan.isconnected())
             established = False
             current_ssid = ""

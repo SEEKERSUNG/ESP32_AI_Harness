@@ -226,6 +226,7 @@ question, response, code, background, execution, skill, feedback, done, error
 | `ap_fallback_enabled` | `true` | Wi-Fi 丢失后自动开 AP |
 | `wifi_lost_grace_ms` | `30000` | 断线多久后开 AP |
 | `wifi_reconnect_interval` | `60000` | STA 重试间隔 |
+| `wifi_txpower_dbm` | `10` | STA 发射功率（dBm，2–20）；降低可提升天线不良板子的连通性 |
 | `web_setup_ap_only` | `true` | 首次设置仅接受 AP 客户端 |
 | `ntp_server` | `pool.ntp.org` | 自动校时使用的 NTP 服务器 |
 | `ntp_sync_interval_s` | `21600` | 自动校时间隔；`0` 表示仅启动后首次 |

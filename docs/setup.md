@@ -239,6 +239,7 @@ SSID:     ESP32-Harness-XXXX
 - 忘记管理密码：串口执行 `/web reset-password`，确认后清除密码和会话并启动 AP；
 - 修改 Wi-Fi 时先开 AP，再切换 STA；原页面可能短暂断线，改连 AP 或新 IP。首次保存后 STA 约需 2–5 秒完成扫描/关联，AP 信道也可能随 STA 变化，浏览器短暂断线不等于连接失败，以串口 `/status` 的 `Wi-Fi:` 行为准；
 - ESP32-S3 只支持 2.4 GHz Wi-Fi；连接失败时串口 `/status` 会显示 `Wi-Fi error:`，可区分密码错误、找不到 AP（检查 SSID、2.4 GHz 频段和信号）等情况。新连接开始后 ESP-IDF 可能短暂沿用上一次的 `NO_AP_FOUND`，固件会等待约 5 秒再判定失败，因此首次保存后请耐心等待，不要立即重复提交；
+- 连接 Wi-Fi 时默认把 STA 发射功率限制为 10 dBm（`wifi_txpower_dbm`，范围 2–20），因为部分板子的天线在固件默认 20 dBm 下无法关联；`/status` 的 `Wi-Fi TX power:` 行显示驱动当前值。天线良好的板子可在 `config.json` 中提高该值换取更远的距离；
 - 连接前会和 ESP-IDF 的在途连接状态同步：旧连接尝试未结束时先断开并等待，失败/超时后清理；出现 `Wifi Internal State Error` 的旧固件请升级后重试；
 - 已连接后突然掉线时，默认等待 `wifi_lost_grace_ms`（30 秒）再开 AP，避免短暂抖动导致来回切换；主动保存 Wi-Fi 时会先启动 AP；
 - 纯 HTTP，仅用于可信局域网，不要端口映射到公网；首次设置后建议修改默认 AP 密码。
