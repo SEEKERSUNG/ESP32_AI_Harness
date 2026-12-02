@@ -9,6 +9,7 @@ INDEX_HTML = r"""<!doctype html>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+<button id="authLangBtn" class="ghost auth-lang" type="button" hidden>EN</button>
 <div id="app">
   <section id="loginView" class="view auth-view" hidden>
     <div class="auth-card">
@@ -16,17 +17,17 @@ INDEX_HTML = r"""<!doctype html>
         <span class="brand-mark" aria-hidden="true">H</span>
         <div class="auth-brand-text">
           <h1>ESP32 Harness</h1>
-          <p class="auth-tagline">设备端智能体控制台</p>
+          <p class="auth-tagline" data-i18n="设备端智能体控制台">设备端智能体控制台</p>
         </div>
       </div>
-      <p class="muted auth-copy">登录后即可对话、运行 / 命令和管理设备。</p>
+      <p class="muted auth-copy" data-i18n="登录后即可对话、运行 / 命令和管理设备。">登录后即可对话、运行 / 命令和管理设备。</p>
       <p id="loginNotice" class="hint" hidden></p>
       <form id="loginForm" class="auth-form">
-        <label class="field">管理密码<input id="loginPassword" type="password" autocomplete="current-password" required></label>
-        <button type="submit" class="btn-block">登录</button>
+        <label class="field" data-i18n="管理密码">管理密码<input id="loginPassword" type="password" autocomplete="current-password" required></label>
+        <button type="submit" class="btn-block" data-i18n="登录">登录</button>
         <p id="loginError" class="error" hidden></p>
       </form>
-      <p class="auth-foot">仅限可信局域网使用 · 请勿映射到公网</p>
+      <p class="auth-foot" data-i18n="仅限可信局域网使用 · 请勿映射到公网">仅限可信局域网使用 · 请勿映射到公网</p>
     </div>
   </section>
 
@@ -35,35 +36,35 @@ INDEX_HTML = r"""<!doctype html>
       <div class="auth-brand">
         <span class="brand-mark" aria-hidden="true">H</span>
         <div class="auth-brand-text">
-          <h1>首次设置</h1>
-          <p class="auth-tagline">连接设备 AP，配置网络与模型</p>
+          <h1 data-i18n="首次设置">首次设置</h1>
+          <p class="auth-tagline" data-i18n="连接设备 AP，配置网络与模型">连接设备 AP，配置网络与模型</p>
         </div>
       </div>
       <p id="setupHint" class="muted auth-copy"></p>
       <form id="setupForm" class="auth-form">
         <section class="form-section">
-          <h2 class="section-title">管理密码</h2>
-          <p class="hint">至少 8 位，用于登录网页控制台。</p>
-          <label class="field">管理密码（至少 8 位）<input id="setupPassword" type="password" minlength="8" autocomplete="new-password" required></label>
-          <label class="field">重复管理密码<input id="setupConfirm" type="password" minlength="8" autocomplete="new-password" required></label>
+          <h2 class="section-title" data-i18n="管理密码">管理密码</h2>
+          <p class="hint" data-i18n="至少 8 位，用于登录网页控制台。">至少 8 位，用于登录网页控制台。</p>
+          <label class="field" data-i18n="管理密码（至少 8 位）">管理密码（至少 8 位）<input id="setupPassword" type="password" minlength="8" autocomplete="new-password" required></label>
+          <label class="field" data-i18n="重复管理密码">重复管理密码<input id="setupConfirm" type="password" minlength="8" autocomplete="new-password" required></label>
         </section>
         <section class="form-section">
           <h2 class="section-title">Wi-Fi</h2>
-          <p class="hint">ESP32-S3 仅支持 2.4 GHz 网络。</p>
-          <label class="field">SSID<input id="setupSsid" autocomplete="off" placeholder="家庭 Wi-Fi 名称"></label>
-          <label class="field">密码<input id="setupWifiPassword" type="password" autocomplete="off" placeholder="留空表示开放网络"></label>
+          <p class="hint" data-i18n="ESP32-S3 仅支持 2.4 GHz 网络。">ESP32-S3 仅支持 2.4 GHz 网络。</p>
+          <label class="field">SSID<input id="setupSsid" autocomplete="off" placeholder="家庭 Wi-Fi 名称" data-i18n-placeholder="家庭 Wi-Fi 名称"></label>
+          <label class="field" data-i18n="密码">密码<input id="setupWifiPassword" type="password" autocomplete="off" placeholder="留空表示开放网络" data-i18n-placeholder="留空表示开放网络"></label>
         </section>
         <section class="form-section">
-          <h2 class="section-title">模型 <span class="badge soft">可稍后设置</span></h2>
-          <label class="field">API 格式<select id="setupProvider">
-            <option value="openai">OpenAI 兼容（chat/completions）</option>
+          <h2 class="section-title"><span data-i18n="模型">模型</span> <span class="badge soft" data-i18n="可稍后设置">可稍后设置</span></h2>
+          <label class="field" data-i18n="API 格式">API 格式<select id="setupProvider">
+            <option value="openai" data-i18n="OpenAI 兼容（chat/completions）">OpenAI 兼容（chat/completions）</option>
             <option value="anthropic">Anthropic Messages</option>
           </select></label>
           <label class="field">Base URL<input id="setupBaseUrl" placeholder="https://api.deepseek.com"></label>
           <label class="field">Model<input id="setupModel" placeholder="deepseek-flash"></label>
           <label class="field">API Key<input id="setupApiKey" type="password" autocomplete="off"></label>
         </section>
-        <button type="submit" class="btn-block">保存并进入</button>
+        <button type="submit" class="btn-block" data-i18n="保存并进入">保存并进入</button>
         <p id="setupError" class="error" hidden></p>
       </form>
     </div>
@@ -71,36 +72,36 @@ INDEX_HTML = r"""<!doctype html>
 
   <section id="mainView" class="view app-view" hidden>
     <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
-    <aside id="sidebar" class="sidebar" aria-label="主菜单">
+    <aside id="sidebar" class="sidebar" aria-label="主菜单" data-i18n-aria="主菜单">
       <div class="sidebar-head">
         <div class="brand">
           <span class="brand-mark small" aria-hidden="true">H</span>
           <span class="brand-name">ESP32 Harness</span>
         </div>
-        <button id="sidebarCloseBtn" class="icon-btn" type="button" aria-label="收起侧边栏">«</button>
+        <button id="sidebarCloseBtn" class="icon-btn" type="button" aria-label="收起侧边栏" data-i18n-aria="收起侧边栏">«</button>
       </div>
       <nav class="side-nav">
-        <button class="nav-item" data-nav="status" type="button"><span class="nav-dot"></span>状态</button>
-        <button class="nav-item active" data-nav="chat" type="button"><span class="nav-dot"></span>对话</button>
+        <button class="nav-item" data-nav="status" type="button"><span class="nav-dot"></span><span data-i18n="状态">状态</span></button>
+        <button class="nav-item active" data-nav="chat" type="button"><span class="nav-dot"></span><span data-i18n="对话">对话</span></button>
         <div class="nav-group open" data-group="tasks">
-          <button class="nav-item nav-parent" data-group-toggle="tasks" type="button"><span class="nav-dot"></span>任务<span class="chevron">▸</span></button>
+          <button class="nav-item nav-parent" data-group-toggle="tasks" type="button"><span class="nav-dot"></span><span data-i18n="任务">任务</span><span class="chevron">▸</span></button>
           <div class="nav-sub" id="navTasksSub">
-            <button class="nav-item sub" data-nav="background" type="button">后台任务</button>
-            <button class="nav-item sub" data-nav="schedules" type="button">自动化任务</button>
+            <button class="nav-item sub" data-nav="background" type="button" data-i18n="后台任务">后台任务</button>
+            <button class="nav-item sub" data-nav="schedules" type="button" data-i18n="自动化任务">自动化任务</button>
           </div>
         </div>
         <button class="nav-item" data-nav="skills" type="button"><span class="nav-dot"></span>Skill</button>
-        <button class="nav-item" data-nav="files" type="button"><span class="nav-dot"></span>文件</button>
+        <button class="nav-item" data-nav="files" type="button"><span class="nav-dot"></span><span data-i18n="文件">文件</span></button>
         <div class="nav-group" data-group="settings">
-          <button class="nav-item nav-parent" data-group-toggle="settings" type="button"><span class="nav-dot"></span>设置<span class="chevron">▸</span></button>
+          <button class="nav-item nav-parent" data-group-toggle="settings" type="button"><span class="nav-dot"></span><span data-i18n="设置">设置</span><span class="chevron">▸</span></button>
           <div class="nav-sub" id="navSettingsSub" hidden>
-            <button class="nav-item sub" data-nav="settings-network" type="button">网络</button>
-            <button class="nav-item sub" data-nav="settings-model" type="button">模型</button>
+            <button class="nav-item sub" data-nav="settings-network" type="button" data-i18n="网络">网络</button>
+            <button class="nav-item sub" data-nav="settings-model" type="button" data-i18n="模型">模型</button>
             <button class="nav-item sub" data-nav="settings-mcp" type="button">MCP</button>
-            <button class="nav-item sub" data-nav="settings-search" type="button">网页搜索</button>
-            <button class="nav-item sub" data-nav="settings-behavior" type="button">Harness 行为</button>
-            <button class="nav-item sub" data-nav="settings-security" type="button">安全</button>
-            <button class="nav-item sub" data-nav="settings-factory" type="button">恢复出厂设置</button>
+            <button class="nav-item sub" data-nav="settings-search" type="button" data-i18n="网页搜索">网页搜索</button>
+            <button class="nav-item sub" data-nav="settings-behavior" type="button" data-i18n="Harness 行为">Harness 行为</button>
+            <button class="nav-item sub" data-nav="settings-security" type="button" data-i18n="安全">安全</button>
+            <button class="nav-item sub" data-nav="settings-factory" type="button" data-i18n="恢复出厂设置">恢复出厂设置</button>
           </div>
         </div>
       </nav>
@@ -109,13 +110,13 @@ INDEX_HTML = r"""<!doctype html>
           <span id="sideConnDot" class="conn-dot" aria-hidden="true"></span>
           <span id="sideStatusText" class="status-text"></span>
         </div>
-        <button id="logoutBtn" class="ghost btn-block" type="button">退出登录</button>
+        <button id="logoutBtn" class="ghost btn-block" type="button" data-i18n="退出登录">退出登录</button>
       </div>
     </aside>
 
     <div class="main-area">
       <header class="appbar">
-        <button id="sidebarToggleBtn" class="icon-btn" type="button" aria-label="显示或隐藏侧边栏">☰</button>
+        <button id="sidebarToggleBtn" class="icon-btn" type="button" aria-label="显示或隐藏侧边栏" data-i18n-aria="显示或隐藏侧边栏">☰</button>
         <div class="appbar-main">
           <h1 id="screenTitle" class="appbar-title">对话</h1>
           <span id="autoBadge" class="badge danger" hidden>AUTO</span>
@@ -123,7 +124,9 @@ INDEX_HTML = r"""<!doctype html>
         <div class="appbar-meta">
           <span id="connDot" class="conn-dot" aria-hidden="true"></span>
           <span id="modeText" class="status-text"></span>
-          <button id="refreshBtn" class="ghost appbar-btn" type="button">刷新</button>
+          <button id="langBtn" class="ghost appbar-btn" type="button">EN</button>
+          <a class="ghost appbar-btn appbar-link" href="https://github.com/SEEKERSUNG/ESP32_AI_Harness" target="_blank" rel="noopener noreferrer" title="GitHub" aria-label="GitHub">GitHub</a>
+          <button id="refreshBtn" class="ghost appbar-btn" type="button" data-i18n="刷新">刷新</button>
         </div>
       </header>
 
@@ -132,41 +135,41 @@ INDEX_HTML = r"""<!doctype html>
           <div class="screen-inner">
             <section class="settings-card">
               <div class="card-head">
-                <h2>状态</h2>
+                <h2 data-i18n="状态">状态</h2>
                 <p id="statusLine" class="muted"></p>
               </div>
               <div class="stat-grid">
-                <div class="stat-cell"><span class="stat-label">网络模式</span><strong id="statusMode" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="网络模式">网络模式</span><strong id="statusMode" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label">IP</span><strong id="statusIp" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label">Wi-Fi</span><strong id="statusSsid" class="stat-value">-</strong></div>
-                <div class="stat-cell"><span class="stat-label">可用堆</span><strong id="statusHeap" class="stat-value">-</strong></div>
-                <div class="stat-cell"><span class="stat-label">模型</span><strong id="statusModel" class="stat-value">-</strong></div>
-                <div class="stat-cell"><span class="stat-label">会话</span><strong id="statusSessions" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="可用堆">可用堆</span><strong id="statusHeap" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="模型">模型</span><strong id="statusModel" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="会话">会话</span><strong id="statusSessions" class="stat-value">-</strong></div>
               </div>
               <p id="statusWifiError" class="error" hidden></p>
               <p id="statusVersion" class="hint"></p>
             </section>
             <section class="settings-card">
               <div class="card-head">
-                <h2>上下文</h2>
-                <p class="hint">清空会删除全部对话历史；压缩会调用模型生成摘要。</p>
+                <h2 data-i18n="上下文">上下文</h2>
+                <p class="hint" data-i18n="清空会删除全部对话历史；压缩会调用模型生成摘要。">清空会删除全部对话历史；压缩会调用模型生成摘要。</p>
               </div>
               <div class="context-meter"><div id="contextBar" class="context-bar"></div></div>
               <p id="contextText" class="muted"></p>
               <p id="contextSummary" class="hint"></p>
               <div class="button-row">
-                <button id="clearBtn" type="button" class="danger">清空对话</button>
-                <button id="compactBtn" type="button">压缩上下文</button>
-                <button id="historyBtn" type="button" class="ghost">刷新历史</button>
+                <button id="clearBtn" type="button" class="danger" data-i18n="清空对话">清空对话</button>
+                <button id="compactBtn" type="button" data-i18n="压缩上下文">压缩上下文</button>
+                <button id="historyBtn" type="button" class="ghost" data-i18n="刷新历史">刷新历史</button>
               </div>
             </section>
             <section class="settings-card">
-              <div class="card-head"><h2>运行状态</h2></div>
+              <div class="card-head"><h2 data-i18n="运行状态">运行状态</h2></div>
               <div class="stat-grid">
-                <div class="stat-cell"><span class="stat-label">设备回合</span><strong id="statusTurn" class="stat-value">空闲</strong></div>
-                <div class="stat-cell"><span class="stat-label">后台任务</span><strong id="statusBackground" class="stat-value">0</strong></div>
-                <div class="stat-cell"><span class="stat-label">实时续答</span><strong id="statusLive" class="stat-value">-</strong></div>
-                <div class="stat-cell"><span class="stat-label">版本</span><strong id="statusVersionShort" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="设备回合">设备回合</span><strong id="statusTurn" class="stat-value">空闲</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="后台任务">后台任务</span><strong id="statusBackground" class="stat-value">0</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="实时续答">实时续答</span><strong id="statusLive" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="版本">版本</span><strong id="statusVersionShort" class="stat-value">-</strong></div>
               </div>
             </section>
           </div>
@@ -175,28 +178,28 @@ INDEX_HTML = r"""<!doctype html>
         <section id="screenChat" class="screen chat-screen">
           <div id="chatEmpty" class="empty-state">
             <span class="empty-icon" aria-hidden="true">H</span>
-            <h2>开始新的对话</h2>
-            <p>发送消息与设备上的 Agent 交流。输入 / 可直接运行命令；思考、工具调用、代码和正文会分别显示。</p>
+            <h2 data-i18n="开始新的对话">开始新的对话</h2>
+            <p data-i18n="发送消息与设备上的 Agent 交流。输入 / 可直接运行命令；思考、工具调用、代码和正文会分别显示。">发送消息与设备上的 Agent 交流。输入 / 可直接运行命令；思考、工具调用、代码和正文会分别显示。</p>
           </div>
           <div id="chatLog" class="chat-log"></div>
           <form id="chatForm" class="composer">
             <div class="composer-inner">
-              <div class="composer-options" aria-label="对话行为">
+              <div class="composer-options" aria-label="对话行为" data-i18n-aria="对话行为">
                 <label class="composer-thinking"><span class="composer-thinking-label">Thinking</span>
-                  <select id="chatThinking" aria-label="Thinking 强度">
-                    <option value="disabled">关闭</option>
+                  <select id="chatThinking" aria-label="Thinking 强度" data-i18n-aria="Thinking 强度">
+                    <option value="disabled" data-i18n="关闭">关闭</option>
                     <option value="low">Low</option>
                     <option value="high">High</option>
                     <option value="max">Max</option>
                   </select>
                 </label>
-                <label class="check auto-toggle danger-text" title="自动运行模型生成的代码；开启需要确认">
+                <label class="check auto-toggle danger-text" title="自动运行模型生成的代码；开启需要确认" data-i18n-title="自动运行模型生成的代码；开启需要确认">
                   <input id="chatAuto" type="checkbox"> AUTO
                 </label>
               </div>
-              <textarea id="chatInput" rows="1" placeholder="输入消息，或 / 命令；Enter 发送，Shift+Enter 换行"></textarea>
-              <button id="stopBtn" type="button" class="ghost" hidden>停止</button>
-              <button id="sendBtn" type="submit">发送</button>
+              <textarea id="chatInput" rows="1" placeholder="输入消息，或 / 命令；Enter 发送，Shift+Enter 换行" data-i18n-placeholder="输入消息，或 / 命令；Enter 发送，Shift+Enter 换行"></textarea>
+              <button id="stopBtn" type="button" class="ghost" hidden data-i18n="停止">停止</button>
+              <button id="sendBtn" type="submit" data-i18n="发送">发送</button>
             </div>
           </form>
         </section>
@@ -205,10 +208,10 @@ INDEX_HTML = r"""<!doctype html>
           <div class="screen-inner">
             <section class="settings-card">
               <div class="card-head">
-                <h2>后台任务</h2>
-                <p class="hint">后台程序在独立线程运行；完成后可继续对话或丢弃结果。AUTO 模式下设备会自动继续结果。</p>
+                <h2 data-i18n="后台任务">后台任务</h2>
+                <p class="hint" data-i18n="后台程序在独立线程运行；完成后可继续对话或丢弃结果。AUTO 模式下设备会自动继续结果。">后台程序在独立线程运行；完成后可继续对话或丢弃结果。AUTO 模式下设备会自动继续结果。</p>
                 <p id="backgroundQuota" class="hint"></p>
-                <div class="button-row"><button id="backgroundClearBtn" type="button" class="ghost">清空已完成结果</button></div>
+                <div class="button-row"><button id="backgroundClearBtn" type="button" class="ghost" data-i18n="清空已完成结果">清空已完成结果</button></div>
               </div>
               <div id="backgroundList" class="background-list"></div>
             </section>
@@ -219,40 +222,40 @@ INDEX_HTML = r"""<!doctype html>
           <div class="screen-inner">
             <section class="settings-card">
               <div class="card-head">
-                <h2>自动化任务</h2>
-                <p class="hint">按设备 RTC 的本地时间执行。一次性任务重启后仍保留；重复任务错过多次时只补跑一次。提示词任务会让 AI 在指定时间执行，代码任务在后台运行。</p>
+                <h2 data-i18n="自动化任务">自动化任务</h2>
+                <p class="hint" data-i18n="按设备 RTC 的本地时间执行。一次性任务重启后仍保留；重复任务错过多次时只补跑一次。提示词任务会让 AI 在指定时间执行，代码任务在后台运行。">按设备 RTC 的本地时间执行。一次性任务重启后仍保留；重复任务错过多次时只补跑一次。提示词任务会让 AI 在指定时间执行，代码任务在后台运行。</p>
               </div>
               <div id="scheduleList" class="schedule-list"></div>
               <details id="scheduleEditor" class="schedule-editor">
-                <summary id="scheduleEditorSummary">新建定时任务</summary>
-                <p class="hint">时间使用设置页中的时区。代码任务拥有完整设备权限，保存前会再次确认。</p>
-                <label class="field">名称<input id="scheduleName" maxlength="48" autocomplete="off"></label>
-                <label class="field">类型
+                <summary id="scheduleEditorSummary" data-i18n="新建定时任务">新建定时任务</summary>
+                <p class="hint" data-i18n="时间使用设置页中的时区。代码任务拥有完整设备权限，保存前会再次确认。">时间使用设置页中的时区。代码任务拥有完整设备权限，保存前会再次确认。</p>
+                <label class="field" data-i18n="名称">名称<input id="scheduleName" maxlength="48" autocomplete="off"></label>
+                <label class="field" data-i18n="类型">类型
                   <select id="scheduleType">
-                    <option value="prompt">提示词（到点后让 AI 执行）</option>
-                    <option value="code">MicroPython 代码（后台运行）</option>
+                    <option value="prompt" data-i18n="提示词（到点后让 AI 执行）">提示词（到点后让 AI 执行）</option>
+                    <option value="code" data-i18n="MicroPython 代码（后台运行）">MicroPython 代码（后台运行）</option>
                   </select>
                 </label>
-                <label class="field" id="schedulePromptField">提示词<textarea id="schedulePrompt" rows="3" maxlength="2000"></textarea></label>
-                <label class="field" id="scheduleSourceField" hidden>代码<textarea id="scheduleSource" rows="6" maxlength="8192" spellcheck="false"></textarea></label>
-                <label class="field" id="scheduleTimeoutField" hidden>代码超时（秒，0 = 不限）<input id="scheduleTimeout" type="number" min="0" step="1" inputmode="numeric"></label>
-                <label class="field">执行方式
+                <label class="field" id="schedulePromptField" data-i18n="提示词">提示词<textarea id="schedulePrompt" rows="3" maxlength="2000"></textarea></label>
+                <label class="field" id="scheduleSourceField" hidden data-i18n="代码">代码<textarea id="scheduleSource" rows="6" maxlength="8192" spellcheck="false"></textarea></label>
+                <label class="field" id="scheduleTimeoutField" hidden data-i18n="代码超时（秒，0 = 不限）">代码超时（秒，0 = 不限）<input id="scheduleTimeout" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label class="field" data-i18n="执行方式">执行方式
                   <select id="scheduleWhen">
-                    <option value="once">一次性</option>
-                    <option value="interval">按间隔重复</option>
-                    <option value="daily">每天固定时间</option>
+                    <option value="once" data-i18n="一次性">一次性</option>
+                    <option value="interval" data-i18n="按间隔重复">按间隔重复</option>
+                    <option value="daily" data-i18n="每天固定时间">每天固定时间</option>
                   </select>
                 </label>
                 <div id="scheduleOnceFields">
-                  <label class="field">延迟（秒）<input id="scheduleDelay" type="number" min="1" step="1" inputmode="numeric"></label>
-                  <label class="field">或本地时间（YYYY-MM-DD HH:MM）<input id="scheduleAt" autocomplete="off" placeholder="2026-11-27 08:00"></label>
+                  <label class="field" data-i18n="延迟（秒）">延迟（秒）<input id="scheduleDelay" type="number" min="1" step="1" inputmode="numeric"></label>
+                  <label class="field" data-i18n="或本地时间（YYYY-MM-DD HH:MM）">或本地时间（YYYY-MM-DD HH:MM）<input id="scheduleAt" autocomplete="off" placeholder="2026-11-27 08:00"></label>
                 </div>
-                <label class="field" id="scheduleIntervalField" hidden>间隔（秒，至少 30）<input id="scheduleEvery" type="number" min="30" step="1" inputmode="numeric"></label>
-                <label class="field" id="scheduleDailyField" hidden>每天时间（HH:MM）<input id="scheduleDailyAt" autocomplete="off" placeholder="08:00"></label>
-                <label class="check"><input id="scheduleEnabled" type="checkbox" checked>启用</label>
+                <label class="field" id="scheduleIntervalField" hidden data-i18n="间隔（秒，至少 30）">间隔（秒，至少 30）<input id="scheduleEvery" type="number" min="30" step="1" inputmode="numeric"></label>
+                <label class="field" id="scheduleDailyField" hidden data-i18n="每天时间（HH:MM）">每天时间（HH:MM）<input id="scheduleDailyAt" autocomplete="off" placeholder="08:00"></label>
+                <label class="check" data-i18n="启用"><input id="scheduleEnabled" type="checkbox" checked>启用</label>
                 <div class="button-row">
-                  <button id="scheduleSaveBtn" type="button">创建任务</button>
-                  <button id="scheduleCancelBtn" type="button" class="ghost" hidden>取消编辑</button>
+                  <button id="scheduleSaveBtn" type="button" data-i18n="创建任务">创建任务</button>
+                  <button id="scheduleCancelBtn" type="button" class="ghost" hidden data-i18n="取消编辑">取消编辑</button>
                 </div>
               </details>
             </section>
@@ -264,7 +267,7 @@ INDEX_HTML = r"""<!doctype html>
             <section class="settings-card">
               <div class="card-head">
                 <h2>Skill</h2>
-                <p id="skillsStatus" class="hint">Skill 是 Markdown 指令包，不会执行代码。</p>
+                <p id="skillsStatus" class="hint" data-i18n="Skill 是 Markdown 指令包，不会执行代码。">Skill 是 Markdown 指令包，不会执行代码。</p>
               </div>
               <div id="skillsList" class="skills-list"></div>
             </section>
@@ -275,15 +278,15 @@ INDEX_HTML = r"""<!doctype html>
           <div class="screen-inner">
             <section class="settings-card">
               <div class="card-head">
-                <h2>文件</h2>
-                <p class="hint">浏览设备 VFS。只有 /workspace 下的文件可以修改、上传、重命名或删除；系统文件只读，/secrets.json 和 /mcp.json 不会通过网页读取或下载。</p>
+                <h2 data-i18n="文件">文件</h2>
+                <p class="hint" data-i18n="浏览设备 VFS。只有 /workspace 下的文件可以修改、上传、重命名或删除；系统文件只读，/secrets.json 和 /mcp.json 不会通过网页读取或下载。">浏览设备 VFS。只有 /workspace 下的文件可以修改、上传、重命名或删除；系统文件只读，/secrets.json 和 /mcp.json 不会通过网页读取或下载。</p>
               </div>
               <div class="file-toolbar">
-                <button id="fileUpBtn" type="button" class="ghost">上一级</button>
-                <button id="fileRefreshBtn" type="button" class="ghost">刷新</button>
-                <button id="fileMkdirBtn" type="button" class="ghost">新建文件夹</button>
-                <button id="fileNewBtn" type="button" class="ghost">新建文本文件</button>
-                <button id="fileUploadBtn" type="button">上传文本文件</button>
+                <button id="fileUpBtn" type="button" class="ghost" data-i18n="上一级">上一级</button>
+                <button id="fileRefreshBtn" type="button" class="ghost" data-i18n="刷新">刷新</button>
+                <button id="fileMkdirBtn" type="button" class="ghost" data-i18n="新建文件夹">新建文件夹</button>
+                <button id="fileNewBtn" type="button" class="ghost" data-i18n="新建文本文件">新建文本文件</button>
+                <button id="fileUploadBtn" type="button" data-i18n="上传文本文件">上传文本文件</button>
                 <input id="fileUploadInput" type="file" hidden>
               </div>
               <div id="filePath" class="file-path">/</div>
@@ -291,13 +294,13 @@ INDEX_HTML = r"""<!doctype html>
               <div id="fileList" class="file-list"></div>
               <section id="fileEditor" class="file-editor" hidden>
                 <div class="card-head">
-                  <h2 id="fileEditorPath">编辑文件</h2>
+                  <h2 id="fileEditorPath" data-i18n="编辑文件">编辑文件</h2>
                   <p id="fileEditorHint" class="hint"></p>
                 </div>
                 <textarea id="fileEditorText" rows="12" spellcheck="false"></textarea>
                 <div class="button-row">
-                  <button id="fileSaveBtn" type="button">保存</button>
-                  <button id="fileCancelBtn" type="button" class="ghost">取消</button>
+                  <button id="fileSaveBtn" type="button" data-i18n="保存">保存</button>
+                  <button id="fileCancelBtn" type="button" class="ghost" data-i18n="取消">取消</button>
                 </div>
               </section>
             </section>
@@ -308,121 +311,121 @@ INDEX_HTML = r"""<!doctype html>
           <div class="screen-inner">
             <section class="settings-card" data-settings-panel="network" id="settingsPanelNetwork">
               <div class="card-head">
-                <h2>网络</h2>
+                <h2 data-i18n="网络">网络</h2>
                 <p id="netStatus" class="muted"></p>
               </div>
               <label class="field">Wi-Fi SSID<input id="cfgSsid" autocomplete="off"></label>
-              <label class="field">Wi-Fi 密码<input id="cfgWifiPassword" type="password" autocomplete="off" placeholder="留空保留；勾选清除"></label>
-              <label class="check"><input id="cfgWifiClear" type="checkbox">清除 Wi-Fi 密码</label>
+              <label class="field" data-i18n="Wi-Fi 密码">Wi-Fi 密码<input id="cfgWifiPassword" type="password" autocomplete="off" placeholder="留空保留；勾选清除" data-i18n-placeholder="留空保留；勾选清除"></label>
+              <label class="check" data-i18n="清除 Wi-Fi 密码"><input id="cfgWifiClear" type="checkbox">清除 Wi-Fi 密码</label>
               <div class="button-row">
-                <button id="wifiSaveBtn" type="button">保存并连接</button>
-                <button id="testWifiBtn" type="button" class="ghost">测试 Wi-Fi</button>
+                <button id="wifiSaveBtn" type="button" data-i18n="保存并连接">保存并连接</button>
+                <button id="testWifiBtn" type="button" class="ghost" data-i18n="测试 Wi-Fi">测试 Wi-Fi</button>
               </div>
-              <p class="hint">修改 Wi-Fi 会先开启 AP；若当前页面断线，请连接设备 AP 后重新打开。</p>
+              <p class="hint" data-i18n="修改 Wi-Fi 会先开启 AP；若当前页面断线，请连接设备 AP 后重新打开。">修改 Wi-Fi 会先开启 AP；若当前页面断线，请连接设备 AP 后重新打开。</p>
             </section>
 
             <section class="settings-card" data-settings-panel="model" id="settingsPanelModel" hidden>
               <div class="card-head">
-                <h2>模型</h2>
-                <p class="hint">OpenAI 兼容或 Anthropic Messages；留空的密钥字段会保留原值。</p>
+                <h2 data-i18n="模型">模型</h2>
+                <p class="hint" data-i18n="OpenAI 兼容或 Anthropic Messages；留空的密钥字段会保留原值。">OpenAI 兼容或 Anthropic Messages；留空的密钥字段会保留原值。</p>
               </div>
-              <label class="field">API 格式<select id="cfgProvider">
-                <option value="openai">OpenAI 兼容（chat/completions）</option>
+              <label class="field" data-i18n="API 格式">API 格式<select id="cfgProvider">
+                <option value="openai" data-i18n="OpenAI 兼容（chat/completions）">OpenAI 兼容（chat/completions）</option>
                 <option value="anthropic">Anthropic Messages</option>
               </select></label>
               <label class="field">Base URL<input id="cfgBaseUrl"></label>
               <label class="field">Model<input id="cfgModel"></label>
-              <label class="field">API Key<input id="cfgApiKey" type="password" autocomplete="off" placeholder="留空保留；勾选清除"></label>
-              <label class="check"><input id="cfgApiClear" type="checkbox">清除 API Key</label>
-              <label class="check"><input id="cfgTls" type="checkbox">验证 TLS 证书</label>
-              <p id="caStatus" class="hint">不想自定义 CA 时，保持当前路径和 TLS 验证开启即可。</p>
+              <label class="field">API Key<input id="cfgApiKey" type="password" autocomplete="off" placeholder="留空保留；勾选清除" data-i18n-placeholder="留空保留；勾选清除"></label>
+              <label class="check" data-i18n="清除 API Key"><input id="cfgApiClear" type="checkbox">清除 API Key</label>
+              <label class="check" data-i18n="验证 TLS 证书"><input id="cfgTls" type="checkbox">验证 TLS 证书</label>
+              <p id="caStatus" class="hint" data-i18n="不想自定义 CA 时，保持当前路径和 TLS 验证开启即可。">不想自定义 CA 时，保持当前路径和 TLS 验证开启即可。</p>
               <details id="caAdvanced" class="ca-advanced">
-                <summary>高级：自定义 CA（通常无需修改）</summary>
-                <p class="hint">仅私有 CA、企业内网或自建 API 需要修改。修改路径后点“保存模型配置”；上传 PEM 后点“保存 CA”。</p>
-                <label class="field">CA 路径<input id="cfgCaFile" value="/ca.pem"></label>
-                <label class="field">CA PEM（粘贴后保存）<textarea id="cfgCaPem" rows="4" placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
-                <button id="caSaveBtn" type="button" class="ghost">保存 CA</button>
+                <summary data-i18n="高级：自定义 CA（通常无需修改）">高级：自定义 CA（通常无需修改）</summary>
+                <p class="hint" data-i18n="仅私有 CA、企业内网或自建 API 需要修改。修改路径后点“保存模型配置”；上传 PEM 后点“保存 CA”。">仅私有 CA、企业内网或自建 API 需要修改。修改路径后点“保存模型配置”；上传 PEM 后点“保存 CA”。</p>
+                <label class="field" data-i18n="CA 路径">CA 路径<input id="cfgCaFile" value="/ca.pem"></label>
+                <label class="field" data-i18n="CA PEM（粘贴后保存）">CA PEM（粘贴后保存）<textarea id="cfgCaPem" rows="4" placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
+                <button id="caSaveBtn" type="button" class="ghost" data-i18n="保存 CA">保存 CA</button>
               </details>
               <div class="button-row">
-                <button id="modelSaveBtn" type="button">保存模型配置</button>
-                <button id="testApiBtn" type="button" class="ghost">测试 API</button>
+                <button id="modelSaveBtn" type="button" data-i18n="保存模型配置">保存模型配置</button>
+                <button id="testApiBtn" type="button" class="ghost" data-i18n="测试 API">测试 API</button>
               </div>
             </section>
 
             <section class="settings-card" data-settings-panel="mcp" id="settingsPanelMcp" hidden>
               <div class="card-head">
-                <h2>MCP（远程工具）</h2>
-                <p class="hint">仅支持远程 HTTP/SSE MCP，不支持 stdio 子进程或 OAuth 浏览器登录。Header 值不会回显；省略 headers 字段表示保留原值。</p>
+                <h2 data-i18n="MCP（远程工具）">MCP（远程工具）</h2>
+                <p class="hint" data-i18n="仅支持远程 HTTP/SSE MCP，不支持 stdio 子进程或 OAuth 浏览器登录。Header 值不会回显；省略 headers 字段表示保留原值。">仅支持远程 HTTP/SSE MCP，不支持 stdio 子进程或 OAuth 浏览器登录。Header 值不会回显；省略 headers 字段表示保留原值。</p>
               </div>
-              <label class="check"><input id="cfgMcpEnabled" type="checkbox">启用 MCP</label>
-              <label class="field">MCP 服务器 JSON<textarea id="cfgMcpServers" rows="7" spellcheck="false" placeholder='[{"name":"github","url":"https://api.githubcopilot.com/mcp/","auto":false}]'></textarea></label>
+              <label class="check" data-i18n="启用 MCP"><input id="cfgMcpEnabled" type="checkbox">启用 MCP</label>
+              <label class="field" data-i18n="MCP 服务器 JSON">MCP 服务器 JSON<textarea id="cfgMcpServers" rows="7" spellcheck="false" placeholder='[{"name":"github","url":"https://api.githubcopilot.com/mcp/","auto":false}]'></textarea></label>
               <div class="button-row">
-                <button id="mcpSaveBtn" type="button">保存 MCP 配置</button>
-                <button id="mcpRefreshBtn" type="button" class="ghost">刷新 MCP 工具</button>
+                <button id="mcpSaveBtn" type="button" data-i18n="保存 MCP 配置">保存 MCP 配置</button>
+                <button id="mcpRefreshBtn" type="button" class="ghost" data-i18n="刷新 MCP 工具">刷新 MCP 工具</button>
               </div>
               <p id="mcpStatus" class="hint"></p>
             </section>
 
             <section class="settings-card" data-settings-panel="search" id="settingsPanelSearch" hidden>
               <div class="card-head">
-                <h2>网页搜索</h2>
-                <p class="hint">auto 会跟随当前模型 API：Anthropic 模型使用内置 web_search，OpenAI 官方端点使用 Responses web_search，DeepSeek 直连端点使用 deepseek_web_search 服务端搜索；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing 免 Key 搜索。原生搜索不可用时自动回退到 Bing。</p>
+                <h2 data-i18n="网页搜索">网页搜索</h2>
+                <p class="hint" data-i18n="auto 会跟随当前模型 API：Anthropic 模型使用内置 web_search，OpenAI 官方端点使用 Responses web_search，DeepSeek 直连端点使用 deepseek_web_search 服务端搜索；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing 免 Key 搜索。原生搜索不可用时自动回退到 Bing。">auto 会跟随当前模型 API：Anthropic 模型使用内置 web_search，OpenAI 官方端点使用 Responses web_search，DeepSeek 直连端点使用 deepseek_web_search 服务端搜索；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing 免 Key 搜索。原生搜索不可用时自动回退到 Bing。</p>
               </div>
-              <label class="check"><input id="cfgSearchEnabled" type="checkbox">启用 __search</label>
-              <label class="field">搜索提供方
+              <label class="check" data-i18n="启用 __search"><input id="cfgSearchEnabled" type="checkbox">启用 __search</label>
+              <label class="field" data-i18n="搜索提供方">搜索提供方
                 <select id="cfgSearchProvider">
-                  <option value="auto">auto（跟随模型 API，推荐）</option>
-                  <option value="bing">Bing（免 Key）</option>
+                  <option value="auto" data-i18n="auto（跟随模型 API，推荐）">auto（跟随模型 API，推荐）</option>
+                  <option value="bing" data-i18n="Bing（免 Key）">Bing（免 Key）</option>
                 </select>
               </label>
               <p id="searchEffective" class="hint"></p>
-              <label class="check"><input id="cfgHttpToolEnabled" type="checkbox">启用 __http 公共网络抓取（HTTPS）</label>
-              <label class="check"><input id="cfgHttpAllowPlain" type="checkbox">允许明文 HTTP（不安全，默认关闭）</label>
-              <div class="button-row"><button id="searchSaveBtn" type="button">保存搜索与网络设置</button></div>
+              <label class="check" data-i18n="启用 __http 公共网络抓取（HTTPS）"><input id="cfgHttpToolEnabled" type="checkbox">启用 __http 公共网络抓取（HTTPS）</label>
+              <label class="check" data-i18n="允许明文 HTTP（不安全，默认关闭）"><input id="cfgHttpAllowPlain" type="checkbox">允许明文 HTTP（不安全，默认关闭）</label>
+              <div class="button-row"><button id="searchSaveBtn" type="button" data-i18n="保存搜索与网络设置">保存搜索与网络设置</button></div>
             </section>
 
             <section class="settings-card" data-settings-panel="behavior" id="settingsPanelBehavior" hidden>
               <div class="card-head">
-                <h2>Harness 行为</h2>
-                <p class="hint">Thinking 强度和 AUTO 开关在对话框旁。AUTO 控制是否自动运行模型生成的代码；此处配置思考文本、执行结果自动反馈、后台执行、NTP/RTC 自动校时和显示时区。</p>
+                <h2 data-i18n="Harness 行为">Harness 行为</h2>
+                <p class="hint" data-i18n="Thinking 强度和 AUTO 开关在对话框旁。AUTO 控制是否自动运行模型生成的代码；此处配置思考文本、执行结果自动反馈、后台执行、NTP/RTC 自动校时和显示时区。">Thinking 强度和 AUTO 开关在对话框旁。AUTO 控制是否自动运行模型生成的代码；此处配置思考文本、执行结果自动反馈、后台执行、NTP/RTC 自动校时和显示时区。</p>
               </div>
-              <label class="check"><input id="cfgShowThinking" type="checkbox">显示思考文本</label>
-              <label class="check"><input id="cfgAutoFeedback" type="checkbox">自动反馈执行结果</label>
-              <label class="check"><input id="cfgBackground" type="checkbox">后台执行代码（完成后自动继续对话）</label>
-              <label class="field">同时运行的后台程序数（1-4）<input id="cfgBackgroundMax" type="number" min="1" max="4" step="1"></label>
-              <label class="field">自动反馈最大轮数（1-128）<input id="cfgMaxTurns" type="number" min="1" max="128" step="1"></label>
-              <label class="field">单回合工具调用上限（1-128）<input id="cfgMaxToolCalls" type="number" min="1" max="128" step="1"></label>
-              <label class="field">上下文长度（tokens，1024-2000000）<input id="cfgContextTokens" type="number" min="1024" max="2000000" step="1024"></label>
-              <label class="field">自动压缩阈值（tokens，需小于上下文长度）<input id="cfgAutoCompactTokens" type="number" min="1024" max="2000000" step="1024"></label>
-              <label class="check"><input id="cfgAutoCompact" type="checkbox">启用自动压缩</label>
-              <label class="field">NTP 服务器<input id="cfgNtpServer" type="text" maxlength="255" autocomplete="off"></label>
-              <label class="field">时区偏移（分钟，UTC+8 = 480）<input id="cfgTimezoneOffset" type="number" min="-720" max="840" step="1"></label>
-              <label class="field">自动校时间隔（小时，0 = 仅首次）<input id="cfgNtpIntervalHours" type="number" min="0" max="24" step="1"></label>
-              <label class="check"><input id="cfgPersistConversation" type="checkbox">保存对话上下文（重启后恢复）</label>
-              <div class="button-row"><button id="behaviorSaveBtn" type="button">保存行为与时间设置</button></div>
+              <label class="check" data-i18n="显示思考文本"><input id="cfgShowThinking" type="checkbox">显示思考文本</label>
+              <label class="check" data-i18n="自动反馈执行结果"><input id="cfgAutoFeedback" type="checkbox">自动反馈执行结果</label>
+              <label class="check" data-i18n="后台执行代码（完成后自动继续对话）"><input id="cfgBackground" type="checkbox">后台执行代码（完成后自动继续对话）</label>
+              <label class="field" data-i18n="同时运行的后台程序数（1-4）">同时运行的后台程序数（1-4）<input id="cfgBackgroundMax" type="number" min="1" max="4" step="1"></label>
+              <label class="field" data-i18n="自动反馈最大轮数（1-128）">自动反馈最大轮数（1-128）<input id="cfgMaxTurns" type="number" min="1" max="128" step="1"></label>
+              <label class="field" data-i18n="单回合工具调用上限（1-128）">单回合工具调用上限（1-128）<input id="cfgMaxToolCalls" type="number" min="1" max="128" step="1"></label>
+              <label class="field" data-i18n="上下文长度（tokens，1024-2000000）">上下文长度（tokens，1024-2000000）<input id="cfgContextTokens" type="number" min="1024" max="2000000" step="1024"></label>
+              <label class="field" data-i18n="自动压缩阈值（tokens，需小于上下文长度）">自动压缩阈值（tokens，需小于上下文长度）<input id="cfgAutoCompactTokens" type="number" min="1024" max="2000000" step="1024"></label>
+              <label class="check" data-i18n="启用自动压缩"><input id="cfgAutoCompact" type="checkbox">启用自动压缩</label>
+              <label class="field" data-i18n="NTP 服务器">NTP 服务器<input id="cfgNtpServer" type="text" maxlength="255" autocomplete="off"></label>
+              <label class="field" data-i18n="时区偏移（分钟，UTC+8 = 480）">时区偏移（分钟，UTC+8 = 480）<input id="cfgTimezoneOffset" type="number" min="-720" max="840" step="1"></label>
+              <label class="field" data-i18n="自动校时间隔（小时，0 = 仅首次）">自动校时间隔（小时，0 = 仅首次）<input id="cfgNtpIntervalHours" type="number" min="0" max="24" step="1"></label>
+              <label class="check" data-i18n="保存对话上下文（重启后恢复）"><input id="cfgPersistConversation" type="checkbox">保存对话上下文（重启后恢复）</label>
+              <div class="button-row"><button id="behaviorSaveBtn" type="button" data-i18n="保存行为与时间设置">保存行为与时间设置</button></div>
             </section>
 
             <section class="settings-card" data-settings-panel="security" id="settingsPanelSecurity" hidden>
               <div class="card-head">
-                <h2>安全</h2>
+                <h2 data-i18n="安全">安全</h2>
                 <p id="securityStatus" class="muted"></p>
               </div>
-              <label class="field">当前管理密码<input id="cfgCurrentPassword" type="password" autocomplete="current-password"></label>
-              <label class="field">新管理密码<input id="cfgNewPassword" type="password" autocomplete="new-password"></label>
-              <label class="field">重复新密码<input id="cfgNewPassword2" type="password" autocomplete="new-password"></label>
-              <div class="button-row"><button id="passwordSaveBtn" type="button">修改管理密码</button></div>
-              <label class="field">AP 密码（下次 AP 启动生效）<input id="cfgApPassword" type="password" autocomplete="new-password"></label>
-              <div class="button-row"><button id="apPasswordBtn" type="button">修改 AP 密码</button></div>
+              <label class="field" data-i18n="当前管理密码">当前管理密码<input id="cfgCurrentPassword" type="password" autocomplete="current-password"></label>
+              <label class="field" data-i18n="新管理密码">新管理密码<input id="cfgNewPassword" type="password" autocomplete="new-password"></label>
+              <label class="field" data-i18n="重复新密码">重复新密码<input id="cfgNewPassword2" type="password" autocomplete="new-password"></label>
+              <div class="button-row"><button id="passwordSaveBtn" type="button" data-i18n="修改管理密码">修改管理密码</button></div>
+              <label class="field" data-i18n="AP 密码（下次 AP 启动生效）">AP 密码（下次 AP 启动生效）<input id="cfgApPassword" type="password" autocomplete="new-password"></label>
+              <div class="button-row"><button id="apPasswordBtn" type="button" data-i18n="修改 AP 密码">修改 AP 密码</button></div>
             </section>
 
             <section class="settings-card settings-card-danger" data-settings-panel="factory" id="settingsPanelFactory" hidden>
               <div class="card-head">
-                <h2>恢复出厂设置</h2>
-                <p class="hint">删除 config.json、secrets.json、MEMORY.md、待恢复代码、Skill、旧版 Tool 目录、工作区和对话记录，然后重启。固件、启动文件和公共 CA 证书保留。重启后 Wi-Fi 配置也会清除，需要连接设备 AP 重新设置。</p>
+                <h2 data-i18n="恢复出厂设置">恢复出厂设置</h2>
+                <p class="hint" data-i18n="删除 config.json、secrets.json、MEMORY.md、待恢复代码、Skill、旧版 Tool 目录、工作区和对话记录，然后重启。固件、启动文件和公共 CA 证书保留。重启后 Wi-Fi 配置也会清除，需要连接设备 AP 重新设置。">删除 config.json、secrets.json、MEMORY.md、待恢复代码、Skill、旧版 Tool 目录、工作区和对话记录，然后重启。固件、启动文件和公共 CA 证书保留。重启后 Wi-Fi 配置也会清除，需要连接设备 AP 重新设置。</p>
               </div>
-              <label class="field">当前管理密码<input id="factoryPassword" type="password" autocomplete="current-password"></label>
-              <label class="check"><input id="factoryConfirm" type="checkbox">我确认删除所有用户数据并重启设备</label>
-              <div class="button-row"><button id="factoryResetBtn" type="button" class="danger">恢复出厂设置</button></div>
+              <label class="field" data-i18n="当前管理密码">当前管理密码<input id="factoryPassword" type="password" autocomplete="current-password"></label>
+              <label class="check" data-i18n="我确认删除所有用户数据并重启设备"><input id="factoryConfirm" type="checkbox">我确认删除所有用户数据并重启设备</label>
+              <div class="button-row"><button id="factoryResetBtn" type="button" class="danger" data-i18n="恢复出厂设置">恢复出厂设置</button></div>
             </section>
           </div>
         </section>
@@ -585,6 +588,9 @@ body.sidebar-collapsed .composer{left:0}
 .appbar-meta{display:flex;align-items:center;gap:8px;min-width:0}
 .appbar-meta .status-text{max-width:38vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .appbar-btn{min-height:38px;padding:6px 12px;font-size:13px}
+.appbar-link{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;color:var(--text-soft);background:var(--panel);border:1px solid var(--line-strong);border-radius:var(--radius-sm);font-weight:600}
+.appbar-link:hover{background:var(--panel-strong);color:var(--text)}
+.auth-lang{position:fixed;top:14px;right:14px;z-index:30;min-height:38px;padding:6px 12px;font-size:13px}
 .status-text{color:var(--muted);font-size:12.5px;line-height:1.4;overflow-wrap:anywhere;min-width:0}
 .conn-dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:0 0 auto;box-shadow:0 0 0 3px var(--panel-strong);transition:background var(--transition)}
 .conn-dot.online{background:var(--success)}
@@ -788,7 +794,8 @@ var state = {
   scheduleSeq:null, screen:'chat', settingsSection:'network',
   settingsLoaded:false, sidebarCollapsed:false, sidebarOpen:false,
   files:[], filePath:'/', fileEditorPath:null, skills:null,
-  compacting:false
+  skillsLimit:null, fileWritable:false, fileTruncated:false,
+  relangPending:false, compacting:false
 };
 function $(id){return document.getElementById(id);}
 function setText(el,text){el.textContent = text == null ? '' : String(text);}
@@ -849,6 +856,474 @@ function api(path, options){
   });
 }
 function post(path, value){return api(path,{method:'POST',body:JSON.stringify(value || {})});}
+
+/* ---------- language ---------- */
+// Keys are the Simplified Chinese source strings; the English table below is
+// the only translation data. Templates use {name} placeholders.
+var I18N = {en:{
+"上次复位原因: {cause} ({code})。":"Last reset reason: {cause} ({code}).",
+"设备上次因供电不足复位（BROWNOUT_RESET）。请检查 USB/电源、背光和外设负载。":"The device reset because of insufficient power (BROWNOUT_RESET). Check the USB cable, power supply, backlight and peripheral load.",
+"设备上次因看门狗复位（WDT_RESET），网页会话只保存在内存中，所以需要重新登录。常见原因是生成代码长时间阻塞、没有调用 __harness_check()，或长任务超过 watchdog_ms。":"The device reset because of the watchdog (WDT_RESET); web sessions live only in RAM, so sign in again. Common causes are generated code that blocks for a long time without calling __harness_check(), or a task that exceeds watchdog_ms.",
+" · AP {minutes} 分钟后关闭":" · AP off in {minutes} min",
+" · AP {seconds} 秒后关闭":" · AP off in {seconds} s",
+" · 仅显示前 32768 字符":" · showing the first 32768 chars",
+" · 只读":" · read-only",
+" · 已用 ":" · elapsed ",
+" · 最近用量 in/out {input}/{output}":" · last usage in/out {input}/{output}",
+" · 缓存写 {tokens}":" · cache write {tokens}",
+" · 缓存读 {tokens}":" · cache read {tokens}",
+" · 超时 {timeout}":" · timeout {timeout}",
+" 尾间隔={ms}ms":" tail_gap={ms}ms",
+" 最大间隔={ms}ms":" max_gap={ms}ms",
+" 目录项过多，仅显示前 200 项。":" too many entries; showing the first 200.",
+" 秒 · 超时 {timeout}":" s · timeout {timeout}",
+" 首字={ms}ms":" first_token={ms}ms",
+"(配置 {level})":"(configured {level})",
+"<无>":"<none>",
+"<无描述>":"<no description>",
+"<无输出>":"<no output>",
+"AP 密码需为 8-63 位":"AP password must be 8-63 characters",
+"AP 密码（下次 AP 启动生效）":"AP password (applies on the next AP start)",
+"AP 模式":"AP mode",
+"API 异常":"API error",
+"API 格式":"API format",
+"API 正常":"API OK",
+"AUTO 会自动运行模型生成的代码，绕过逐次确认且拥有设备完整权限。确定开启？":"AUTO runs generated code automatically, bypassing per-run confirmation with full device access. Enable it?",
+"AUTO 已关闭":"AUTO off",
+"AUTO 已开启":"AUTO on",
+"AUTO 模式：设备会自动继续此结果，无需手动选择。":"AUTO mode: the device continues this result automatically; no manual choice is needed.",
+"Anthropic 内置 web_search":"Anthropic built-in web_search",
+"Bing 免 Key":"Bing (no key)",
+"Bing（免 Key）":"Bing (no key)",
+"CA PEM（粘贴后保存）":"CA PEM (paste, then save)",
+"CA 已保存":"CA saved",
+"CA 路径":"CA path",
+"DeepSeek 模型内置搜索":"DeepSeek built-in search",
+"ESP32-S3 仅支持 2.4 GHz 网络。":"ESP32-S3 supports 2.4 GHz networks only.",
+"Harness 行为":"Harness behavior",
+"Harness 记录":"Harness record",
+"MCP JSON 无效":"Invalid MCP JSON",
+"MCP auto 模式会无确认执行远程工具，继续？":"MCP auto mode runs remote tools without confirmation. Continue?",
+"MCP 工具已刷新":"MCP tools refreshed",
+"MCP 工具已刷新: {count}":"MCP tools refreshed: {count}",
+"MCP 已保存，正在刷新工具":"MCP saved; refreshing tools",
+"MCP 已关闭":"MCP disabled",
+"MCP 服务器 JSON":"MCP servers JSON",
+"MCP 状态不可用: {error}":"MCP status unavailable: {error}",
+"MCP 配置必须是数组":"MCP configuration must be an array",
+"MCP（远程工具）":"MCP (remote tools)",
+"MicroPython 代码":"MicroPython code",
+"MicroPython 代码（后台运行）":"MicroPython code (background)",
+"NTP 服务器":"NTP server",
+"OpenAI 兼容或 Anthropic Messages；留空的密钥字段会保留原值。":"OpenAI-compatible or Anthropic Messages; blank secret fields keep their current values.",
+"OpenAI 兼容（chat/completions）":"OpenAI compatible (chat/completions)",
+"Python 代码":"Python code",
+"SKILL.md（{chars} 字符）":"SKILL.md ({chars} chars)",
+"STA 已连接":"STA connected",
+"Skill 提案":"Skill proposal",
+"Skill 提案: {name}":"Skill proposal: {name}",
+"Skill 是 Markdown 指令包，不会执行代码。":"Skills are Markdown instruction packages and never execute code.",
+"Thinking 已设为 {level}":"Thinking set to {level}",
+"Thinking 强度":"Thinking level",
+"Thinking 强度和 AUTO 开关在对话框旁。AUTO 控制是否自动运行模型生成的代码；此处配置思考文本、执行结果自动反馈、后台执行、NTP/RTC 自动校时和显示时区。":"Thinking level and AUTO sit next to the composer. AUTO controls automatic code execution; configure thinking text, automatic feedback, background execution, NTP/RTC sync and the display timezone here.",
+"Wi-Fi 密码":"Wi-Fi password",
+"Wi-Fi 异常":"Wi-Fi error",
+"Wi-Fi 正常":"Wi-Fi OK",
+"auto 会跟随当前模型 API：Anthropic 模型使用内置 web_search，OpenAI 官方端点使用 Responses web_search，DeepSeek 直连端点使用 deepseek_web_search 服务端搜索；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing 免 Key 搜索。原生搜索不可用时自动回退到 Bing。":"auto follows the current model API: Anthropic models use built-in web_search, OpenAI endpoints use Responses web_search, direct DeepSeek endpoints use deepseek_web_search, and OpenCode Go or other inference-only compatible endpoints use keyless Bing. Failures fall back to Bing.",
+"auto（跟随模型 API，推荐）":"auto (follow the model API, recommended)",
+"{chars} 字符":"{chars} chars",
+"{count} 个":"{count}",
+"{count} 个后台任务正在运行或排队。":"{count} background jobs running or queued.",
+"{count} 分钟":"{count} min",
+"{count} 天":"{count} days",
+"{count} 小时":"{count} h",
+"{count} 秒":"{count} s",
+"一次 · {time}":"Once · {time}",
+"一次 · 延迟 {delay}":"Once · after {delay}",
+"一次性":"One-time",
+"上一级":"Up",
+"上下文":"Context",
+"上下文已压缩":"Context compacted",
+"上下文长度需为 1024-2000000":"Context length must be 1024-2000000",
+"上下文长度（tokens，1024-2000000）":"Context length (tokens, 1024-2000000)",
+"上传文本文件":"Upload text file",
+"上次: {time}{status} · 已运行 {count} 次":"Last: {time}{status} · ran {count} times",
+"上次失败":"Last failed",
+"上次错误: {error}":"Last error: {error}",
+"下次: {time}":"Next: {time}",
+"下载":"Download",
+"不想自定义 CA 时，保持当前路径和 TLS 验证开启即可。":"To use the default CA, keep this path and TLS verification enabled.",
+"丢弃":"Discard",
+"丢弃所有已完成的后台结果？正在运行或排队的任务不受影响。":"Discard all finished background results? Running or queued jobs are unaffected.",
+"丢弃结果":"Discard result",
+"丢弃记录":"Discard record",
+"丢弃这个后台执行结果？":"Discard this background result?",
+"两次密码不一致":"Passwords do not match",
+"主菜单":"Main menu",
+"也可以直接在下方输入自定义回答。":"You can also type a custom answer below.",
+"仅支持 UTF-8 文本文件":"UTF-8 text files only",
+"仅支持远程 HTTP/SSE MCP，不支持 stdio 子进程或 OAuth 浏览器登录。Header 值不会回显；省略 headers 字段表示保留原值。":"Remote HTTP/SSE MCP only; stdio subprocesses and OAuth browser login are not supported. Header values are never echoed; omit headers to keep the current value.",
+"仅私有 CA、企业内网或自建 API 需要修改。修改路径后点“保存模型配置”；上传 PEM 后点“保存 CA”。":"Only private CAs, corporate intranets or self-hosted APIs need changes. After editing the path click 'Save model configuration'; after uploading PEM click 'Save CA'.",
+"仅限可信局域网使用 · 请勿映射到公网":"Trusted LAN only · never expose to the Internet",
+"从未":"never",
+"代码":"Code",
+"代码任务":"Code task",
+"代码任务会在后台自动执行并拥有完整设备权限。确定保存？":"Code tasks run automatically in the background with full device access. Save?",
+"代码块":"Code block",
+"代码未调度":"Code not scheduled",
+"代码超时（秒，0 = 不限）":"Code timeout (s, 0 = unlimited)",
+"代码（自动模式）":"Code (auto mode)",
+"任务":"Tasks",
+"任务不存在":"Task not found",
+"会话":"Sessions",
+"你":"You",
+"你可以同时发送新消息或在前台运行另一段代码；结果会分别保留。":"You can send new messages or run another foreground program meanwhile; results are kept separately.",
+"保存":"Save",
+"保存 CA":"Save CA",
+"保存 MCP 配置":"Save MCP configuration",
+"保存修改":"Save changes",
+"保存对话上下文（重启后恢复）":"Persist conversation context (restore after reboot)",
+"保存并进入":"Save and continue",
+"保存并连接":"Save and connect",
+"保存搜索与网络设置":"Save search and network settings",
+"保存模型配置":"Save model configuration",
+"保存行为与时间设置":"Save behavior and time settings",
+"修改 AP 密码":"Change AP password",
+"修改 Wi-Fi 会先开启 AP；若当前页面断线，请连接设备 AP 后重新打开。":"Changing Wi-Fi opens the AP first; if this page disconnects, join the device AP and reopen it.",
+"修改管理密码":"Change admin password",
+"停止":"Stop",
+"停止 #{id}":"Stop #{id}",
+"停止中":"Stopping",
+"停止全部后台程序":"Stop all background jobs",
+"停止并丢弃 #{id}":"Stop and discard #{id}",
+"停止并丢弃中":"Stopping and discarding",
+"停止并丢弃全部":"Stop and discard all",
+"停止请求已发送，等待协作检查点。":"Stop requested; waiting for a cooperative checkpoint.",
+"停用":"Disable",
+"允许明文 HTTP（不安全，默认关闭）":"Allow plain HTTP (insecure, off by default)",
+"共 {count} 个 Skill{limit}":"{count} Skill(s){limit}",
+"关闭":"Off",
+"创建任务":"Create task",
+"删除":"Delete",
+"删除 config.json、secrets.json、MEMORY.md、待恢复代码、Skill、旧版 Tool 目录、工作区和对话记录，然后重启。固件、启动文件和公共 CA 证书保留。重启后 Wi-Fi 配置也会清除，需要连接设备 AP 重新设置。":"Delete config.json, secrets.json, MEMORY.md, recovered code, Skills, legacy Tool directories, workspace and conversation history, then reboot. Firmware, boot files and the public CA bundle are kept. Wi-Fi settings are cleared too; join the device AP to set them up again.",
+"删除 {kind} {path}？":"Delete {kind} {path}?",
+"删除定时任务 #{id}？":"Delete scheduled task #{id}?",
+"刷新":"Refresh",
+"刷新 MCP 工具":"Refresh MCP tools",
+"刷新历史":"Refresh history",
+"前台运行":"Run foreground",
+"单回合工具调用上限（1-128）":"Tool calls per turn (1-128)",
+"压缩上下文":"Compact context",
+"压缩中…":"Compacting…",
+"压缩失败: {error}":"Compaction failed: {error}",
+"压缩完成：{text}":"Compaction complete: {text}",
+"压缩摘要 {chars} 字符":"Summary {chars} chars",
+"参数（{chars} 字符）":"Arguments ({chars} chars)",
+"发送":"Send",
+"发送消息与设备上的 Agent 交流。输入 / 可直接运行命令；思考、工具调用、代码和正文会分别显示。":"Chat with the on-device agent. Start with / to run a command; thinking, tool calls, code and text are shown separately.",
+"取消":"Cancel",
+"取消编辑":"Cancel edit",
+"可用堆":"Heap free",
+"可稍后设置":"Optional",
+"同名文件已存在":"A file with that name already exists",
+"同名文件已存在，覆盖 {name}？":"A file with that name exists. Overwrite {name}?",
+"同时运行的后台程序数（1-4）":"Concurrent background jobs (1-4)",
+"名称":"Name",
+"后台任务":"Background jobs",
+"后台任务已结束。":"Background jobs finished.",
+"后台任务结果":"Background result",
+"后台执行代码（完成后自动继续对话）":"Run code in background (continue automatically when done)",
+"后台程序在独立线程运行；完成后可继续对话或丢弃结果。AUTO 模式下设备会自动继续结果。":"Background programs run on worker threads; continue the conversation or discard the result when done. In AUTO mode the device continues results automatically.",
+"后台运行":"Run in background",
+"启用":"Enable",
+"启用 MCP":"Enable MCP",
+"启用 __http 公共网络抓取（HTTPS）":"Enable __http public fetch (HTTPS)",
+"启用 __search":"Enable __search",
+"启用自动压缩":"Enable auto-compaction",
+"命令":"Command",
+"命令失败":"Command failed",
+"回退会删除这条用户消息及其后的所有回复（包括工具结果和执行结果）。确定继续？":"Rewind deletes this user message and every later reply (including tool and execution results). Continue?",
+"回退到这里":"Rewind to here",
+"备注: {note}":"Note: {note}",
+"失败":"Failed",
+"安全":"Security",
+"实时续答":"Live continuation",
+"家庭 Wi-Fi 名称":"Home Wi-Fi name",
+"密码":"Password",
+"密码已修改，请重新登录":"Password changed; sign in again",
+"对话":"Chat",
+"对话行为":"Chat behavior",
+"工具结果 · {name} · {status}":"Tool result · {name} · {status}",
+"工具调用":"Tool call",
+"工具调用 · {name}":"Tool call · {name}",
+"工具调用上限需为 1-64":"Tool call limit must be 1-64",
+"已上传 {path}":"Uploaded {path}",
+"已丢弃":"Discarded",
+"已丢弃 {count} 个结果":"Discarded {count} results",
+"已丢弃后台结果":"Background result discarded",
+"已保存":"Saved",
+"已停止":"Stopped",
+"已停止接收响应；设备上已开始的代码不会中断，正在等待设备结束。":"Stopped receiving the response; code already running on the device is not interrupted, and the page is waiting for it to finish.",
+"已停用":"Disabled",
+"已创建文件夹":"Folder created",
+"已删除":"Deleted",
+"已删除 {count} 项用户数据，设备正在重启":"Deleted {count} user data items; the device is rebooting",
+"已刷新":"Refreshed",
+"已加载工具: {count} 个":"Tools loaded: {count}",
+"已取消: {line}":"Cancelled: {line}",
+"已启用":"Enabled",
+"已回退 {count} 条消息":"Rewound {count} messages",
+"已安装 CA：{file}。不想自定义时保持原样即可；全量公共 CA 已部署时无需替换。":"CA installed: {file}. Keep it as-is unless you need a custom CA; the public bundle needs no replacement.",
+"已完成":"Completed",
+"已提交":"Submitted",
+"已设置":"Set",
+"已设置；留空保留；勾选清除":"Set; leave blank to keep; tick to clear",
+"已请求停止":"Stop requested",
+"已请求停止并丢弃结果，等待协作检查点；结果不会写入对话。":"Stop and discard requested; waiting for a cooperative checkpoint. The result will not enter the conversation.",
+"已请求停止当前回合，等待设备结束。":"Stop requested; waiting for the device to finish this turn.",
+"已超时":"Timed out",
+"已重命名":"Renamed",
+"延迟（秒）":"Delay (s)",
+"开始新的对话":"Start a new conversation",
+"当前实际使用：{provider}{fallback}":"In use: {provider}{fallback}",
+"当前目录只读，只能查看或下载系统文件。":"This directory is read-only; system files can only be viewed or downloaded.",
+"当前目录可写。":"This directory is writable.",
+"当前管理密码":"Current admin password",
+"待执行代码":"Pending code",
+"思考过程 ({chars} 字)":"Thinking ({chars} chars)",
+"恢复出厂设置":"Factory reset",
+"恢复出厂设置会删除所有用户数据并重启设备，且不可撤销。确定继续？":"Factory reset deletes all user data and reboots the device. This cannot be undone. Continue?",
+"恢复出厂设置已完成。请连接设备 AP（ESP32-Harness-XXXX）后打开 http://192.168.4.1/ 重新设置。":"Factory reset complete. Join the device AP (ESP32-Harness-XXXX) and open http://192.168.4.1/ to set it up again.",
+"成功":"Succeeded",
+"我确认删除所有用户数据并重启设备":"I understand that all user data will be deleted and the device rebooted",
+"或本地时间（YYYY-MM-DD HH:MM）":"Or local time (YYYY-MM-DD HH:MM)",
+"执行中":"Running",
+"执行方式":"Schedule",
+"执行结果":"Execution result",
+"执行结果: {result} ({ms} ms)":"Execution result: {result} ({ms} ms)",
+"按设备 RTC 的本地时间执行。一次性任务重启后仍保留；重复任务错过多次时只补跑一次。提示词任务会让 AI 在指定时间执行，代码任务在后台运行。":"Runs on the device RTC in local time. One-time tasks survive reboots; missed repeats run once. Prompt tasks let the AI run at the given time; code tasks run in the background.",
+"按间隔重复":"Repeat every interval",
+"排队中":"Queued",
+"接收中":"Receiving",
+"提示词":"Prompt",
+"提示词任务":"Prompt task",
+"提示词（到点后让 AI 执行）":"Prompt (the AI runs it when due)",
+"搜索提供方":"Search provider",
+"搜索设置已保存":"Search settings saved",
+"收起":"Collapse",
+"收起侧边栏":"Collapse sidebar",
+"敏感":"Sensitive",
+"敏感文件不可通过网页读取或下载":"Sensitive files cannot be read or downloaded from the web console",
+"文件":"Files",
+"文件已保存":"File saved",
+"文本":"Text",
+"新名称":"New name",
+"新建定时任务":"New scheduled task",
+"新建文件夹":"New folder",
+"新建文本文件":"New text file",
+"新文件名（字母、数字、点、下划线、连字符）":"New file name (letters, digits, dot, underscore, hyphen)",
+"新文件夹名（字母、数字、点、下划线、连字符）":"New folder name (letters, digits, dot, underscore, hyphen)",
+"新管理密码":"New admin password",
+"无":"None",
+"时区偏移需为 -720 到 840 分钟":"Timezone offset must be -720 to 840 minutes",
+"时区偏移（分钟，UTC+8 = 480）":"Timezone offset (minutes, UTC+8 = 480)",
+"时间使用设置页中的时区。代码任务拥有完整设备权限，保存前会再次确认。":"Times use the timezone from settings. Code tasks have full device access and are confirmed again before saving.",
+"显示思考文本":"Show thinking text",
+"显示或隐藏侧边栏":"Show or hide the sidebar",
+"暂无 Skill。":"No Skills.",
+"暂无后台任务。可以让助手在后台运行长时间程序。":"No background jobs. Ask the assistant to run a long program in the background.",
+"暂无定时任务。可以新建任务，也可以直接让助手“10 分钟后提醒我”。":"No scheduled tasks. Create one, or ask the assistant to 'remind me in 10 minutes'.",
+"有已完成后台结果，但请先处理待执行代码/Skill 或回答问题，之后才能继续结果。":"A background result is ready, but resolve the pending code/Skill or answer the question first; then you can continue it.",
+"有待处理项: {pending}":"Pending item: {pending}",
+"未命名":"Unnamed",
+"未检测到 CA 文件：{file}。使用公共 HTTPS 前请部署全量 bundle 或在下方上传对应根证书。":"No CA file found at {file}. Deploy the public bundle or upload the matching root CA below before using public HTTPS.",
+"未知错误":"unknown error",
+"未设置":"Not set",
+"本地记录":"Local record",
+"查看":"View",
+"查看 SKILL.md":"View SKILL.md",
+"查看代码（{chars} 字符）":"View code ({chars} chars)",
+"查看完整提案（{chars} 字符）":"View full proposal ({chars} chars)",
+"查看执行输出 #{id}（{chars} 字符）":"View output #{id} ({chars} chars)",
+"查看执行输出（{chars} 字符）":"View execution output ({chars} chars)",
+"模型":"Model",
+"模型: {status}":"Model: {status}",
+"模型可以通过 __skill 提案把常用流程保存为 Skill；也可以在串口使用 /skill-save。":"The model can save recurring workflows as Skills through __skill proposals; /skill-save is also available on the serial console.",
+"模型提问: {header}":"Model question: {header}",
+"模式 {mode} · STA {sta} · AP {ap}":"Mode {mode} · STA {sta} · AP {ap}",
+"正在压缩上下文… · {mode}":"Compacting context… · {mode}",
+"正在压缩上下文，请稍候":"Compacting context, please wait",
+"正在压缩上下文，请稍候…":"Compacting context, please wait…",
+"正在连接，若断线请连接设备 AP":"Connecting; if the page drops, join the device AP",
+"每 {interval} 重复":"Every {interval}",
+"每天 {time}":"Daily {time}",
+"每天固定时间":"Daily at a fixed time",
+"每天时间（HH:MM）":"Daily time (HH:MM)",
+"测试 API":"Test API",
+"测试 Wi-Fi":"Test Wi-Fi",
+"浏览设备 VFS。只有 /workspace 下的文件可以修改、上传、重命名或删除；系统文件只读，/secrets.json 和 /mcp.json 不会通过网页读取或下载。":"Browse the device VFS. Only files under /workspace can be edited, uploaded, renamed or deleted; system files are read-only, and /secrets.json and /mcp.json are never exposed through the web console.",
+"消息 {messages} 条 · {chars} 字符 · 约 {tokens} tokens · {percent}%":"{messages} messages · {chars} chars · ~{tokens} tokens · {percent}%",
+"清空会删除全部对话历史；压缩会调用模型生成摘要。":"Clear deletes all conversation history; compact calls the model to build a summary.",
+"清空对话":"Clear conversation",
+"清空已完成结果":"Clear finished results",
+"清空当前对话历史？":"Clear the current conversation history?",
+"清除 API Key":"Clear API key",
+"清除 Wi-Fi 密码":"Clear Wi-Fi password",
+"版本":"Version",
+"版本 {version}{thinking} · 固件运行正常时 heap 会随请求波动":"Version {version}{thinking} · heap varies with requests while the firmware is healthy",
+"状态":"Status",
+"留空保留；勾选清除":"Leave blank to keep; tick to clear",
+"留空表示开放网络":"Leave blank for an open network",
+"登录":"Sign in",
+"登录后即可对话、运行 / 命令和管理设备。":"Sign in to chat, run / commands and manage the device.",
+"目录":"Directory",
+"目录为空。":"The directory is empty.",
+"确认执行该命令？":"Run this command?",
+"空闲":"Idle",
+"立即运行":"Run now",
+"管理密码":"Admin password",
+"管理密码: {web} · AP 密码: {ap}":"Admin password: {web} · AP password: {ap}",
+"管理密码（至少 8 位）":"Admin password (at least 8 chars)",
+"类型":"Type",
+"系统":"System",
+"继续 #{id}":"Continue #{id}",
+"编辑":"Edit",
+"编辑定时任务 #{id}":"Edit scheduled task #{id}",
+"编辑文件":"Edit file",
+"网络":"Network",
+"网络未连接":"Not connected",
+"网络模式":"Network mode",
+"网页只显示最近 {shown}/{total} 条消息（受 web_history_limit / web_history_chars 限制）；更早的上下文可用串口 /history 查看。":"The web view shows the latest {shown}/{total} messages (bounded by web_history_limit / web_history_chars); use /history on the serial console for older context.",
+"网页搜索":"Web search",
+"自动化任务":"Scheduled tasks",
+"自动压缩阈值需不小于 1024 且小于上下文长度":"Auto-compaction threshold must be at least 1024 and below the context length",
+"自动压缩阈值（tokens，需小于上下文长度）":"Auto-compaction threshold (tokens, below the context length)",
+"自动反馈执行结果":"Auto-feedback execution results",
+"自动反馈最大轮数（1-128）":"Max auto-feedback turns (1-128)",
+"自动反馈第 {turn} 轮...":"Auto-feedback turn {turn}...",
+"自动校时间隔需为 0-24 小时":"NTP sync interval must be 0-24 hours",
+"自动校时间隔（小时，0 = 仅首次）":"NTP sync interval (hours, 0 = first boot only)",
+"自动模式已开启，代码已提交执行。":"Auto mode is on; the code was submitted for execution.",
+"自动运行模型生成的代码；开启需要确认":"Run model-generated code automatically; confirmation is required to enable",
+"至少 8 位，用于登录网页控制台。":"At least 8 characters, used to sign in to the web console.",
+"行为与时间设置已保存":"Behavior and time settings saved",
+"记录 {records}/{limit} · 已完成 {finished} · 空闲 {free}{full}":"Records {records}/{limit} · finished {finished} · free {free}{full}",
+"设备回合":"Device turn",
+"设备已结束当前回合。":"The device finished the current turn.",
+"设备端智能体控制台":"On-device agent console",
+"设置":"Settings",
+"设置 · ":"Settings · ",
+"请先勾选确认删除所有用户数据":"Tick the confirmation box first",
+"请填写延迟秒数或本地时间":"Enter a delay in seconds or a local time",
+"请填写每天时间（HH:MM）":"Enter the daily time (HH:MM)",
+"请求停止后台程序并丢弃结果？停止仍依赖协作检查点；阻塞中的 C/SPI 调用可能只能等待看门狗，结果不会进入对话。":"Stop the background program and discard its result? Stopping still depends on cooperative checkpoints; a blocked C/SPI call may only stop at the watchdog, and the result will not enter the conversation.",
+"请求停止后台程序？只有执行到协作检查点的代码会停止；阻塞中的 C/SPI 调用可能只能等待看门狗。":"Stop the background program? Only code that reaches a cooperative checkpoint stops; a blocked C/SPI call may only stop at the watchdog.",
+"请求失败: {message}":"Request failed: {message}",
+"请输入代码":"Enter the code",
+"请输入当前管理密码":"Enter the current admin password",
+"请输入提示词":"Enter the prompt",
+"请输入新管理密码":"Enter a new admin password",
+"请连接设备 AP{ssid}，然后打开 http://{ip}{port}/ 完成设置。":"Join the device AP{ssid}, then open http://{ip}{port}/ to finish setup.",
+"读取文件失败":"Failed to read the file",
+"超时停止":"Stopped on timeout",
+"输入消息，或 / 命令；Enter 发送，Shift+Enter 换行":"Type a message or / command; Enter sends, Shift+Enter inserts a newline",
+"输出（{chars} 字符）":"Output ({chars} chars)",
+"运行中":"Running",
+"运行状态":"Runtime",
+"这段代码没有排入执行；可以让助手重新生成，或直接在下方输入新消息。":"This code was not scheduled to run; ask the assistant to regenerate it or type a new message below.",
+"连接设备 AP，配置网络与模型":"Join the device AP to set up network and model",
+"退出登录":"Sign out",
+"部分消息在网页视图中被截断（每条最多 8192 字符）；完整内容请用串口 /history。":"Some messages are truncated in the web view (8192 chars each); use /history on the serial console for the full content.",
+"重命名":"Rename",
+"重复新密码":"Repeat new password",
+"重复管理密码":"Repeat admin password",
+"重复间隔至少 30 秒":"Repeat interval must be at least 30 seconds",
+"错误: {error}":"Error: {error}",
+"错误: {message}":"Error: {message}",
+"问题":"question",
+"间隔（秒，至少 30）":"Interval (s, at least 30)",
+"首次设置":"First-time setup",
+"验证 TLS 证书":"Verify TLS certificates",
+"高级：自定义 CA（通常无需修改）":"Advanced: custom CA (usually unchanged)",
+"（上限 {limit}）":" (limit {limit})",
+"（失败时自动回退到 Bing）":" (falls back to Bing on failure)",
+"（已达上限，请先继续或丢弃部分结果）":" (limit reached; continue or discard some results first)",
+"（最近一次未返回 thinking 文本）":" (the last response returned no thinking text)",
+"（本次 {level}）":" (this request: {level})",
+"（检测到明显无限循环，需手动运行）":" (obvious infinite loop detected; run manually)",
+"；错误: {errors}":"; errors: {errors}"
+}};
+function initialLang(){
+  try{
+    var saved=localStorage.getItem('harness-lang');
+    if(saved==='zh'||saved==='en') return saved;
+  }catch(e){}
+  var nav=(navigator.language||navigator.userLanguage||'zh').toLowerCase();
+  return nav.indexOf('zh')===0?'zh':'en';
+}
+var LANG=initialLang();
+function t(key, vars){
+  var text=key==null?'':String(key);
+  if(LANG==='en'&&I18N.en[text]!=null) text=I18N.en[text];
+  if(vars){
+    text=text.replace(/\{(\w+)\}/g,function(all,name){
+      return vars[name]==null?all:String(vars[name]);
+    });
+  }
+  return text;
+}
+function firstTextNode(el){
+  for(var i=0;i<el.childNodes.length;i++){
+    var node=el.childNodes[i];
+    if(node.nodeType===3&&node.nodeValue.trim()) return node;
+  }
+  return null;
+}
+function setNodeText(el,text){
+  var node=firstTextNode(el);
+  if(node){
+    var value=node.nodeValue||'';
+    var lead=value.match(/^\s*/)[0];
+    var tail=value.match(/\s*$/)[0];
+    node.nodeValue=lead+text+tail;
+  } else {
+    el.appendChild(document.createTextNode(text));
+  }
+}
+function syncLangButtons(){
+  var label=LANG==='zh'?'EN':'中文';
+  var ids=['langBtn','authLangBtn'];
+  for(var i=0;i<ids.length;i++){
+    var el=$(ids[i]); if(!el) continue;
+    el.textContent=label;
+    el.title=LANG==='zh'?'Switch to English':'切换到简体中文';
+    el.setAttribute('aria-label',el.title);
+  }
+}
+function applyI18n(){
+  var nodes=document.querySelectorAll('[data-i18n]');
+  for(var i=0;i<nodes.length;i++){
+    setNodeText(nodes[i],t(nodes[i].getAttribute('data-i18n')));
+  }
+  var attrs=[['data-i18n-placeholder','placeholder'],
+             ['data-i18n-title','title'],
+             ['data-i18n-aria','aria-label']];
+  for(var a=0;a<attrs.length;a++){
+    var list=document.querySelectorAll('['+attrs[a][0]+']');
+    for(var j=0;j<list.length;j++){
+      list[j].setAttribute(attrs[a][1],
+        t(list[j].getAttribute(attrs[a][0])));
+    }
+  }
+  document.documentElement.lang=LANG==='zh'?'zh-CN':'en';
+  syncLangButtons();
+}
+function setLang(lang){
+  LANG=lang==='en'?'en':'zh';
+  try{localStorage.setItem('harness-lang',LANG);}catch(e){}
+  applyI18n();
+  relocalize();
+}
 
 /* ---------- navigation and sidebar ---------- */
 var SCREEN_IDS = {
@@ -940,6 +1415,13 @@ function onScreenShown(name,section){
     updateEmptyState(); autoScrollChat(true); syncComposerHeight();
   }
 }
+function updateScreenTitle(){
+  if(state.screen==='settings'){
+    setText($('screenTitle'),t('设置 · ')+t(SETTINGS_TITLES[state.settingsSection]||'网络'));
+  } else {
+    setText($('screenTitle'),t(SCREEN_TITLES[state.screen]||'对话'));
+  }
+}
 function showScreen(name,section){
   if(!SCREEN_IDS[name]) name='chat';
   state.screen=name;
@@ -948,13 +1430,8 @@ function showScreen(name,section){
   for(key in SCREEN_IDS){
     show($(SCREEN_IDS[key]),key===name);
   }
-  if(name==='settings'){
-    showSettingsPanel(state.settingsSection);
-    setText($('screenTitle'),'设置 · '+(SETTINGS_TITLES[state.settingsSection]||'网络'));
-    openGroup('settings',true);
-  } else {
-    setText($('screenTitle'),SCREEN_TITLES[name]||'对话');
-  }
+  if(name==='settings') openGroup('settings',true);
+  updateScreenTitle();
   if(name==='background'||name==='schedules') openGroup('tasks',true);
   updateNavActive();
   if(isMobile()){state.sidebarOpen=false;syncSidebar();}
@@ -987,42 +1464,46 @@ function renderStatusScreen(status){
   var thinkingState=status.thinking||{};
   var thinkingText=' · thinking '+(thinkingState.level||'-');
   if(thinkingState.effective&&thinkingState.effective!==thinkingState.level){
-    thinkingText+='（本次 '+(thinkingState.effective||'-')+'）';
+    thinkingText+=t('（本次 {level}）',{level:thinkingState.effective||'-'});
   }
   if(thinkingState.effective&&thinkingState.effective!=='disabled'&&thinkingState.last_reasoning_chars===0){
-    thinkingText+='（最近一次未返回 thinking 文本）';
+    thinkingText+=t('（最近一次未返回 thinking 文本）');
   }
-  setText($('statusVersion'),'版本 '+(status.version||'-')+thinkingText+' · 固件运行正常时 heap 会随请求波动');
+  setText($('statusVersion'),t('版本 {version}{thinking} · 固件运行正常时 heap 会随请求波动',
+    {version:status.version||'-',thinking:thinkingText}));
   var bar=$('contextBar'); if(bar) bar.style.width=percent+'%';
-  setText($('contextText'),'消息 '+((history.messages==null)?'-':history.messages)+' 条 · '+
-    ((history.chars==null)?'-':history.chars)+' 字符 · 约 '+
-    ((history.estimated_tokens==null)?'-':history.estimated_tokens)+' tokens · '+
-    (Math.round(percent*10)/10)+'%');
+  setText($('contextText'),t('消息 {messages} 条 · {chars} 字符 · 约 {tokens} tokens · {percent}%',{
+    messages:(history.messages==null)?'-':history.messages,
+    chars:(history.chars==null)?'-':history.chars,
+    tokens:(history.estimated_tokens==null)?'-':history.estimated_tokens,
+    percent:(Math.round(percent*10)/10)}));
   var usage=(status.model&&status.model.usage)||{};
-  var summaryText='压缩摘要 '+(history.summary_chars||0)+' 字符';
+  var summaryText=t('压缩摘要 {chars} 字符',{chars:history.summary_chars||0});
   if(usage.input_tokens||usage.output_tokens){
-    summaryText+=' · 最近用量 in/out '+((usage.input_tokens||0))+'/'+((usage.output_tokens||0));
-    if(usage.cache_read_tokens) summaryText+=' · 缓存读 '+(usage.cache_read_tokens||0);
-    if(usage.cache_creation_tokens) summaryText+=' · 缓存写 '+(usage.cache_creation_tokens||0);
+    summaryText+=t(' · 最近用量 in/out {input}/{output}',
+      {input:(usage.input_tokens||0),output:(usage.output_tokens||0)});
+    if(usage.cache_read_tokens) summaryText+=t(' · 缓存读 {tokens}',{tokens:usage.cache_read_tokens||0});
+    if(usage.cache_creation_tokens) summaryText+=t(' · 缓存写 {tokens}',{tokens:usage.cache_creation_tokens||0});
   }
   setText($('contextSummary'),summaryText);
-  setText($('statusTurn'),status.turn_busy?'运行中':'空闲');
+  setText($('statusTurn'),status.turn_busy?t('运行中'):t('空闲'));
   var backgrounds=status.backgrounds||[];
-  setText($('statusBackground'),backgrounds.length?backgrounds.length+' 个':'0');
+  setText($('statusBackground'),backgrounds.length?t('{count} 个',{count:backgrounds.length}):'0');
   var quota=$('backgroundQuota');
   if(quota&&status.background_records!=null&&status.background_limit!=null){
     var records=status.background_records, limit=status.background_limit;
     var finished=backgrounds.filter(function(bg){
       return bg.phase==='ready'||bg.phase==='error';
     }).length;
-    setText(quota,'记录 '+records+'/'+limit+' · 已完成 '+finished+' · 空闲 '+
-      Math.max(0,limit-records)+
-      (records>=limit?'（已达上限，请先继续或丢弃部分结果）':''));
+    setText(quota,t('记录 {records}/{limit} · 已完成 {finished} · 空闲 {free}{full}',{
+      records:records,limit:limit,finished:finished,
+      free:Math.max(0,limit-records),
+      full:records>=limit?t('（已达上限，请先继续或丢弃部分结果）'):''}));
   }
-  setText($('statusLive'),status.live&&status.live.active?'接收中':'无');
+  setText($('statusLive'),status.live&&status.live.active?t('接收中'):t('无'));
   setText($('statusVersionShort'),status.version||'-');
   if(state.compacting){
-    setText($('statusLine'),'正在压缩上下文… · '+(status.mode||'off'));
+    setText($('statusLine'),t('正在压缩上下文… · {mode}',{mode:status.mode||'off'}));
   }
 }
 function statusConnectionText(status){
@@ -1030,7 +1511,9 @@ function statusConnectionText(status){
   var ip=status.sta_ip||status.ap_ip||'-';
   var apNote='';
   if(status.ap_active&&status.ap_off_in_s>0){
-    apNote=' · AP '+(status.ap_off_in_s>=120?Math.ceil(status.ap_off_in_s/60)+' 分钟后关闭':status.ap_off_in_s+' 秒后关闭');
+    apNote=status.ap_off_in_s>=120
+      ?t(' · AP {minutes} 分钟后关闭',{minutes:Math.ceil(status.ap_off_in_s/60)})
+      :t(' · AP {seconds} 秒后关闭',{seconds:status.ap_off_in_s});
   }
   return mode+' · '+ip+(status.model&&status.model.model?' · '+status.model.model:'')+apNote;
 }
@@ -1042,7 +1525,7 @@ function renderStatus(status){
   setText($('modeText'),text);
   setText($('sideStatusText'),text);
   var health=status.wifi_error?'warn':(status.sta_ip?'online':(status.ap_active?'ap':'warn'));
-  var title=status.wifi_error?'Wi-Fi: '+status.wifi_error:(status.sta_ip?'STA 已连接':(status.ap_active?'AP 模式':'网络未连接'));
+  var title=status.wifi_error?'Wi-Fi: '+status.wifi_error:(status.sta_ip?t('STA 已连接'):(status.ap_active?t('AP 模式'):t('网络未连接')));
   ['connDot','sideConnDot'].forEach(function(id){
     var dot=$(id);
     if(dot){dot.className='conn-dot '+health;dot.title=title;}
@@ -1081,6 +1564,12 @@ function renderStatus(status){
       if(state.historyLoaded&&!state.streaming){refreshHistory().catch(function(){});}
     }
   }
+  if(state.relangPending&&!state.streaming&&state.historyLoaded){
+    // The turn finished after a language switch: rebuild the chat log so
+    // bubble labels match the selected language.
+    state.relangPending=false;
+    refreshHistory().catch(function(){});
+  }
 }
 function refreshStatus(){
   return api('/api/status').then(function(status){renderStatus(status);return status;}).catch(function(err){if(err.status===401)showLogin();throw err;});
@@ -1091,7 +1580,7 @@ function refreshCurrentScreen(){
   else if(state.screen==='skills') promise=loadSkills();
   else if(state.screen==='settings') promise=loadConfig().then(function(){return loadMcp();});
   else promise=refreshStatus().then(function(){if(state.screen==='chat') return refreshHistory();});
-  promise.then(function(){toast('已刷新');}).catch(function(err){toast(err.message);});
+  promise.then(function(){toast(t('已刷新'));}).catch(function(err){toast(err.message);});
 }
 
 /* ---------- chat bubbles ---------- */
@@ -1121,7 +1610,7 @@ function bubbleBody(el,text){
 function logMessage(role, text, cls){
   if(role==='user'){
     startTurn();
-    var el=addBubble('user','你'); bubbleBody(el,text);
+    var el=addBubble('user',t('你')); bubbleBody(el,text);
     return el;
   }
   state.current=null;
@@ -1150,7 +1639,7 @@ function blockLabel(language){
     skill:'Skill 提案',text:'文本',txt:'文本',plain:'文本',
     plaintext:'文本',json:'JSON',bash:'Shell',sh:'Shell',
     javascript:'JavaScript',js:'JavaScript',html:'HTML',css:'CSS'};
-  return labels[language.toLowerCase()] || language || '代码';
+  return t(labels[language.toLowerCase()] || language || '代码');
 }
 function assistantSegments(text){
   var segments=[], cursor=0;
@@ -1160,7 +1649,7 @@ function assistantSegments(text){
     if(start>cursor) segments.push({kind:'text',text:text.slice(cursor,start)});
     var lineEnd=text.indexOf('\n',start+3);
     if(lineEnd<0){
-      segments.push({kind:'code',label:'代码块',content:text.slice(start+3),open:true});
+      segments.push({kind:'code',label:t('代码块'),content:text.slice(start+3),open:true});
       break;
     }
     var language=text.slice(start+3,lineEnd).trim().split(/\s+/)[0];
@@ -1346,7 +1835,8 @@ function renderAssistantBody(b){
       var codeEl=document.createElement('div'); codeEl.className='code-segment';
       var label=document.createElement('div'); label.className='bubble-label';
       label.textContent=segment.label; codeEl.appendChild(label);
-      var summary=(segment.open?'代码接收中（':'展开代码（')+segment.content.length+' 字符）';
+      var summary=t(segment.open?'代码接收中（{chars} 字符）':'展开代码（{chars} 字符）',
+        {chars:segment.content.length});
       codeEl.appendChild(collapsibleBlock(
         summary,segment.content,openStates[detailIndex]===true));
       detailIndex+=1;
@@ -1383,7 +1873,7 @@ function setAssistantText(text){
 }
 function reasoningBubble(){
   var el=addBubble('reasoning','');
-  var details=collapsibleBlock('思考过程 (0 字)','',false);
+  var details=collapsibleBlock(t('思考过程 ({chars} 字)',{chars:0}),'',false);
   el.appendChild(details);
   return {
     el:el, details:details, pre:details.querySelector('pre'),
@@ -1401,22 +1891,22 @@ function appendReasoning(chunk){
   var previousTop=pre.scrollTop;
   pre.appendChild(document.createTextNode(text));
   reasoning.chars+=text.length;
-  reasoning.summary.textContent='思考过程 ('+reasoning.chars+' 字)';
+  reasoning.summary.textContent=t('思考过程 ({chars} 字)',{chars:reasoning.chars});
   pre.scrollTop=nearBottom?pre.scrollHeight:previousTop;
   scrollIfStick(stick);
 }
 function toolCallBubble(name,args){
   var text=typeof args==='string'?args:JSON.stringify(args||{});
-  var el=addBubble('tool','工具调用 · '+(name||''));
-  el.appendChild(collapsibleBlock('参数（'+text.length+' 字符）',text,text.length<=200));
+  var el=addBubble('tool',t('工具调用 · {name}',{name:name||''}));
+  el.appendChild(collapsibleBlock(t('参数（{chars} 字符）',{chars:text.length}),text,text.length<=200));
 }
 function toolResultBubble(name,ok,output,error,elapsed){
   var text=(output||'')+(error?'\n'+error:'');
-  if(!text) text='<无输出>';
-  var label='工具结果 · '+(name||'')+' · '+(ok?'OK':'ERROR');
+  if(!text) text=t('<无输出>');
+  var label=t('工具结果 · {name} · {status}',{name:name||'',status:ok?'OK':'ERROR'});
   if(elapsed!=null) label+=' · '+elapsed+'ms';
   var el=addBubble('tool'+(ok?'':' err'),label);
-  el.appendChild(collapsibleBlock('输出（'+text.length+' 字符）',text,false));
+  el.appendChild(collapsibleBlock(t('输出（{chars} 字符）',{chars:text.length}),text,false));
 }
 function modelMeta(text){
   var turn=ensureTurn();
@@ -1487,7 +1977,7 @@ function disableQuestions(){
   if(state.pendingKey==='question'){state.pendingKey=null;state.pendingEl=null;}
 }
 function renderQuestion(ev){
-  var el=card('模型提问: '+(ev.header||'问题'));
+  var el=card(t('模型提问: {header}',{header:ev.header||t('问题')}));
   el.classList.add('question-card');
   el._questionKey=questionKey(ev);
   state.answeredQuestion=null;
@@ -1518,7 +2008,7 @@ function renderQuestion(ev){
   }
   if(ev.allow_custom!==false){
     var hint=document.createElement('p'); hint.className='hint';
-    hint.textContent='也可以直接在下方输入自定义回答。'; el.appendChild(hint);
+    hint.textContent=t('也可以直接在下方输入自定义回答。'); el.appendChild(hint);
   }
   state.pendingKey='question'; state.pendingEl=el;
   return el;
@@ -1547,65 +2037,65 @@ function removeCodeCards(source){
 function renderCode(ev){
   var runnable=ev.runnable!==false;
   var source=ev.source||'';
-  var title=runnable?(ev.auto?'代码（自动模式）':('待执行代码'+(ev.safe===false?'（检测到明显无限循环，需手动运行）':''))):'代码未调度';
-  if(ev.timeout_s!=null) title+=' · 超时 '+(ev.timeout_s===0?'∞':ev.timeout_s+'s');
+  var title=runnable?(ev.auto?t('代码（自动模式）'):(t('待执行代码')+(ev.safe===false?t('（检测到明显无限循环，需手动运行）'):''))):t('代码未调度');
+  if(ev.timeout_s!=null) title+=t(' · 超时 {timeout}',{timeout:ev.timeout_s===0?'∞':ev.timeout_s+'s'});
   var el=card(title);
   el.classList.add('code-card');
   el._codeSource=source;
   state.pendingCode=null;
-  el.appendChild(collapsibleBlock('查看代码（'+source.length+' 字符）',source,false));
+  el.appendChild(collapsibleBlock(t('查看代码（{chars} 字符）',{chars:source.length}),source,false));
   if(!runnable){
     var blocked=document.createElement('p');blocked.className='hint';
-    blocked.textContent='这段代码没有排入执行；可以让助手重新生成，或直接在下方输入新消息。';
+    blocked.textContent=t('这段代码没有排入执行；可以让助手重新生成，或直接在下方输入新消息。');
     el.appendChild(blocked);return;
   }
   if(ev.auto){
     var note=document.createElement('p');note.className='hint';
-    note.textContent='自动模式已开启，代码已提交执行。';el.appendChild(note);return;
+    note.textContent=t('自动模式已开启，代码已提交执行。');el.appendChild(note);return;
   }
   state.pendingKey='code'; state.pendingEl=el; state.pendingCode=source;
   var actions=document.createElement('div'); actions.className='actions';
   var backgroundEnabled=!(state.status&&state.status.auto&&state.status.auto.background===false);
   if(ev.timeout_s!==0){
-    var run=document.createElement('button'); run.textContent='前台运行';
+    var run=document.createElement('button'); run.textContent=t('前台运行');
     run.onclick=function(){runPending('foreground',source);};
     actions.appendChild(run);
   }
   if(backgroundEnabled){
-    var bgRun=document.createElement('button'); bgRun.type='button'; bgRun.textContent='后台运行';
+    var bgRun=document.createElement('button'); bgRun.type='button'; bgRun.textContent=t('后台运行');
     bgRun.onclick=function(){runPending('background',source);};
     actions.appendChild(bgRun);
   }
-  var discard=document.createElement('button'); discard.className='ghost'; discard.textContent='丢弃';
+  var discard=document.createElement('button'); discard.className='ghost'; discard.textContent=t('丢弃');
   discard.onclick=function(){
     markCodeConsumed(source);
     post('/api/discard',{}).then(function(){
       removeCodeCards(source);
       state.pendingKey=null; state.pendingEl=null; state.pendingCode=null;
-      toast('已丢弃'); refreshStatus().catch(function(){});
+      toast(t('已丢弃')); refreshStatus().catch(function(){});
     }).catch(function(e){toast(e.message);});
   };
   actions.appendChild(discard); el.appendChild(actions);
 }
 function renderProposal(ev){
-  var el=card('Skill 提案: '+(ev.name||''));
+  var el=card(t('Skill 提案: {name}',{name:ev.name||''}));
   el.classList.add('skill-card');
   var content=ev.body||'';
-  el.appendChild(collapsibleBlock('查看完整提案（'+content.length+' 字符）',content,false));
+  el.appendChild(collapsibleBlock(t('查看完整提案（{chars} 字符）',{chars:content.length}),content,false));
   state.pendingKey='skill:'+(ev.name||''); state.pendingEl=el;
   var actions=document.createElement('div'); actions.className='actions';
-  var save=document.createElement('button'); save.textContent='保存';
+  var save=document.createElement('button'); save.textContent=t('保存');
   save.onclick=function(){
     post('/api/save-skill',{}).then(function(){
       state.pendingKey=null;state.pendingEl=null;el.remove();
-      toast('已保存');refreshStatus();
+      toast(t('已保存'));refreshStatus();
     }).catch(function(e){toast(e.message);});
   };
-  var discard=document.createElement('button'); discard.className='ghost'; discard.textContent='丢弃';
+  var discard=document.createElement('button'); discard.className='ghost'; discard.textContent=t('丢弃');
   discard.onclick=function(){
     post('/api/discard',{}).then(function(){
       state.pendingKey=null;state.pendingEl=null;el.remove();
-      toast('已丢弃');refreshStatus().catch(function(){});
+      toast(t('已丢弃'));refreshStatus().catch(function(){});
     }).catch(function(e){toast(e.message);});
   };
   actions.appendChild(save);actions.appendChild(discard);el.appendChild(actions);
@@ -1628,15 +2118,15 @@ function handleEvent(ev){
     logMessage('system',ev.d||'','system'); return;
   }
   if(ev.t==='model'){
-    var text='模型: '+(ev.ok?'OK':'ERROR')+(ev.finish?' finish='+ev.finish:'')+(ev.elapsed_ms!=null?' '+ev.elapsed_ms+'ms':'');
-    if(ev.first_token_ms) text+=' 首字='+ev.first_token_ms+'ms';
+    var text=t('模型: {status}',{status:ev.ok?'OK':'ERROR'})+(ev.finish?' finish='+ev.finish:'')+(ev.elapsed_ms!=null?' '+ev.elapsed_ms+'ms':'');
+    if(ev.first_token_ms) text+=t(' 首字={ms}ms',{ms:ev.first_token_ms});
     if(ev.token_count) text+=' chunks='+ev.token_count;
-    if(ev.max_gap_ms) text+=' 最大间隔='+ev.max_gap_ms+'ms';
-    if(ev.tail_gap_ms) text+=' 尾间隔='+ev.tail_gap_ms+'ms';
+    if(ev.max_gap_ms) text+=t(' 最大间隔={ms}ms',{ms:ev.max_gap_ms});
+    if(ev.tail_gap_ms) text+=t(' 尾间隔={ms}ms',{ms:ev.tail_gap_ms});
     if(ev.input_tokens||ev.output_tokens) text+=' tokens='+(ev.input_tokens||0)+'/'+(ev.output_tokens||0);
     if(ev.cache_read_tokens) text+=' cache_read='+ev.cache_read_tokens;
     if(ev.thinking_level) text+=' thinking='+ev.thinking_level;
-    if(ev.thinking_overridden) text+='(配置 '+ev.thinking_configured+')';
+    if(ev.thinking_overridden) text+=t('(配置 {level})',{level:ev.thinking_configured});
     if(ev.error) text+=' '+ev.error;
     modelMeta(text);
     return;
@@ -1658,7 +2148,7 @@ function handleEvent(ev){
   if(ev.t==='question'){state.current=null;renderQuestion(ev);return;}
   if(ev.t==='feedback'){
     state.current=null;
-    logMessage('system','自动反馈第 '+(ev.turn||'?')+' 轮...','system');return;
+    logMessage('system',t('自动反馈第 {turn} 轮...',{turn:ev.turn||'?'}),'system');return;
   }
   if(ev.t==='background'){
     if(!state.backgroundTimer) state.backgroundTimer=setTimeout(pollBackground,500);
@@ -1668,18 +2158,18 @@ function handleEvent(ev){
     state.current=null; state.runningCode=null;
     if(state.liveUserEl){attachRewindButton(state.liveUserEl,ev.user_index);state.liveUserEl=null;}
     if(ev.pending&&ev.pending!=='none'&&ev.pending!=='question'){
-      logMessage('system','有待处理项: '+ev.pending,'system');
+      logMessage('system',t('有待处理项: {pending}',{pending:ev.pending}),'system');
     }
     return;
   }
-  if(ev.t==='error'){logMessage('system','错误: '+(ev.message||ev.code||''),'system');return;}
+  if(ev.t==='error'){logMessage('system',t('错误: {message}',{message:ev.message||ev.code||''}),'system');return;}
 }
 function renderExecution(ev){
-  var resultText=ev.cancelled?'已停止':(ev.timed_out?'超时停止':(ev.ok?'成功':'失败'));
-  var el=card('执行结果: '+resultText+' ('+(ev.elapsed_ms||0)+' ms)');
+  var resultText=ev.cancelled?t('已停止'):(ev.timed_out?t('超时停止'):(ev.ok?t('成功'):t('失败')));
+  var el=card(t('执行结果: {result} ({ms} ms)',{result:resultText,ms:ev.elapsed_ms||0}));
   el.classList.add('execution-card');
-  var output=(ev.output||'')+(ev.error?'\n'+ev.error:'')||'<无输出>';
-  el.appendChild(collapsibleBlock('查看执行输出（'+output.length+' 字符）',output,false));
+  var output=(ev.output||'')+(ev.error?'\n'+ev.error:'')||t('<无输出>');
+  el.appendChild(collapsibleBlock(t('查看执行输出（{chars} 字符）',{chars:output.length}),output,false));
 }
 function stream(path, value){
   state.stopWaiting=false;
@@ -1734,7 +2224,7 @@ function stream(path, value){
     else if(state.runningCode){unmarkCodeConsumed(state.runningCode);}
     state.runningCode=null;
     setBusy(false);
-    logMessage('system','请求失败: '+err.message,'system');
+    logMessage('system',t('请求失败: {message}',{message:err.message}),'system');
     if(err.status===401){showLogin();}
     refreshStatus().then(function(){
       if(staleCode){refreshHistory().catch(function(){});}
@@ -1756,7 +2246,7 @@ function pollStoppedTurn(active){
     state.activeStream=null;
     state.stopWaiting=false;
     setBusy(false);
-    logMessage('system','设备已结束当前回合。','system');
+    logMessage('system',t('设备已结束当前回合。'),'system');
     refreshHistory().catch(function(){});
   }).catch(function(err){
     if(state.activeStream!==active) return;
@@ -1782,9 +2272,9 @@ function stopStream(){
     if(!state.deviceBusy||state.stopWaiting) return;
     state.stopWaiting=true;
     syncStopButton();
-    logMessage('system','已请求停止当前回合，等待设备结束。','system');
+    logMessage('system',t('已请求停止当前回合，等待设备结束。'),'system');
     post('/api/stop',{}).then(function(data){
-      toast(data.message||'已请求停止');pollDeviceStop();
+      toast(data.message||t('已请求停止'));pollDeviceStop();
     }).catch(function(err){
       state.stopWaiting=false;syncStopButton();toast(err.message);
     });
@@ -1793,7 +2283,7 @@ function stopStream(){
   active.stopped=true;
   state.stopWaiting=true;
   syncStopButton();
-  logMessage('system','已停止接收响应；设备上已开始的代码不会中断，正在等待设备结束。','system');
+  logMessage('system',t('已停止接收响应；设备上已开始的代码不会中断，正在等待设备结束。'),'system');
   if(active.controller){try{active.controller.abort();}catch(e){}}
   waitForStoppedTurn(active);
 }
@@ -1811,16 +2301,16 @@ function attachRewindButton(el,index){
   if(!el||index==null||el.querySelector('.rewind-btn')) return;
   var actions=document.createElement('div'); actions.className='msg-actions';
   var button=document.createElement('button'); button.type='button';
-  button.className='ghost rewind-btn'; button.textContent='回退到这里';
+  button.className='ghost rewind-btn'; button.textContent=t('回退到这里');
   button.onclick=function(){rewindContext({index:index});};
   actions.appendChild(button); el.appendChild(actions);
 }
 function rewindContext(payload){
   if(state.streaming) return;
-  if(!confirm('回退会删除这条用户消息及其后的所有回复（包括工具结果和执行结果）。确定继续？')) return;
+  if(!confirm(t('回退会删除这条用户消息及其后的所有回复（包括工具结果和执行结果）。确定继续？'))) return;
   post('/api/rewind',payload||{count:1}).then(function(data){
     state.pendingKey=null;state.pendingEl=null;state.liveUserEl=null;
-    toast('已回退 '+(data.removed||0)+' 条消息');
+    toast(t('已回退 {count} 条消息',{count:data.removed||0}));
     return refreshHistory();
   }).then(function(){return refreshStatus();}).catch(function(err){toast(err.message);});
 }
@@ -1847,12 +2337,12 @@ function refreshHistory(){
         toolResultBubble(match?match[1]:'tool',true,content,'',null);
         return;
       }
-      var label='本地记录';
+      var label=t('本地记录');
       if(content.indexOf('Local ESP32 background execution result')===0){
-        label='后台任务结果'; startTurn();
+        label=t('后台任务结果'); startTurn();
       }
-      else if(content.indexOf('Local ESP32')===0) label='执行结果';
-      else if(content.indexOf('Local harness event')===0) label='Harness 记录';
+      else if(content.indexOf('Local ESP32')===0) label=t('执行结果');
+      else if(content.indexOf('Local harness event')===0) label=t('Harness 记录');
       collapsedMessage(label,content);
     }
     (data.messages||[]).forEach(function(message){
@@ -1866,7 +2356,7 @@ function refreshHistory(){
         var native=content.indexOf('Native tool call:')===0;
         if(reasoning){
           var reasoningEl=addBubble('reasoning','');
-          reasoningEl.appendChild(collapsibleBlock('思考过程 ('+reasoning.length+' 字)',reasoning,false));
+          reasoningEl.appendChild(collapsibleBlock(t('思考过程 ({chars} 字)',{chars:reasoning.length}),reasoning,false));
         }
         if(native) renderNativeToolCalls(content);
         else if(content.trim()){
@@ -1881,10 +2371,10 @@ function refreshHistory(){
     if(data.truncated){
       var shown=data.shown_messages||(data.messages||[]).length;
       var total=data.total_messages||shown;
-      logMessage('system','网页只显示最近 '+shown+'/'+total+' 条消息（受 web_history_limit / web_history_chars 限制）；更早的上下文可用串口 /history 查看。','system');
+      logMessage('system',t('网页只显示最近 {shown}/{total} 条消息（受 web_history_limit / web_history_chars 限制）；更早的上下文可用串口 /history 查看。',{shown:shown,total:total}),'system');
     }
     if((data.messages||[]).some(function(message){return message.truncated;})){
-      logMessage('system','部分消息在网页视图中被截断（每条最多 8192 字符）；完整内容请用串口 /history。','system');
+      logMessage('system',t('部分消息在网页视图中被截断（每条最多 8192 字符）；完整内容请用串口 /history。'),'system');
     }
     state.historyLoaded=true;
     refreshStatus().catch(function(){});
@@ -1994,7 +2484,7 @@ function changeThinking(level){
   return post('/api/config',{thinking_level:level}).then(function(){
     if(state.config) state.config.thinking_level=level;
     setBehaviorSaving(false);
-    toast('Thinking 已设为 '+level);
+    toast(t('Thinking 已设为 {level}',{level:level}));
     refreshStatus().catch(function(){});
   }).catch(function(err){
     setBehaviorSaving(false);restoreChatBehavior();toast(err.message);
@@ -2002,7 +2492,7 @@ function changeThinking(level){
   });
 }
 function changeAuto(enable){
-  if(enable&&!confirm('AUTO 会自动运行模型生成的代码，绕过逐次确认且拥有设备完整权限。确定开启？')){
+  if(enable&&!confirm(t('AUTO 会自动运行模型生成的代码，绕过逐次确认且拥有设备完整权限。确定开启？'))){
     restoreChatBehavior();return Promise.resolve(false);
   }
   var feedback=state.config&&typeof state.config.auto_feedback==='boolean'?state.config.auto_feedback:
@@ -2011,7 +2501,7 @@ function changeAuto(enable){
   return post('/api/auto',{auto_run:enable,auto_feedback:feedback,confirm:true}).then(function(){
     if(state.config){state.config.auto_run=enable;}
     setBehaviorSaving(false);
-    toast(enable?'AUTO 已开启':'AUTO 已关闭');
+    toast(enable?t('AUTO 已开启'):t('AUTO 已关闭'));
     refreshStatus().catch(function(){});
     return true;
   }).catch(function(err){
@@ -2036,7 +2526,7 @@ function setCompacting(active){
   var button=$('compactBtn');
   if(button){
     button.disabled=!!active;
-    button.textContent=active?'压缩中…':'压缩上下文';
+    button.textContent=active?t('压缩中…'):t('压缩上下文');
   }
   var input=$('chatInput'), send=$('sendBtn');
   if(input) input.disabled=!!active||state.streaming;
@@ -2046,7 +2536,7 @@ function setCompacting(active){
     if(el) el.disabled=!!active||state.streaming;
   });
   syncBehaviorDisabled();
-  if(active) toast('正在压缩上下文，请稍候…');
+  if(active) toast(t('正在压缩上下文，请稍候…'));
 }
 function commandAffectsHistory(line){
   var command=String(line||'').split(/\s+/)[0].toLowerCase();
@@ -2055,7 +2545,7 @@ function commandAffectsHistory(line){
     command==='/workspace';
 }
 function commandEcho(line){
-  var el=addBubble('user command-echo','命令');
+  var el=addBubble('user command-echo',t('命令'));
   bubbleBody(el,line);
   scrollPageBottomSoon();
 }
@@ -2069,20 +2559,20 @@ function commandOutput(text,isError){
 function compactContext(){
   if(state.compacting||state.streaming) return;
   setCompacting(true);
-  var waiting=logMessage('system','正在压缩上下文，请稍候…','system');
+  var waiting=logMessage('system',t('正在压缩上下文，请稍候…'),'system');
   post('/api/command',{line:'/compact'}).then(function(data){
     if(data.ok===false){
-      toast('压缩失败: '+(data.error||'未知错误'));
+      toast(t('压缩失败: {error}',{error:data.error||t('未知错误')}));
     }else{
       var text=(data.output||'').replace(/\s+/g,' ').trim();
-      toast(text?text.slice(0,160):'上下文已压缩');
+      toast(text?text.slice(0,160):t('上下文已压缩'));
       return refreshHistory().then(function(){
-        if(text) logMessage('system','压缩完成：'+text.slice(0,300),'system');
+        if(text) logMessage('system',t('压缩完成：{text}',{text:text.slice(0,300)}),'system');
       });
     }
     return refreshHistory();
   }).catch(function(e){
-    toast('压缩失败: '+e.message);
+    toast(t('压缩失败: {error}',{error:e.message}));
     refreshStatus().catch(function(){});
   }).then(function(){
     if(waiting&&waiting.parentNode) waiting.parentNode.removeChild(waiting);
@@ -2099,7 +2589,7 @@ function runCommand(line, confirmed){
   post('/api/command',{line:line,confirm:!!confirmed}).then(function(data){
     if(data.ok===false){
       commandOutput(data.output||'','');
-      commandOutput('错误: '+(data.error||'命令失败'),true);
+      commandOutput(t('错误: {error}',{error:data.error||t('命令失败')}),true);
     } else if(data.output){
       commandOutput(data.output,false);
     }
@@ -2108,18 +2598,18 @@ function runCommand(line, confirmed){
   }).catch(function(err){
     var data=err.data||{};
     if(data.code==='confirm'&&!confirmed){
-      if(window.confirm((data.error||'确认执行该命令？')+'\n\n'+line)){
+      if(window.confirm((data.error||t('确认执行该命令？'))+'\n\n'+line)){
         commandOutput(data.output||'','');
         runCommand(line,true);return;
       }
-      commandOutput('已取消: '+line,false);return;
+      commandOutput(t('已取消: {line}',{line:line}),false);return;
     }
-    commandOutput('错误: '+err.message,true);
+    commandOutput(t('错误: {error}',{error:err.message}),true);
   });
 }
 function sendChat(event){
   if(event) event.preventDefault();
-  if(state.compacting){toast('正在压缩上下文，请稍候');return;}
+  if(state.compacting){toast(t('正在压缩上下文，请稍候'));return;}
   if(state.streaming) return;
   var input=$('chatInput'); var text=input.value.trim(); if(!text) return;
   input.value='';
@@ -2159,33 +2649,33 @@ function pollBackground(){
 }
 function backgroundStateLabel(bg){
   if(bg.phase==='queued'||bg.phase==='running'){
-    if(bg.discard_on_finish) return '停止并丢弃中';
-    if(bg.stop_requested) return '停止中';
+    if(bg.discard_on_finish) return t('停止并丢弃中');
+    if(bg.stop_requested) return t('停止中');
   }
-  if(bg.phase==='queued') return '排队中';
-  if(bg.phase==='running') return '运行中';
+  if(bg.phase==='queued') return t('排队中');
+  if(bg.phase==='running') return t('运行中');
   if(bg.phase==='ready'){
     var r=bg.result||{};
-    return r.cancelled?'已停止':(r.timed_out?'已超时':(r.ok?'成功':'失败'));
+    return r.cancelled?t('已停止'):(r.timed_out?t('已超时'):(r.ok?t('成功'):t('失败')));
   }
-  return '失败';
+  return t('失败');
 }
 function stopBackground(id, discard){
   var message=discard
-    ? '请求停止后台程序并丢弃结果？停止仍依赖协作检查点；阻塞中的 C/SPI 调用可能只能等待看门狗，结果不会进入对话。'
-    : '请求停止后台程序？只有执行到协作检查点的代码会停止；阻塞中的 C/SPI 调用可能只能等待看门狗。';
+    ? t('请求停止后台程序并丢弃结果？停止仍依赖协作检查点；阻塞中的 C/SPI 调用可能只能等待看门狗，结果不会进入对话。')
+    : t('请求停止后台程序？只有执行到协作检查点的代码会停止；阻塞中的 C/SPI 调用可能只能等待看门狗。');
   if(!confirm(message))return;
   var body=id==null?{}:{id:id};
   if(discard) body.discard=true;
   post('/api/background/stop',body).then(function(data){
-    toast(data.message||'已请求停止');refreshStatus().catch(function(){});
+    toast(data.message||t('已请求停止'));refreshStatus().catch(function(){});
   }).catch(function(err){toast(err.message);});
 }
 function discardBackground(id){
   if(state.streaming)return;
-  if(!confirm('丢弃这个后台执行结果？'))return;
+  if(!confirm(t('丢弃这个后台执行结果？')))return;
   post('/api/background/discard',id==null?{}:{id:id}).then(function(){
-    toast('已丢弃后台结果');refreshStatus().catch(function(){});
+    toast(t('已丢弃后台结果'));refreshStatus().catch(function(){});
   }).catch(function(err){toast(err.message);});
 }
 function autoContinueBackground(jobId){
@@ -2205,42 +2695,43 @@ function backgroundJobEl(bg){
   wrap.className='background-job';
   wrap.setAttribute('data-job-id',String(bg.id));
   var head=document.createElement('p'); head.className='hint';
-  head.textContent='#'+bg.id+' · '+backgroundStateLabel(bg)+' · 已用 ';
+  head.textContent='#'+bg.id+' · '+backgroundStateLabel(bg)+t(' · 已用 ');
   var elapsed=document.createElement('span'); elapsed.className='bg-elapsed';
   elapsed.textContent=Math.round((bg.elapsed_ms||0)/1000);
   head.appendChild(elapsed);
-  head.appendChild(document.createTextNode(' 秒 · 超时 '+
-    (bg.timeout_s===0?'∞':(bg.timeout_s==null?'?':bg.timeout_s+'s'))));
+  head.appendChild(document.createTextNode(t(' 秒 · 超时 {timeout}',{
+    timeout:bg.timeout_s===0?'∞':(bg.timeout_s==null?'?':bg.timeout_s+'s')})));
   wrap.appendChild(head);
   var note=document.createElement('p'); note.className='hint';
-  note.textContent='备注: '+((bg.note||bg.task||'').slice(0,160)||'<无>');
+  note.textContent=t('备注: {note}',{note:(bg.note||bg.task||'').slice(0,160)||t('<无>')});
   wrap.appendChild(note);
   if((bg.phase==='running'||bg.phase==='queued')&&bg.stop_requested){
     var stopping=document.createElement('p'); stopping.className='hint';
     stopping.textContent=bg.discard_on_finish
-      ? '已请求停止并丢弃结果，等待协作检查点；结果不会写入对话。'
-      : '停止请求已发送，等待协作检查点。';
+      ? t('已请求停止并丢弃结果，等待协作检查点；结果不会写入对话。')
+      : t('停止请求已发送，等待协作检查点。');
     wrap.appendChild(stopping);
   }
   if(bg.phase==='ready'&&bg.result){
     var output=(bg.result.output||'')+(bg.result.error?'\n'+bg.result.error:'');
     wrap.appendChild(collapsibleBlock(
-      '查看执行输出 #'+bg.id+'（'+output.length+' 字符）',output||'<无输出>',false));
+      t('查看执行输出 #{id}（{chars} 字符）',{id:bg.id,chars:output.length}),
+      output||t('<无输出>'),false));
   }
   if(bg.phase==='error'&&bg.error){
     var err=document.createElement('p'); err.className='hint';
-    err.textContent='错误: '+bg.error.slice(0,240); wrap.appendChild(err);
+    err.textContent=t('错误: {error}',{error:bg.error.slice(0,240)}); wrap.appendChild(err);
   }
   var actions=document.createElement('div'); actions.className='actions';
   if(backgroundRunning(bg)){
     if(!bg.stop_requested){
       var stop=document.createElement('button'); stop.type='button'; stop.className='ghost';
-      stop.textContent='停止 #'+bg.id; stop.onclick=function(){stopBackground(bg.id,false);};
+      stop.textContent=t('停止 #{id}',{id:bg.id}); stop.onclick=function(){stopBackground(bg.id,false);};
       actions.appendChild(stop);
     }
     if(!bg.discard_on_finish){
       var stopDiscard=document.createElement('button'); stopDiscard.type='button'; stopDiscard.className='danger';
-      stopDiscard.textContent='停止并丢弃 #'+bg.id;
+      stopDiscard.textContent=t('停止并丢弃 #{id}',{id:bg.id});
       stopDiscard.onclick=function(){stopBackground(bg.id,true);};
       actions.appendChild(stopDiscard);
     }
@@ -2250,23 +2741,23 @@ function backgroundJobEl(bg){
     var deviceAuto=!!(autoState.run&&autoState.feedback!==false)&&!bg.recovered;
     if(deviceAuto){
       var waiting=document.createElement('p'); waiting.className='hint';
-      waiting.textContent='AUTO 模式：设备会自动继续此结果，无需手动选择。';
+      waiting.textContent=t('AUTO 模式：设备会自动继续此结果，无需手动选择。');
       wrap.appendChild(waiting);
     } else {
       var blocked=backgroundBlocked(state.status);
       if(!blocked&&!state.backgroundResuming){
         var cont=document.createElement('button'); cont.type='button';
-        cont.textContent='继续 #'+bg.id;
+        cont.textContent=t('继续 #{id}',{id:bg.id});
         cont.onclick=function(){autoContinueBackground(bg.id);};
         actions.appendChild(cont);
       }
       var disc=document.createElement('button'); disc.type='button'; disc.className='ghost';
-      disc.textContent='丢弃结果'; disc.onclick=function(){discardBackground(bg.id);};
+      disc.textContent=t('丢弃结果'); disc.onclick=function(){discardBackground(bg.id);};
       actions.appendChild(disc);
     }
   } else if(bg.phase==='error'){
     var disc2=document.createElement('button'); disc2.type='button'; disc2.className='ghost';
-    disc2.textContent='丢弃记录'; disc2.onclick=function(){discardBackground(bg.id);};
+    disc2.textContent=t('丢弃记录'); disc2.onclick=function(){discardBackground(bg.id);};
     actions.appendChild(disc2);
   }
   if(actions.childNodes.length) wrap.appendChild(actions);
@@ -2276,7 +2767,7 @@ function backgroundEmptyHint(){
   var host=$('backgroundList'); if(!host) return;
   host.textContent='';
   var p=document.createElement('p'); p.className='hint empty-hint';
-  p.textContent='暂无后台任务。可以让助手在后台运行长时间程序。';
+  p.textContent=t('暂无后台任务。可以让助手在后台运行长时间程序。');
   host.appendChild(p);
 }
 function rebuildBackgroundBody(el,jobs){
@@ -2284,23 +2775,23 @@ function rebuildBackgroundBody(el,jobs){
   var blocked=backgroundBlocked(state.status);
   var active=jobs.filter(backgroundRunning).length;
   var hint=document.createElement('p'); hint.className='hint';
-  hint.textContent=(active?active+' 个后台任务正在运行或排队。':'后台任务已结束。')+
-    '你可以同时发送新消息或在前台运行另一段代码；结果会分别保留。';
+  hint.textContent=(active?t('{count} 个后台任务正在运行或排队。',{count:active}):t('后台任务已结束。'))+
+    t('你可以同时发送新消息或在前台运行另一段代码；结果会分别保留。');
   el.appendChild(hint);
   if(blocked){
     var wait=document.createElement('p'); wait.className='hint';
-    wait.textContent='有已完成后台结果，但请先处理待执行代码/Skill 或回答问题，之后才能继续结果。';
+    wait.textContent=t('有已完成后台结果，但请先处理待执行代码/Skill 或回答问题，之后才能继续结果。');
     el.appendChild(wait);
   }
   jobs.forEach(function(bg){el.appendChild(backgroundJobEl(bg));});
   if(active>1){
     var all=document.createElement('div'); all.className='actions';
     var stopAll=document.createElement('button'); stopAll.type='button'; stopAll.className='ghost';
-    stopAll.textContent='停止全部后台程序';
+    stopAll.textContent=t('停止全部后台程序');
     stopAll.onclick=function(){stopBackground(null,false);};
     all.appendChild(stopAll);
     var stopDiscardAll=document.createElement('button'); stopDiscardAll.type='button'; stopDiscardAll.className='danger';
-    stopDiscardAll.textContent='停止并丢弃全部';
+    stopDiscardAll.textContent=t('停止并丢弃全部');
     stopDiscardAll.onclick=function(){stopBackground(null,true);};
     all.appendChild(stopDiscardAll);
     el.appendChild(all);
@@ -2367,27 +2858,27 @@ function syncBackground(status){
 /* ---------- scheduled tasks ---------- */
 function scheduleHumanSeconds(value){
   value=parseInt(value,10)||0;
-  if(value>=86400&&value%86400===0) return (value/86400)+' 天';
-  if(value>=3600&&value%3600===0) return (value/3600)+' 小时';
-  if(value>=60&&value%60===0) return (value/60)+' 分钟';
-  return value+' 秒';
+  if(value>=86400&&value%86400===0) return t('{count} 天',{count:value/86400});
+  if(value>=3600&&value%3600===0) return t('{count} 小时',{count:value/3600});
+  if(value>=60&&value%60===0) return t('{count} 分钟',{count:value/60});
+  return t('{count} 秒',{count:value});
 }
 function scheduleWhenLabel(task){
-  if(task.when==='once') return task.at_text?('一次 · '+task.at_text):('一次 · 延迟 '+scheduleHumanSeconds(task.delay_s));
-  if(task.when==='interval') return '每 '+scheduleHumanSeconds(task.every_s)+' 重复';
-  return '每天 '+task.at_text;
+  if(task.when==='once') return task.at_text?t('一次 · {time}',{time:task.at_text}):t('一次 · 延迟 {delay}',{delay:scheduleHumanSeconds(task.delay_s)});
+  if(task.when==='interval') return t('每 {interval} 重复',{interval:scheduleHumanSeconds(task.every_s)});
+  return t('每天 {time}',{time:task.at_text});
 }
 function scheduleStateLabel(task){
-  if(task.running) return '执行中';
-  if(!task.enabled){return (task.when==='once'&&task.last_status==='ok')?'已完成':'已停用';}
-  if(task.last_status==='error') return '上次失败';
-  return '已启用';
+  if(task.running) return t('执行中');
+  if(!task.enabled){return (task.when==='once'&&task.last_status==='ok')?t('已完成'):t('已停用');}
+  if(task.last_status==='error') return t('上次失败');
+  return t('已启用');
 }
 function scheduleEmptyHint(){
   var host=$('scheduleList'); if(!host) return;
   host.textContent='';
   var p=document.createElement('p'); p.className='hint empty-hint';
-  p.textContent='暂无定时任务。可以新建任务，也可以直接让助手“10 分钟后提醒我”。';
+  p.textContent=t('暂无定时任务。可以新建任务，也可以直接让助手“10 分钟后提醒我”。');
   host.appendChild(p);
 }
 function renderScheduleRow(task){
@@ -2395,16 +2886,19 @@ function renderScheduleRow(task){
   row.className='schedule-job'+(task.enabled?'':' disabled');
   row.setAttribute('data-schedule-id',String(task.id));
   var head=document.createElement('h4');
-  head.appendChild(document.createTextNode('#'+task.id+' · '+(task.name||'未命名')+' '));
+  head.appendChild(document.createTextNode('#'+task.id+' · '+(task.name||t('未命名'))+' '));
   var badge=document.createElement('span');
   badge.className='badge'+(task.enabled?'':' soft');
   badge.textContent=scheduleStateLabel(task);
   head.appendChild(badge); row.appendChild(head);
   var meta=document.createElement('div'); meta.className='schedule-meta';
   var lines=[];
-  lines.push((task.type==='prompt'?'提示词任务':'代码任务')+' · '+scheduleWhenLabel(task));
-  lines.push('下次: '+(task.next_local||'-'));
-  lines.push('上次: '+(task.last_local||'从未')+(task.last_status?(' · '+task.last_status):'')+' · 已运行 '+(task.run_count||0)+' 次');
+  lines.push((task.type==='prompt'?t('提示词任务'):t('代码任务'))+' · '+scheduleWhenLabel(task));
+  lines.push(t('下次: {time}',{time:task.next_local||'-'}));
+  lines.push(t('上次: {time}{status} · 已运行 {count} 次',{
+    time:task.last_local||t('从未'),
+    status:task.last_status?(' · '+task.last_status):'',
+    count:task.run_count||0}));
   meta.textContent=lines.join('\n'); row.appendChild(meta);
   if(task.preview){
     var preview=document.createElement('div'); preview.className='schedule-preview';
@@ -2412,22 +2906,22 @@ function renderScheduleRow(task){
   }
   if(task.last_status==='error'&&task.last_error){
     var error=document.createElement('p'); error.className='hint';
-    error.textContent='上次错误: '+task.last_error.slice(0,240); row.appendChild(error);
+    error.textContent=t('上次错误: {error}',{error:task.last_error.slice(0,240)}); row.appendChild(error);
   }
   var actions=document.createElement('div'); actions.className='actions';
   if(!task.running){
-    var run=document.createElement('button'); run.type='button'; run.textContent='立即运行';
+    var run=document.createElement('button'); run.type='button'; run.textContent=t('立即运行');
     run.onclick=function(){scheduleAction('run',task.id);}; actions.appendChild(run);
   }
   var toggle=document.createElement('button'); toggle.type='button'; toggle.className='ghost';
-  toggle.textContent=task.enabled?'停用':'启用';
+  toggle.textContent=task.enabled?t('停用'):t('启用');
   toggle.onclick=function(){scheduleAction(task.enabled?'disable':'enable',task.id);};
   actions.appendChild(toggle);
   var edit=document.createElement('button'); edit.type='button'; edit.className='ghost';
-  edit.textContent='编辑'; edit.onclick=function(){editSchedule(task.id);};
+  edit.textContent=t('编辑'); edit.onclick=function(){editSchedule(task.id);};
   actions.appendChild(edit);
   var remove=document.createElement('button'); remove.type='button'; remove.className='danger';
-  remove.textContent='删除'; remove.onclick=function(){scheduleAction('delete',task.id);};
+  remove.textContent=t('删除'); remove.onclick=function(){scheduleAction('delete',task.id);};
   actions.appendChild(remove);
   row.appendChild(actions);
   return row;
@@ -2458,8 +2952,8 @@ function syncScheduleForm(){
 }
 function resetScheduleForm(closeEditor){
   state.scheduleEditId=null;
-  $('scheduleEditorSummary').textContent='新建定时任务';
-  $('scheduleSaveBtn').textContent='创建任务';
+  $('scheduleEditorSummary').textContent=t('新建定时任务');
+  $('scheduleSaveBtn').textContent=t('创建任务');
   show($('scheduleCancelBtn'),false);
   $('scheduleName').value=''; $('schedulePrompt').value='';
   $('scheduleSource').value=''; $('scheduleTimeout').value='';
@@ -2473,11 +2967,11 @@ function resetScheduleForm(closeEditor){
 function editSchedule(id){
   api('/api/schedules?id='+encodeURIComponent(id)).then(function(data){
     var task=(data.tasks||[])[0];
-    if(!task){toast('任务不存在');return;}
+    if(!task){toast(t('任务不存在'));return;}
     state.scheduleEditId=task.id;
     $('scheduleEditor').open=true;
-    $('scheduleEditorSummary').textContent='编辑定时任务 #'+task.id;
-    $('scheduleSaveBtn').textContent='保存修改';
+    $('scheduleEditorSummary').textContent=t('编辑定时任务 #{id}',{id:task.id});
+    $('scheduleSaveBtn').textContent=t('保存修改');
     show($('scheduleCancelBtn'),true);
     $('scheduleName').value=task.name||'';
     $('scheduleType').value=task.type||'prompt';
@@ -2495,9 +2989,9 @@ function editSchedule(id){
   }).catch(function(err){toast(err.message);});
 }
 function scheduleAction(action,id){
-  if(action==='delete'&&!confirm('删除定时任务 #'+id+'？')) return;
+  if(action==='delete'&&!confirm(t('删除定时任务 #{id}？',{id:id}))) return;
   post('/api/schedules',{action:action,id:id}).then(function(data){
-    toast(data.message||'已提交');refreshStatus().catch(function(){});
+    toast(data.message||t('已提交'));refreshStatus().catch(function(){});
   }).catch(function(err){toast(err.message);});
 }
 function saveSchedule(){
@@ -2507,10 +3001,10 @@ function saveSchedule(){
   if(state.scheduleEditId) body.id=state.scheduleEditId;
   if(type==='prompt'){
     body.prompt=$('schedulePrompt').value.trim();
-    if(!body.prompt){toast('请输入提示词');return;}
+    if(!body.prompt){toast(t('请输入提示词'));return;}
   } else {
     body.source=$('scheduleSource').value;
-    if(!body.source.trim()){toast('请输入代码');return;}
+    if(!body.source.trim()){toast(t('请输入代码'));return;}
     var timeout=parseInt($('scheduleTimeout').value,10);
     body.timeout=isFinite(timeout)&&timeout>=0?timeout:null;
   }
@@ -2519,22 +3013,22 @@ function saveSchedule(){
     var delay=parseInt($('scheduleDelay').value,10);
     if(at) body.at=at;
     else if(isFinite(delay)&&delay>0) body.delay_s=delay;
-    else {toast('请填写延迟秒数或本地时间');return;}
+    else {toast(t('请填写延迟秒数或本地时间'));return;}
   } else if(when==='interval'){
     var every=parseInt($('scheduleEvery').value,10);
-    if(!isFinite(every)||every<30){toast('重复间隔至少 30 秒');return;}
+    if(!isFinite(every)||every<30){toast(t('重复间隔至少 30 秒'));return;}
     body.every_s=every;
   } else {
     var daily=$('scheduleDailyAt').value.trim();
-    if(!daily){toast('请填写每天时间（HH:MM）');return;}
+    if(!daily){toast(t('请填写每天时间（HH:MM）'));return;}
     body.at=daily;
   }
   if(type==='code'){
-    if(!confirm('代码任务会在后台自动执行并拥有完整设备权限。确定保存？')) return;
+    if(!confirm(t('代码任务会在后台自动执行并拥有完整设备权限。确定保存？'))) return;
     body.confirm=true;
   }
   post('/api/schedules',body).then(function(data){
-    toast(data.message||'已保存');
+    toast(data.message||t('已保存'));
     resetScheduleForm(true);refreshStatus().catch(function(){});
   }).catch(function(err){toast(err.message);});
 }
@@ -2543,6 +3037,7 @@ function saveSchedule(){
 function loadSkills(){
   return api('/api/skills').then(function(data){
     state.skills=data.skills||[];
+    state.skillsLimit=data.limit;
     renderSkills(state.skills,data.limit);
     return data;
   }).catch(function(err){if(err.status===401)showLogin();throw err;});
@@ -2551,10 +3046,10 @@ function renderSkills(skills,limit){
   var host=$('skillsList'); if(!host) return;
   host.textContent='';
   setText($('skillsStatus'),skills.length?
-    ('共 '+skills.length+' 个 Skill'+(limit?'（上限 '+limit+'）':'')):'暂无 Skill。');
+    t('共 {count} 个 Skill{limit}',{count:skills.length,limit:limit?t('（上限 {limit}）',{limit:limit}):''}):t('暂无 Skill。'));
   if(!skills.length){
     var empty=document.createElement('p'); empty.className='hint';
-    empty.textContent='模型可以通过 __skill 提案把常用流程保存为 Skill；也可以在串口使用 /skill-save。';
+    empty.textContent=t('模型可以通过 __skill 提案把常用流程保存为 Skill；也可以在串口使用 /skill-save。');
     host.appendChild(empty); return;
   }
   skills.forEach(function(skill){
@@ -2562,24 +3057,24 @@ function renderSkills(skills,limit){
     var head=document.createElement('h3');
     head.appendChild(document.createTextNode(skill.name));
     var badge=document.createElement('span'); badge.className='badge soft';
-    badge.textContent=(skill.chars||0)+' 字符'; head.appendChild(badge);
+    badge.textContent=t('{chars} 字符',{chars:skill.chars||0}); head.appendChild(badge);
     row.appendChild(head);
     var desc=document.createElement('p'); desc.className='hint';
-    desc.textContent=skill.description||'<无描述>'; row.appendChild(desc);
+    desc.textContent=skill.description||t('<无描述>'); row.appendChild(desc);
     var host2=document.createElement('div'); row.appendChild(host2);
     var view=document.createElement('button'); view.type='button'; view.className='ghost';
-    view.textContent='查看 SKILL.md';
+    view.textContent=t('查看 SKILL.md');
     view.onclick=function(){
       if(host2.childNodes.length){
         host2.hidden=!host2.hidden;
-        view.textContent=host2.hidden?'查看 SKILL.md':'收起';
+        view.textContent=host2.hidden?t('查看 SKILL.md'):t('收起');
         return;
       }
       view.disabled=true;
       api('/api/skills?name='+encodeURIComponent(skill.name)).then(function(data){
         host2.appendChild(collapsibleBlock(
-          'SKILL.md（'+(data.chars||0)+' 字符）',data.content||'',true));
-        host2.hidden=false; view.disabled=false; view.textContent='收起';
+          t('SKILL.md（{chars} 字符）',{chars:data.chars||0}),data.content||'',true));
+        host2.hidden=false; view.disabled=false; view.textContent=t('收起');
       }).catch(function(err){
         view.disabled=false; toast(err.message);
       });
@@ -2596,9 +3091,23 @@ function loadFiles(path){
     state.fileParent=data.parent||'';
     state.files=data.entries||[];
     state.fileWritable=!!data.writable;
+    state.fileTruncated=!!data.truncated;
     renderFiles(data);
     return data;
   }).catch(function(err){if(err.status===401)showLogin();throw err;});
+}
+function renderFileHint(){
+  setText($('fileHint'),(state.fileWritable?
+    t('当前目录可写。'):t('当前目录只读，只能查看或下载系统文件。'))+
+    (state.fileTruncated?t(' 目录项过多，仅显示前 200 项。'):''));
+}
+function renderFileList(){
+  var host=$('fileList'); host.textContent='';
+  if(!state.files.length){
+    var empty=document.createElement('p'); empty.className='hint';
+    empty.textContent=t('目录为空。'); host.appendChild(empty);
+  }
+  state.files.forEach(function(entry){host.appendChild(fileRow(entry));});
 }
 function renderFiles(data){
   setText($('filePath'),data.path||'/');
@@ -2606,15 +3115,8 @@ function renderFiles(data){
   $('fileMkdirBtn').disabled=!data.writable;
   $('fileNewBtn').disabled=!data.writable;
   $('fileUploadBtn').disabled=!data.writable;
-  setText($('fileHint'),(data.writable?
-    '当前目录可写。':'当前目录只读，只能查看或下载系统文件。')+
-    (data.truncated?' 目录项过多，仅显示前 200 项。':''));
-  var host=$('fileList'); host.textContent='';
-  if(!data.entries.length){
-    var empty=document.createElement('p'); empty.className='hint';
-    empty.textContent='目录为空。'; host.appendChild(empty);
-  }
-  data.entries.forEach(function(entry){host.appendChild(fileRow(entry));});
+  renderFileHint();
+  renderFileList();
   state.fileEditorPath=null; show($('fileEditor'),false);
 }
 function fileRow(entry){
@@ -2622,7 +3124,7 @@ function fileRow(entry){
   var name=document.createElement('button'); name.type='button';
   name.className='file-name'; name.textContent=entry.name;
   if(entry.sensitive){
-    name.onclick=function(){toast('敏感文件不可通过网页读取或下载');};
+    name.onclick=function(){toast(t('敏感文件不可通过网页读取或下载'));};
   } else {
     name.onclick=function(){
       if(entry.kind==='dir'){loadFiles(entry.path).catch(function(e){toast(e.message);});}
@@ -2631,34 +3133,34 @@ function fileRow(entry){
   }
   row.appendChild(name);
   var meta=document.createElement('span'); meta.className='file-meta';
-  meta.textContent=(entry.kind==='dir'?'目录':formatBytes(entry.size));
+  meta.textContent=(entry.kind==='dir'?t('目录'):formatBytes(entry.size));
   row.appendChild(meta);
   if(entry.sensitive){
     var sensitive=document.createElement('span'); sensitive.className='badge warn';
-    sensitive.textContent='敏感'; row.appendChild(sensitive);
+    sensitive.textContent=t('敏感'); row.appendChild(sensitive);
   } else if(entry.protected){
     var locked=document.createElement('span'); locked.className='badge soft';
-    locked.textContent='系统'; row.appendChild(locked);
+    locked.textContent=t('系统'); row.appendChild(locked);
   }
   var actions=document.createElement('div'); actions.className='file-actions';
   if(entry.kind==='file'&&!entry.sensitive){
     var download=document.createElement('button'); download.type='button'; download.className='ghost';
-    download.textContent='下载';
+    download.textContent=t('下载');
     download.onclick=function(){window.location.href='/api/files/download?path='+encodeURIComponent(entry.path);};
     actions.appendChild(download);
   }
   if(entry.kind==='file'&&!entry.sensitive){
     var edit=document.createElement('button'); edit.type='button'; edit.className='ghost';
-    edit.textContent=entry.editable?'编辑':'查看';
+    edit.textContent=entry.editable?t('编辑'):t('查看');
     edit.onclick=function(){openFile(entry.path);};
     actions.appendChild(edit);
   }
   if(entry.writable){
     var rename=document.createElement('button'); rename.type='button'; rename.className='ghost';
-    rename.textContent='重命名'; rename.onclick=function(){renameFile(entry);};
+    rename.textContent=t('重命名'); rename.onclick=function(){renameFile(entry);};
     actions.appendChild(rename);
     var remove=document.createElement('button'); remove.type='button'; remove.className='danger';
-    remove.textContent='删除'; remove.onclick=function(){deleteFile(entry);};
+    remove.textContent=t('删除'); remove.onclick=function(){deleteFile(entry);};
     actions.appendChild(remove);
   }
   if(actions.childNodes.length) row.appendChild(actions);
@@ -2674,8 +3176,8 @@ function openFile(path){
     $('fileSaveBtn').disabled=!data.editable;
     $('fileSaveBtn').hidden=!data.editable;
     setText($('fileEditorHint'),
-      data.chars+' 字符'+(data.truncated?' · 仅显示前 32768 字符':'')+
-      (data.editable?'':' · 只读'));
+      t('{chars} 字符',{chars:data.chars})+(data.truncated?t(' · 仅显示前 32768 字符'):'')+
+      (data.editable?'':t(' · 只读')));
     show($('fileEditor'),true);
     try{$('fileEditor').scrollIntoView({behavior:'smooth',block:'start'});}catch(e){}
     return data;
@@ -2685,7 +3187,7 @@ function saveFile(){
   var path=state.fileEditorPath;
   if(!path) return;
   post('/api/files/write',{path:path,content:$('fileEditorText').value}).then(function(){
-    toast('文件已保存');loadFiles(state.filePath).catch(function(e){toast(e.message);});
+    toast(t('文件已保存'));loadFiles(state.filePath).catch(function(e){toast(e.message);});
   }).catch(function(err){toast(err.message);});
 }
 function uploadFile(name,text,overwrite){
@@ -2694,17 +3196,17 @@ function uploadFile(name,text,overwrite){
   return post('/api/files/upload',{
     path:path,content:text,overwrite:!!overwrite
   }).then(function(data){
-    toast('已上传 '+data.path);
+    toast(t('已上传 {path}',{path:data.path}));
     return loadFiles(state.filePath);
   });
 }
 function readUpload(file){
   return new Promise(function(resolve,reject){
     var reader=new FileReader();
-    reader.onerror=function(){reject(new Error('读取文件失败'));};
+    reader.onerror=function(){reject(new Error(t('读取文件失败')));};
     reader.onload=function(){
       var text=String(reader.result||'');
-      if(text.indexOf('\u0000')>=0) reject(new Error('仅支持 UTF-8 文本文件'));
+      if(text.indexOf('\u0000')>=0) reject(new Error(t('仅支持 UTF-8 文本文件')));
       else resolve(text);
     };
     reader.readAsText(file);
@@ -2717,7 +3219,7 @@ function chosenUpload(){
   var name=file.name;
   var exists=state.files.some(function(entry){return entry.name===name;});
   var overwrite=exists;
-  if(exists&&!confirm('同名文件已存在，覆盖 '+name+'？')){input.value='';return;}
+  if(exists&&!confirm(t('同名文件已存在，覆盖 {name}？',{name:name}))){input.value='';return;}
   readUpload(file).then(function(text){
     return uploadFile(name,text,overwrite);
   }).then(function(){input.value='';}).catch(function(err){
@@ -2726,35 +3228,35 @@ function chosenUpload(){
 }
 function newTextFile(){
   if(!state.fileWritable) return;
-  var name=prompt('新文件名（字母、数字、点、下划线、连字符）');
+  var name=prompt(t('新文件名（字母、数字、点、下划线、连字符）'));
   if(!name) return;
   var exists=state.files.some(function(entry){return entry.name===name;});
-  if(exists){toast('同名文件已存在');return;}
+  if(exists){toast(t('同名文件已存在'));return;}
   uploadFile(name,'',false).then(function(){
     openFile((state.filePath==='/'?'':state.filePath)+'/'+name).catch(function(){});
   }).catch(function(err){toast(err.message);});
 }
 function newFolder(){
   if(!state.fileWritable) return;
-  var name=prompt('新文件夹名（字母、数字、点、下划线、连字符）');
+  var name=prompt(t('新文件夹名（字母、数字、点、下划线、连字符）'));
   if(!name) return;
   var path=(state.filePath==='/'?'':state.filePath)+'/'+name;
   post('/api/files/mkdir',{path:path.replace(/\/+/g,'/')}).then(function(){
-    toast('已创建文件夹');loadFiles(state.filePath).catch(function(e){toast(e.message);});
+    toast(t('已创建文件夹'));loadFiles(state.filePath).catch(function(e){toast(e.message);});
   }).catch(function(err){toast(err.message);});
 }
 function renameFile(entry){
-  var name=prompt('新名称',entry.name);
+  var name=prompt(t('新名称'),entry.name);
   if(!name||name===entry.name) return;
   post('/api/files/rename',{path:entry.path,name:name}).then(function(data){
-    toast('已重命名');loadFiles(state.filePath).catch(function(e){toast(e.message);});
+    toast(t('已重命名'));loadFiles(state.filePath).catch(function(e){toast(e.message);});
     if(state.fileEditorPath===entry.path) show($('fileEditor'),false);
   }).catch(function(err){toast(err.message);});
 }
 function deleteFile(entry){
-  if(!confirm('删除 '+(entry.kind==='dir'?'目录':'文件')+' '+entry.path+'？')) return;
+  if(!confirm(t('删除 {kind} {path}？',{kind:entry.kind==='dir'?t('目录'):t('文件'),path:entry.path}))) return;
   post('/api/files/delete',{path:entry.path}).then(function(){
-    toast('已删除');
+    toast(t('已删除'));
     if(state.fileEditorPath===entry.path){state.fileEditorPath=null;show($('fileEditor'),false);}
     loadFiles(state.filePath).catch(function(e){toast(e.message);});
   }).catch(function(err){toast(err.message);});
@@ -2775,28 +3277,49 @@ function ensureSettings(section){
 }
 function searchProviderLabel(name){
   var labels={deepseek:'DeepSeek 模型内置搜索',anthropic:'Anthropic 内置 web_search',openai:'OpenAI Responses web_search',bing:'Bing 免 Key'};
-  return labels[name]||name||'-';
+  return t(labels[name]||name||'-');
+}
+function renderConfigHints(cfg){
+  if(!cfg) return;
+  $('cfgWifiPassword').placeholder=cfg.wifi_password_set?t('已设置；留空保留；勾选清除'):t('未设置');
+  $('cfgApiKey').placeholder=cfg.api_key_set?t('已设置；留空保留；勾选清除'):t('未设置');
+  if(cfg.ca_present){
+    setText($('caStatus'),t('已安装 CA：{file}。不想自定义时保持原样即可；全量公共 CA 已部署时无需替换。',{file:cfg.ca_file||'/ca.pem'}));
+  } else {
+    setText($('caStatus'),t('未检测到 CA 文件：{file}。使用公共 HTTPS 前请部署全量 bundle 或在下方上传对应根证书。',{file:cfg.ca_file||'/ca.pem'}));
+  }
+  setText($('searchEffective'),t('当前实际使用：{provider}{fallback}',{
+    provider:searchProviderLabel(cfg.search_provider_effective||cfg.search_provider||'auto'),
+    fallback:cfg.search_provider_fallback?t('（失败时自动回退到 Bing）'):''}));
+  setText($('netStatus'),t('模式 {mode} · STA {sta} · AP {ap}',{
+    mode:cfg.mode||'',sta:cfg.sta_ip||'-',
+    ap:cfg.ap_active?(cfg.ap_ssid||'on'):'off'}));
+  setText($('securityStatus'),t('管理密码: {web} · AP 密码: {ap}',{
+    web:cfg.web_password_set?t('已设置'):t('未设置'),
+    ap:cfg.ap_password_set?t('已设置'):t('未设置')}));
+}
+function renderMcpStatus(mcp){
+  if(!mcp) return;
+  var errors=mcp.errors||{}; var names=Object.keys(errors);
+  var text=t('已加载工具: {count} 个',{count:mcp.tools||0});
+  if(names.length){text+=t('；错误: {errors}',{errors:names.map(function(n){return n+': '+errors[n];}).join('; ')});}
+  if(!mcp.enabled){text=t('MCP 已关闭');}
+  setText($('mcpStatus'),text);
 }
 function loadConfig(){
   return api('/api/config').then(function(cfg){
     state.config=cfg;
     $('cfgSsid').value=cfg.wifi_ssid||'';
     $('cfgWifiPassword').value=''; $('cfgWifiClear').checked=false;
-    $('cfgWifiPassword').placeholder=cfg.wifi_password_set?'已设置；留空保留；勾选清除':'未设置';
     $('cfgProvider').value=cfg.api_provider||'openai';
     $('cfgBaseUrl').value=cfg.base_url||'';
     $('cfgModel').value=cfg.model||'';
     $('cfgApiKey').value=''; $('cfgApiClear').checked=false;
-    $('cfgApiKey').placeholder=cfg.api_key_set?'已设置；留空保留；勾选清除':'未设置';
     $('cfgTls').checked=!!cfg.tls_verify;
     $('cfgCaFile').value=cfg.ca_file||'/ca.pem';
-    if(cfg.ca_present){
-      setText($('caStatus'),'已安装 CA：'+(cfg.ca_file||'/ca.pem')+'。不想自定义时保持原样即可；全量公共 CA 已部署时无需替换。');
-      $('caAdvanced').open=false;
-    } else {
-      setText($('caStatus'),'未检测到 CA 文件：'+(cfg.ca_file||'/ca.pem')+'。使用公共 HTTPS 前请部署全量 bundle 或在下方上传对应根证书。');
-      $('caAdvanced').open=true;
-    }
+    if(cfg.ca_present){$('caAdvanced').open=false;}
+    else {$('caAdvanced').open=true;}
+    renderConfigHints(cfg);
     syncBehaviorControls(!!cfg.auto_run,cfg.thinking_level||'high');
     $('cfgShowThinking').checked=!!cfg.show_thinking;
     $('cfgAutoFeedback').checked=!!cfg.auto_feedback;
@@ -2813,11 +3336,8 @@ function loadConfig(){
     $('cfgPersistConversation').checked=cfg.persist_conversation!==false;
     $('cfgSearchEnabled').checked=cfg.search_enabled!==false;
     $('cfgSearchProvider').value=cfg.search_provider||'auto';
-    setText($('searchEffective'),'当前实际使用：'+searchProviderLabel(cfg.search_provider_effective||cfg.search_provider||'auto')+(cfg.search_provider_fallback?'（失败时自动回退到 Bing）':''));
     $('cfgHttpToolEnabled').checked=cfg.http_tool_enabled!==false;
     $('cfgHttpAllowPlain').checked=!!cfg.http_tool_allow_http;
-    setText($('netStatus'),'模式 '+(cfg.mode||'')+' · STA '+(cfg.sta_ip||'-')+' · AP '+(cfg.ap_active?(cfg.ap_ssid||'on'):'off'));
-    setText($('securityStatus'),'管理密码: '+(cfg.web_password_set?'已设置':'未设置')+' · AP 密码: '+(cfg.ap_password_set?'已设置':'未设置'));
     return cfg;
   }).catch(function(err){if(err.status===401)showLogin();throw err;});
 }
@@ -2830,50 +3350,87 @@ function loadMcp(){
         timeout_s:s.timeout_s,protocol:s.protocol};
     });
     $('cfgMcpServers').value=JSON.stringify(servers,null,2);
-    var errors=mcp.errors||{}; var names=Object.keys(errors);
-    var text='已加载工具: '+(mcp.tools||0)+' 个';
-    if(names.length){text+='；错误: '+names.map(function(n){return n+': '+errors[n];}).join('; ');}
-    if(!mcp.enabled){text='MCP 已关闭';}
-    setText($('mcpStatus'),text);
+    renderMcpStatus(mcp);
     return mcp;
   }).catch(function(err){
-    setText($('mcpStatus'),'MCP 状态不可用: '+err.message);throw err;
+    setText($('mcpStatus'),t('MCP 状态不可用: {error}',{error:err.message}));throw err;
   });
 }
 function saveConfig(fields){
   return post('/api/config',fields).then(function(result){
-    toast(result.relogin_required?'密码已修改，请重新登录':'已保存');
+    toast(result.relogin_required?t('密码已修改，请重新登录'):t('已保存'));
     if(result.relogin_required){showLogin();return result;}
     return refreshStatus().then(loadConfig);
   }).catch(function(err){toast(err.message);throw err;});
 }
 
 /* ---------- auth and boot ---------- */
+function resetNoteText(setup){
+  var info=(setup&&setup.last_reset)||{};
+  var name=info.name||'';
+  if(name==='WDT_RESET') return t('设备上次因看门狗复位（WDT_RESET），网页会话只保存在内存中，所以需要重新登录。常见原因是生成代码长时间阻塞、没有调用 __harness_check()，或长任务超过 watchdog_ms。');
+  if(name==='BROWNOUT_RESET') return t('设备上次因供电不足复位（BROWNOUT_RESET）。请检查 USB/电源、背光和外设负载。');
+  if(name==='PWRON_RESET'||name==='HARD_RESET') return '';
+  if(name) return t('上次复位原因: {cause} ({code})。',{cause:name,code:info.code==null?'?':info.code});
+  return (setup&&setup.reset_note)||'';
+}
+function renderLoginNote(){
+  var note=resetNoteText(state.setupInfo);
+  var el=$('loginNotice');
+  if(note){setText(el,note);show(el,true);}
+  else show(el,false);
+}
 function showLogin(){
   state.authed=false; state.historyLoaded=false; state.liveUserEl=null;
   state.sidebarOpen=false; syncSidebar(); stopBackgroundPoll();
   show($('loginView'),true); show($('setupView'),false);
   show($('mainView'),false); show($('loginNotice'),false);
-  var note=state.setupInfo&&state.setupInfo.reset_note;
-  if(note){setText($('loginNotice'),note);show($('loginNotice'),true);}
+  show($('authLangBtn'),true);
+  renderLoginNote();
 }
 function showSetup(setup){
   state.setup=setup;state.authed=false;state.historyLoaded=false;
   state.sidebarOpen=false;syncSidebar();stopBackgroundPoll();
   show($('setupView'),true);show($('loginView'),false);show($('mainView'),false);
+  show($('authLangBtn'),true);
   if(setup){
     var port=setup.port||80;
-    setText($('setupHint'),'请连接设备 AP'+(setup.ap_ssid?' '+setup.ap_ssid:'')+'，然后打开 http://'+(setup.ap_ip||'192.168.4.1')+(port===80?'':':'+port)+'/ 完成设置。');
+    setText($('setupHint'),t('请连接设备 AP{ssid}，然后打开 http://{ip}{port}/ 完成设置。',{
+      ssid:setup.ap_ssid?' '+setup.ap_ssid:'',
+      ip:setup.ap_ip||'192.168.4.1',
+      port:port===80?'':':'+port}));
   }
 }
 function showApp(){
   state.authed=true;
   show($('mainView'),true);show($('loginView'),false);
   show($('setupView'),false);show($('loginNotice'),false);
+  show($('authLangBtn'),false);
   syncSidebar();
+}
+function relocalize(){
+  // Re-render everything that is generated in JavaScript so the whole page
+  // follows the selected language without losing in-flight streams.
+  syncLangButtons();
+  if(!state.authed){
+    if(!$('loginView').hidden) renderLoginNote();
+    else if(state.setup&&!$('setupView').hidden) showSetup(state.setup);
+    return;
+  }
+  updateScreenTitle();
+  state.backgroundKey=null; state.backgroundEl=null; state.scheduleKey=null;
+  if(state.status) renderStatus(state.status);
+  if(state.screen==='skills'&&state.skills) renderSkills(state.skills,state.skillsLimit);
+  else if(state.screen==='files'){renderFileHint();renderFileList();}
+  else if(state.screen==='settings'){
+    renderConfigHints(state.config);renderMcpStatus(state.mcp);
+  }
+  if(state.historyLoaded&&!state.streaming) refreshHistory().catch(function(){});
+  else if(state.streaming) state.relangPending=true;
 }
 function boot(){
   try{state.sidebarCollapsed=localStorage.getItem('harness-sidebar-collapsed')==='1';}catch(e){}
+  applyI18n();
   syncSidebar();
   return api('/api/setup').then(function(setup){
     state.setupInfo=setup;
@@ -2897,7 +3454,7 @@ document.addEventListener('DOMContentLoaded',function(){
   $('setupForm').onsubmit=function(e){
     e.preventDefault();setText($('setupError'),'');
     var password=$('setupPassword').value, confirmValue=$('setupConfirm').value;
-    if(password!==confirmValue){setText($('setupError'),'两次密码不一致');show($('setupError'),true);return;}
+    if(password!==confirmValue){setText($('setupError'),t('两次密码不一致'));show($('setupError'),true);return;}
     var body={password:password,confirm:confirmValue,wifi_ssid:$('setupSsid').value,
       wifi_password:$('setupWifiPassword').value,api_provider:$('setupProvider').value,
       base_url:$('setupBaseUrl').value,model:$('setupModel').value,api_key:$('setupApiKey').value};
@@ -2920,6 +3477,8 @@ document.addEventListener('DOMContentLoaded',function(){
   $('sidebarCloseBtn').onclick=toggleSidebar;
   $('sidebarBackdrop').onclick=closeSidebar;
   $('logoutBtn').onclick=function(){post('/api/logout',{}).then(function(){showLogin();});};
+  $('langBtn').onclick=function(){setLang(LANG==='zh'?'en':'zh');};
+  $('authLangBtn').onclick=function(){setLang(LANG==='zh'?'en':'zh');};
   var navItems=document.querySelectorAll('.nav-item');
   for(var i=0;i<navItems.length;i++){
     navItems[i].onclick=function(){
@@ -2948,7 +3507,7 @@ document.addEventListener('DOMContentLoaded',function(){
   $('wifiSaveBtn').onclick=function(){
     var body={ssid:$('cfgSsid').value,password:$('cfgWifiClear').checked?'-':$('cfgWifiPassword').value};
     post('/api/wifi/connect',body).then(function(result){
-      toast(result.connecting?'正在连接，若断线请连接设备 AP':'已提交');refreshStatus().catch(function(){});
+      toast(result.connecting?t('正在连接，若断线请连接设备 AP'):t('已提交'));refreshStatus().catch(function(){});
     }).catch(function(e){toast(e.message);});
   };
   $('modelSaveBtn').onclick=function(){
@@ -2959,24 +3518,24 @@ document.addEventListener('DOMContentLoaded',function(){
     saveConfig(body);
   };
   $('caSaveBtn').onclick=function(){
-    post('/api/config/ca',{pem:$('cfgCaPem').value}).then(function(){toast('CA 已保存');}).catch(function(e){toast(e.message);});
+    post('/api/config/ca',{pem:$('cfgCaPem').value}).then(function(){toast(t('CA 已保存'));}).catch(function(e){toast(e.message);});
   };
   $('mcpSaveBtn').onclick=function(){
     var raw=$('cfgMcpServers').value.trim(); var servers=[];
-    if(raw){try{servers=JSON.parse(raw);}catch(e){toast('MCP JSON 无效');return;}}
-    if(!Array.isArray(servers)){toast('MCP 配置必须是数组');return;}
+    if(raw){try{servers=JSON.parse(raw);}catch(e){toast(t('MCP JSON 无效'));return;}}
+    if(!Array.isArray(servers)){toast(t('MCP 配置必须是数组'));return;}
     var auto=servers.some(function(s){return s&&s.auto;});
-    if(auto&&!confirm('MCP auto 模式会无确认执行远程工具，继续？')) return;
+    if(auto&&!confirm(t('MCP auto 模式会无确认执行远程工具，继续？'))) return;
     post('/api/config',{mcp_enabled:$('cfgMcpEnabled').checked}).then(function(){
       return post('/api/mcp',{servers:servers,confirm:auto});
     }).then(function(){
-      toast('MCP 已保存，正在刷新工具');return post('/api/mcp/refresh',{});
-    }).then(function(){toast('MCP 工具已刷新');return loadMcp();})
+      toast(t('MCP 已保存，正在刷新工具'));return post('/api/mcp/refresh',{});
+    }).then(function(){toast(t('MCP 工具已刷新'));return loadMcp();})
       .catch(function(e){toast(e.message);});
   };
   $('mcpRefreshBtn').onclick=function(){
     post('/api/mcp/refresh',{}).then(function(result){
-      toast('MCP 工具已刷新: '+(result.tools||0));return loadMcp();
+      toast(t('MCP 工具已刷新: {count}',{count:result.tools||0}));return loadMcp();
     }).catch(function(e){toast(e.message);});
   };
   $('searchSaveBtn').onclick=function(){
@@ -2985,22 +3544,22 @@ document.addEventListener('DOMContentLoaded',function(){
       search_provider:$('cfgSearchProvider').value,
       http_tool_enabled:$('cfgHttpToolEnabled').checked,
       http_tool_allow_http:$('cfgHttpAllowPlain').checked
-    }).then(function(){toast('搜索设置已保存');}).catch(function(){});
+    }).then(function(){toast(t('搜索设置已保存'));}).catch(function(){});
   };
   $('behaviorSaveBtn').onclick=function(){
     var cfg=state.config||{};
     var currentAuto=(state.status&&state.status.auto)||{};
     var run=typeof cfg.auto_run==='boolean'?cfg.auto_run:!!currentAuto.run;
     var ntpHours=parseFloat($('cfgNtpIntervalHours').value);
-    if(!isFinite(ntpHours)||ntpHours<0||ntpHours>24){toast('自动校时间隔需为 0-24 小时');return;}
+    if(!isFinite(ntpHours)||ntpHours<0||ntpHours>24){toast(t('自动校时间隔需为 0-24 小时'));return;}
     var tzOffset=parseInt($('cfgTimezoneOffset').value,10);
-    if(!isFinite(tzOffset)||tzOffset< -720||tzOffset>840){toast('时区偏移需为 -720 到 840 分钟');return;}
+    if(!isFinite(tzOffset)||tzOffset< -720||tzOffset>840){toast(t('时区偏移需为 -720 到 840 分钟'));return;}
     var toolCalls=parseInt($('cfgMaxToolCalls').value,10);
-    if(!isFinite(toolCalls)||toolCalls<1||toolCalls>64){toast('工具调用上限需为 1-64');return;}
+    if(!isFinite(toolCalls)||toolCalls<1||toolCalls>64){toast(t('工具调用上限需为 1-64'));return;}
     var contextTokens=parseInt($('cfgContextTokens').value,10);
-    if(!isFinite(contextTokens)||contextTokens<1024||contextTokens>2000000){toast('上下文长度需为 1024-2000000');return;}
+    if(!isFinite(contextTokens)||contextTokens<1024||contextTokens>2000000){toast(t('上下文长度需为 1024-2000000'));return;}
     var compactTokens=parseInt($('cfgAutoCompactTokens').value,10);
-    if(!isFinite(compactTokens)||compactTokens<1024||compactTokens>=contextTokens){toast('自动压缩阈值需不小于 1024 且小于上下文长度');return;}
+    if(!isFinite(compactTokens)||compactTokens<1024||compactTokens>=contextTokens){toast(t('自动压缩阈值需不小于 1024 且小于上下文长度'));return;}
     post('/api/config',{
       show_thinking:$('cfgShowThinking').checked,
       background_execution:$('cfgBackground').checked,
@@ -3016,11 +3575,11 @@ document.addEventListener('DOMContentLoaded',function(){
       ntp_sync_interval_s:Math.round(ntpHours*3600)
     }).then(function(){
       return post('/api/auto',{auto_run:run,auto_feedback:$('cfgAutoFeedback').checked,confirm:true});
-    }).then(function(){toast('行为与时间设置已保存');return refreshStatus();})
+    }).then(function(){toast(t('行为与时间设置已保存'));return refreshStatus();})
       .catch(function(e){toast(e.message);});
   };
   $('passwordSaveBtn').onclick=function(){
-    if(!$('cfgNewPassword').value){toast('请输入新管理密码');return;}
+    if(!$('cfgNewPassword').value){toast(t('请输入新管理密码'));return;}
     var body={web_password:$('cfgNewPassword').value,
       current_password:$('cfgCurrentPassword').value,
       confirm_password:$('cfgNewPassword2').value};
@@ -3030,11 +3589,11 @@ document.addEventListener('DOMContentLoaded',function(){
   };
   $('apPasswordBtn').onclick=function(){
     var value=$('cfgApPassword').value;
-    if(value.length<8||value.length>63){toast('AP 密码需为 8-63 位');return;}
+    if(value.length<8||value.length>63){toast(t('AP 密码需为 8-63 位'));return;}
     saveConfig({ap_password:value}).then(function(){$('cfgApPassword').value='';}).catch(function(){});
   };
   $('clearBtn').onclick=function(){
-    if(confirm('清空当前对话历史？')){
+    if(confirm(t('清空当前对话历史？'))){
       post('/api/command',{line:'/clear'}).then(function(){
         refreshHistory();refreshStatus();
       }).catch(function(e){toast(e.message);});
@@ -3043,32 +3602,32 @@ document.addEventListener('DOMContentLoaded',function(){
   $('compactBtn').onclick=function(){compactContext();};
   $('historyBtn').onclick=function(){refreshHistory().catch(function(e){toast(e.message);});};
   $('factoryResetBtn').onclick=function(){
-    if(!$('factoryConfirm').checked){toast('请先勾选确认删除所有用户数据');return;}
+    if(!$('factoryConfirm').checked){toast(t('请先勾选确认删除所有用户数据'));return;}
     var password=$('factoryPassword').value;
-    if(!password){toast('请输入当前管理密码');return;}
-    if(!confirm('恢复出厂设置会删除所有用户数据并重启设备，且不可撤销。确定继续？')) return;
+    if(!password){toast(t('请输入当前管理密码'));return;}
+    if(!confirm(t('恢复出厂设置会删除所有用户数据并重启设备，且不可撤销。确定继续？'))) return;
     post('/api/factory-reset',{confirm:true,password:password}).then(function(data){
       $('factoryPassword').value='';$('factoryConfirm').checked=false;
-      toast('已删除 '+(data.deleted||[]).length+' 项用户数据，设备正在重启');
+      toast(t('已删除 {count} 项用户数据，设备正在重启',{count:(data.deleted||[]).length}));
       setTimeout(function(){
         showLogin();
-        setText($('loginError'),'恢复出厂设置已完成。请连接设备 AP（ESP32-Harness-XXXX）后打开 http://192.168.4.1/ 重新设置。');
+        setText($('loginError'),t('恢复出厂设置已完成。请连接设备 AP（ESP32-Harness-XXXX）后打开 http://192.168.4.1/ 重新设置。'));
         show($('loginError'),true);
       },1500);
     }).catch(function(e){toast(e.message);});
   };
   $('testWifiBtn').onclick=function(){
-    post('/api/test',{kind:'wifi'}).then(function(data){toast(data.ok?'Wi-Fi 正常':'Wi-Fi 异常');}).catch(function(e){toast(e.message);});
+    post('/api/test',{kind:'wifi'}).then(function(data){toast(data.ok?t('Wi-Fi 正常'):t('Wi-Fi 异常'));}).catch(function(e){toast(e.message);});
   };
   $('testApiBtn').onclick=function(){
-    post('/api/test',{kind:'api'}).then(function(data){toast(data.ok?'API 正常':'API 异常');}).catch(function(e){toast(e.message);});
+    post('/api/test',{kind:'api'}).then(function(data){toast(data.ok?t('API 正常'):t('API 异常'));}).catch(function(e){toast(e.message);});
   };
   $('scheduleType').onchange=syncScheduleForm;
   $('scheduleWhen').onchange=syncScheduleForm;
   $('backgroundClearBtn').onclick=function(){
-    if(!confirm('丢弃所有已完成的后台结果？正在运行或排队的任务不受影响。'))return;
+    if(!confirm(t('丢弃所有已完成的后台结果？正在运行或排队的任务不受影响。')))return;
     post('/api/background/discard',{all:true}).then(function(res){
-      toast('已丢弃 '+((res&&res.discarded)||0)+' 个结果');
+      toast(t('已丢弃 {count} 个结果',{count:(res&&res.discarded)||0}));
       refreshStatus();
     }).catch(function(e){toast(e.message);});
   };

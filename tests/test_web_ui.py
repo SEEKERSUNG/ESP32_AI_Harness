@@ -1,9 +1,55 @@
+import re
 import unittest
 
 from harness.webui import APP_CSS, APP_JS, INDEX_HTML
 
 
 class WebUiTests(unittest.TestCase):
+    def test_web_ui_supports_zh_en_switch(self):
+        self.assertIn('id="langBtn"', INDEX_HTML)
+        self.assertIn('id="authLangBtn"', INDEX_HTML)
+        self.assertIn("data-i18n=", INDEX_HTML)
+        self.assertIn("function t(key, vars)", APP_JS)
+        self.assertIn("function applyI18n", APP_JS)
+        self.assertIn("function setLang", APP_JS)
+        self.assertIn("localStorage.getItem('harness-lang')", APP_JS)
+        self.assertIn("localStorage.setItem('harness-lang'", APP_JS)
+
+    def test_every_translatable_label_has_english_text(self):
+        start = APP_JS.index("var I18N = {en:{")
+        end = APP_JS.index("\n}};", start) + 4
+        block = APP_JS[start:end]
+        english = set(re.findall(r'"((?:[^"\\]|\\.)*)"\s*:', block))
+        keys = set()
+        for match in re.finditer(
+                r'data-i18n(?:-placeholder|-title|-aria)?="([^"]+)"',
+                INDEX_HTML):
+            keys.add(match.group(1))
+        for match in re.finditer(r"\bt\('([^']*)'", APP_JS):
+            keys.add(match.group(1))
+        # These label tables are passed to t() through variables, so they
+        # never appear as literal t('...') arguments.
+        for key in (
+            "状态", "对话", "后台任务", "自动化任务", "Skill", "文件", "网络",
+            "模型", "MCP", "网页搜索", "Harness 行为", "安全", "恢复出厂设置",
+            "Python 代码", "MicroPython 代码", "工具调用", "Skill 提案", "文本",
+            "JSON", "Shell", "JavaScript", "HTML", "CSS", "代码",
+            "DeepSeek 模型内置搜索", "Anthropic 内置 web_search",
+            "OpenAI Responses web_search", "Bing 免 Key",
+        ):
+            keys.add(key)
+        keys = {key for key in keys if re.search("[一-鿿]", key)}
+        self.assertEqual([], sorted(keys - english))
+        self.assertIn('"状态":"Status"', block)
+
+    def test_github_link_points_to_repository(self):
+        self.assertIn(
+            "https://github.com/SEEKERSUNG/ESP32_AI_Harness", INDEX_HTML)
+        link = INDEX_HTML[INDEX_HTML.index("appbar-link"):]
+        link = link[:link.index(">")]
+        self.assertIn('target="_blank"', link)
+        self.assertIn('rel="noopener noreferrer"', link)
+
     def test_assistant_text_is_rendered_as_markdown(self):
         self.assertIn("function renderMarkdown", APP_JS)
         self.assertIn("function markdownInline", APP_JS)
@@ -193,7 +239,7 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("if(data.separate_turn) startTurn();", APP_JS)
         self.assertIn("后台任务结果", APP_JS)
         self.assertIn("Local ESP32 background execution result", APP_JS)
-        self.assertIn("label='后台任务结果'; startTurn();", APP_JS)
+        self.assertIn("label=t('后台任务结果'); startTurn();", APP_JS)
         self.assertIn("startTurn();\n  stream('/api/continue'", APP_JS)
         self.assertIn("separate_turn", APP_JS)
 
@@ -206,8 +252,8 @@ class WebUiTests(unittest.TestCase):
         search_select = INDEX_HTML[INDEX_HTML.index(
             'id="cfgSearchProvider"'):]
         search_select = search_select[:search_select.index("</select>")]
-        self.assertIn('<option value="auto">', search_select)
-        self.assertIn('<option value="bing">', search_select)
+        self.assertIn('<option value="auto"', search_select)
+        self.assertIn('<option value="bing"', search_select)
         self.assertNotIn('<option value="deepseek">', search_select)
         self.assertNotIn('<option value="anthropic">', search_select)
         self.assertNotIn('<option value="openai">', search_select)
