@@ -90,7 +90,7 @@ st7735.py:241:     def show(self):
 - 最多返回 `max_hits` 条（默认 20，最大 100）；`max_hits=0` 表示只给总数、不返回行。footer 明确显示 `N of M`，不会静默截断。
 - 字面搜索对每个文件用一次 `count()` 拿总数、只用 `find()` 定位要显示的前几条，行号只对显示条目计算；不会逐行跑 Python 循环。字面搜索仍有 1 MB（按读取字节计）扫描预算，避免 2 MB 工作区 + 64 个文件的固定开销逼近 20 秒回合上限。
 - `regex=true` 时 MicroPython 的 `re` 没有 `IGNORECASE` flag，Harness 会把 pattern 和文本同时小写化（保留 `\S`/`\W`/`\D` 等反斜杠转义的大小写）来实现默认忽略大小写。正则扫描有 512 KB / 4096 次匹配的预算，超出时 footer 会显示 `scan stopped after ... bytes read`，不会拖到看门狗复位。
-- 两条路径超出预算时都返回 `scan_truncated=true` 并显示 footer；不会静默截断。
+- 两条路径超出预算时都返回 `scan_truncated=true` 并显示 footer；不会静默截断。footer 打印实际读取字节数、预算和已扫描文件数，例如 `-- scan stopped after 1040048 bytes read (budget 1048576 bytes; 8 of 9 files); match total may be incomplete`。
 - 单行超过 120 字符会截断并加省略号。
 - `__workspace` 工具结果中的 `elapsed_ms` 现在是实际耗时，便于判断 find/read 的性能。
 - 只搜索 `/workspace`；系统模块（`/harness/*.mpy` 等）不在搜索范围内。

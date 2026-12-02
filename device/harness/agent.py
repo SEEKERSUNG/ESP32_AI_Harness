@@ -594,9 +594,19 @@ def _format_workspace_find(result):
         lines.append("-- %s match(es) in %s file(s)" % (
             total, result.get("files", 0)))
     if result.get("scan_truncated"):
+        scan = "%s bytes read" % result.get("scan_bytes", 0)
+        budget = result.get("scan_limit")
+        if budget:
+            scan += " (budget %s bytes" % budget
+            files = result.get("files", 0)
+            total_files = result.get("total_files", files)
+            if files < total_files:
+                scan += "; %s of %s files" % (files, total_files)
+            elif result.get("files_truncated"):
+                scan += "; file list truncated"
+            scan += ")"
         lines.append(
-            "-- scan stopped after %s bytes read; match total may be incomplete"
-            % result.get("scan_limit", 512 * 1024))
+            "-- scan stopped after %s; match total may be incomplete" % scan)
     if result.get("files_truncated"):
         lines.append("-- file scan stopped at %s file(s)" % result.get("files", 0))
     if result.get("skipped"):

@@ -308,6 +308,9 @@ class WorkspaceTests(unittest.TestCase):
             result = workspace.find("zzz_not_there")
             self.assertTrue(result["scan_truncated"])
             self.assertEqual(8, result["files"])
+            self.assertEqual(9, result["total_files"])
+            self.assertEqual(8 * 131072, result["scan_bytes"])
+            self.assertEqual(1024 * 1024, result["scan_limit"])
             self.assertEqual(0, result["matches"])
 
     def test_find_regex_scan_is_bounded(self):

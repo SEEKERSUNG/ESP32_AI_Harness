@@ -7,6 +7,7 @@ from harness.agent import (
     Agent,
     AgentError,
     ToolResult,
+    _format_workspace_find,
     auto_source_is_safe,
     builtin_tool_prompt,
     estimate_tokens,
@@ -1382,6 +1383,21 @@ class AgentTests(unittest.TestCase):
                 message["content"] for message in agent.history)
             self.assertIn("Replaced 1 occurrence(s)", joined)
             self.assertIn("Appended to /workspace/tmp/script.py", joined)
+
+    def test_workspace_find_footer_reports_actual_bytes_and_files(self):
+        result = {
+            "pattern": "x", "path": "/workspace",
+            "matches": 10, "shown": 2,
+            "files": 8, "total_files": 9, "files_truncated": False,
+            "scan_truncated": True, "scan_bytes": 1040048,
+            "scan_limit": 1048576, "max_hits": 2, "entries": [],
+        }
+        text = _format_workspace_find(result)
+        self.assertIn("-- 2 of 10 matches shown (max_hits=2)", text)
+        self.assertIn(
+            "-- scan stopped after 1040048 bytes read "
+            "(budget 1048576 bytes; 8 of 9 files); "
+            "match total may be incomplete", text)
 
     def test_builtin_workspace_read_pagination_match_and_find(self):
         with tempfile.TemporaryDirectory() as root:
