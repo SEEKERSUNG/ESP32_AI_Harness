@@ -12,6 +12,37 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(64, Config(root).get("max_turns"))
 
+    def test_max_tool_calls_defaults_to_128(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(128, Config(root).get("max_tool_calls"))
+
+    def test_workspace_limits_default_to_128k_and_2m(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Config(root)
+            self.assertEqual(131072, config.get("workspace_file_limit"))
+            self.assertEqual(2097152, config.get("workspace_total_limit"))
+            self.assertEqual(131072, config.get("workspace_read_limit"))
+
+    def test_legacy_workspace_limits_are_migrated(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text(json.dumps({
+                "workspace_file_limit": 32768,
+                "workspace_total_limit": 262144,
+                "workspace_read_limit": 16384,
+            }), encoding="utf-8")
+            config = Config(root)
+            self.assertEqual(131072, config.get("workspace_file_limit"))
+            self.assertEqual(2097152, config.get("workspace_total_limit"))
+            self.assertEqual(131072, config.get("workspace_read_limit"))
+            path.write_text(json.dumps({
+                "workspace_file_limit": 4096,
+                "workspace_read_limit": 2048,
+            }), encoding="utf-8")
+            config = Config(root)
+            self.assertEqual(4096, config.get("workspace_file_limit"))
+            self.assertEqual(2048, config.get("workspace_read_limit"))
+
     def test_wifi_txpower_defaults_to_10_dbm(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(10, Config(root).get("wifi_txpower_dbm"))
@@ -160,7 +191,7 @@ class ConfigTests(unittest.TestCase):
             }), encoding="utf-8")
             config = Config(root)
             self.assertEqual(64, config.get("max_turns"))
-            self.assertEqual(64, config.get("max_tool_calls"))
+            self.assertEqual(128, config.get("max_tool_calls"))
             self.assertEqual(2048, config.get("memory_append_limit"))
             path.write_text(json.dumps({
                 "max_turns": 40,
@@ -171,6 +202,11 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(40, config.get("max_turns"))
             self.assertEqual(20, config.get("max_tool_calls"))
             self.assertEqual(600, config.get("memory_append_limit"))
+            path.write_text(json.dumps({
+                "max_tool_calls": 64,
+            }), encoding="utf-8")
+            config = Config(root)
+            self.assertEqual(128, config.get("max_tool_calls"))
 
     def test_thinking_text_is_visible_by_default(self):
         with tempfile.TemporaryDirectory() as root:

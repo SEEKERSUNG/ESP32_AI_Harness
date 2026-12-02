@@ -6,6 +6,7 @@ from unittest import mock
 from harness.agent import (
     Agent,
     AgentError,
+    ToolResult,
     auto_source_is_safe,
     builtin_tool_prompt,
     estimate_tokens,
@@ -1382,6 +1383,87 @@ class AgentTests(unittest.TestCase):
             self.assertIn("Replaced 1 occurrence(s)", joined)
             self.assertIn("Appended to /workspace/tmp/script.py", joined)
 
+    def test_builtin_workspace_read_pagination_match_and_find(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("tmp/data.txt", "xxalphaxx\nbeta\n")
+            workspace.write("tmp/other.txt", "alpha beta alpha\n")
+            workspace.write("tmp/third.txt", "alpha\n")
+            responses = [
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"read",'
+                '"path":"tmp/data.txt","offset":2,"limit":4}}\n'
+                "```",
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"read",'
+                '"path":"tmp/data.txt","match":"alpha","max_hits":2}}\n'
+                "```",
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"find",'
+                '"pattern":"alpha","max_hits":2}}\n'
+                "```",
+                "Done.",
+            ]
+            llm = FakeLLM(*responses)
+            agent = Agent(
+                DummyConfig(stream=False), llm, DummyBoard(),
+                workspace=workspace,
+            )
+            explanation, has_code = agent.ask("Inspect the data")
+            self.assertEqual("Done.", explanation)
+            self.assertFalse(has_code)
+            joined = "\n".join(
+                message["content"] for message in agent.history)
+            self.assertIn("returned=4", joined)
+            self.assertIn("next_offset=6", joined)
+            self.assertIn("more: call read again with offset=6", joined)
+            self.assertIn("tmp/data.txt:1:", joined)
+            self.assertIn("-- 2 of 4 matches shown (max_hits=2)", joined)
+            self.assertIn("tmp/other.txt:1:", joined)
+
+    def test_workspace_tool_reports_elapsed_ms(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            agent = Agent(
+                DummyConfig(stream=False), FakeLLM(), DummyBoard(),
+                workspace=workspace,
+            )
+            with mock.patch.object(Agent, "_ticks", return_value=100), \
+                    mock.patch.object(Agent, "_elapsed", return_value=42):
+                result = agent._run_workspace_tool({"action": "summary"})
+            self.assertTrue(result.ok)
+            self.assertEqual(42, result.elapsed_ms)
+
+    def test_builtin_workspace_batch_remove_and_clean(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("tmp/a.py", "a")
+            workspace.write("tmp/b.py", "b")
+            workspace.write("tmp/c.py", "c")
+            responses = [
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"remove",'
+                '"paths":["tmp/a.py","tmp/b.py"]}}\n'
+                "```",
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"clean"}}\n'
+                "```",
+                "Cleaned up.",
+            ]
+            llm = FakeLLM(*responses)
+            agent = Agent(
+                DummyConfig(stream=False), llm, DummyBoard(),
+                workspace=workspace,
+            )
+            explanation, has_code = agent.ask("Clean the drafts")
+            self.assertEqual("Cleaned up.", explanation)
+            self.assertFalse(has_code)
+            self.assertEqual([], workspace.list("tmp"))
+            joined = "\n".join(
+                message["content"] for message in agent.history)
+            self.assertIn("Removed 2 path(s)", joined)
+            self.assertIn("Cleaned /workspace/tmp", joined)
+
     def test_ask_tool_ends_turn_and_answers_next_message(self):
         ask_response = (
             "```tool\n"
@@ -1879,6 +1961,8 @@ class AgentTests(unittest.TestCase):
             DummyConfig(auto_run=True), DummyBoard(), workspace=True)
         self.assertIn("__workspace", prompt)
         self.assertIn("listdir/open/stat", prompt)
+        self.assertIn("131072 chars per file", prompt)
+        self.assertIn("2097152 chars total", prompt)
         self.assertIn("do not ask the user whether to continue or discard",
                       prompt.lower())
         without_workspace = system_prompt(
@@ -1924,10 +2008,13 @@ class AgentTests(unittest.TestCase):
         self.assertIn("timeout", workspace["parameters"]["properties"])
         self.assertIn("match", workspace["parameters"]["properties"])
         self.assertIn("all", workspace["parameters"]["properties"])
+        self.assertIn("paths", workspace["parameters"]["properties"])
         actions = workspace["parameters"]["properties"]["action"]["enum"]
         self.assertIn("append", actions)
         self.assertIn("replace", actions)
+        self.assertIn("clean", actions)
         self.assertIn("several debug cycles", prompt)
+        self.assertIn("2097152 chars total", prompt)
         self.assertIn("/workspace/tmp", prompt)
 
         textual = Agent(
@@ -1943,6 +2030,9 @@ class AgentTests(unittest.TestCase):
         self.assertIn("__workspace", prompt)
         self.assertIn('"action":"append"', prompt)
         self.assertIn('"action":"replace"', prompt)
+        self.assertIn('"action":"clean"', prompt)
+        self.assertIn('"paths"', prompt)
+        self.assertIn("2097152 chars total", prompt)
         self.assertIn("write it once to /workspace/tmp", prompt)
 
     def test_native_tool_calls_execute_and_feed_tool_messages(self):
@@ -2885,11 +2975,161 @@ class AgentTests(unittest.TestCase):
             DummyConfig(stream=False, max_tool_calls=1), llm, DummyBoard(),
             skills=FakeSkills(),
         )
-        with self.assertRaises(AgentError):
+        with self.assertRaises(AgentError) as caught:
             agent.ask("List skills repeatedly")
+        self.assertIn("Tool call limit reached (1)", str(caught.exception))
+        self.assertIn("__skill list", str(caught.exception))
         self.assertEqual(2, len(llm.calls))
         self.assertEqual("List skills repeatedly", agent.history[0]["content"])
-        self.assertIn("did not finish", agent.history[-1]["content"])
+        self.assertIn("Tool call limit reached (1)", agent.history[-1]["content"])
+        self.assertIn("__skill list", agent.history[-1]["content"])
+        self.assertIn("partial", agent.history[-1]["content"])
+
+    def test_tool_limit_reports_completed_workspace_edits(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            write_response = (
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"write",'
+                '"path":"tmp/weatherclock.py","content":"a = 1\\nb = 2\\n"}}\n'
+                "```"
+            )
+            replace_response = (
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"replace",'
+                '"path":"tmp/weatherclock.py","match":"a = 1",'
+                '"content":"a = 10"}}\n'
+                "```"
+            )
+            llm = FakeLLM(
+                write_response, replace_response, replace_response, "done")
+            agent = Agent(
+                DummyConfig(stream=False, max_tool_calls=2), llm,
+                DummyBoard(), workspace=workspace,
+            )
+            with self.assertRaises(AgentError) as caught:
+                agent.ask("Edit the weather clock")
+            message = str(caught.exception)
+            self.assertIn("Tool call limit reached (2)", message)
+            self.assertIn("Workspace files changed this turn", message)
+            self.assertIn(
+                "- tmp/weatherclock.py (write, replace, +13 chars)", message)
+            self.assertIn("__workspace write tmp/weatherclock.py", message)
+            self.assertIn("__workspace replace tmp/weatherclock.py", message)
+            self.assertIn("match=\"a = 1\"", message)
+            self.assertIn("partial", message)
+            self.assertIn("__workspace replace", agent.history[-1]["content"])
+            self.assertEqual(
+                "a = 10\nb = 2\n", workspace.read("tmp/weatherclock.py")["text"])
+
+    def test_tool_limit_keeps_early_workspace_edits_in_the_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            write_response = (
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"write",'
+                '"path":"tmp/font.py","content":"FONT = []\\n"}}\n'
+                "```"
+            )
+            skill_response = (
+                "```tool\n"
+                '{"name":"__skill","args":{"action":"list"}}\n'
+                "```"
+            )
+            # The edit happens first, then enough read-only calls push it out of
+            # the recent-call window; the mutation summary must still show it.
+            llm = FakeLLM(
+                write_response, *([skill_response] * 12), "done")
+            agent = Agent(
+                DummyConfig(stream=False, max_tool_calls=12), llm,
+                DummyBoard(), workspace=workspace, skills=FakeSkills(),
+            )
+            with self.assertRaises(AgentError) as caught:
+                agent.ask("Build a font table")
+            message = str(caught.exception)
+            self.assertIn("Workspace files changed this turn", message)
+            self.assertIn("- tmp/font.py (write, +10 chars)", message)
+            self.assertIn("Last completed tool calls (12 total)", message)
+            recent = message.split("Last completed tool calls", 1)[1]
+            self.assertNotIn("__workspace write", recent)
+            self.assertIn("tmp/font.py (write",
+                          agent.history[-1]["content"])
+
+    def test_turn_effect_summary_groups_and_accumulates(self):
+        agent = Agent(DummyConfig(stream=False), FakeLLM(), DummyBoard())
+        agent._note_effect("workspace", "tmp/a.py", "replace", 340)
+        agent._note_effect("workspace", "tmp/a.py", "replace", 20)
+        agent._note_effect("memory", "MEMORY.md", "replace")
+        agent._note_effect("memory", "MEMORY.md", "replace")
+        agent._note_effect("schedule", "schedule #2", "create")
+        summary = agent.turn_effects_summary()
+        self.assertIn("Workspace files changed this turn", summary)
+        self.assertIn("- tmp/a.py (replace ×2, +360 chars)", summary)
+        self.assertIn("Persistent state changed this turn", summary)
+        self.assertIn("- MEMORY.md (replace ×2)", summary)
+        self.assertIn("- schedule #2 (create)", summary)
+
+    def test_memory_tool_change_is_reported_in_turn_effects(self):
+        with tempfile.TemporaryDirectory() as root:
+            memory = MemoryStore(root, DummyConfig())
+            memory.append("old note")
+            agent = Agent(
+                DummyConfig(stream=False), FakeLLM(), DummyBoard(),
+                memory=memory,
+            )
+            result = agent._execute_tool({
+                "name": "__memory",
+                "args": {"action": "replace", "match": "old", "content": "newer"},
+            })
+            self.assertTrue(result.ok)
+            summary = agent.turn_effects_summary()
+            self.assertIn("Persistent state changed this turn", summary)
+            self.assertIn("- MEMORY.md (replace, +2 chars)", summary)
+
+    def test_schedule_tool_change_is_reported_in_turn_effects(self):
+        agent = Agent(DummyConfig(stream=False), FakeLLM(), DummyBoard())
+        agent._note_tool_effect(
+            "__schedule", {"action": "create", "name": "weather"},
+            ToolResult(True, "created", "", 0))
+        summary = agent.turn_effects_summary()
+        self.assertIn("- schedule weather (create)", summary)
+
+    def test_protocol_error_reports_turn_side_effects(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            write_response = (
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"write",'
+                '"path":"tmp/partial.py","content":"x = 1\\n"}}\n'
+                "```"
+            )
+            empty_code = "```python\n\n```"
+            llm = FakeLLM(write_response, empty_code)
+            agent = Agent(
+                DummyConfig(stream=False, max_format_retries=0), llm,
+                DummyBoard(), workspace=workspace,
+            )
+            with self.assertRaises(AgentError):
+                agent.ask("Start an edit")
+            joined = "\n".join(
+                message["content"] for message in agent.history)
+            self.assertIn("Workspace files changed this turn", joined)
+            self.assertIn("tmp/partial.py (write, +6 chars)", joined)
+            self.assertIn("Re-read changed files before continuing", joined)
+
+    def test_timeout_reports_turn_side_effects(self):
+        timeout_result = ExecutionResult(
+            False, "partial output", "ExecutionTimeout: exceeded", 1000,
+            timed_out=True,
+        )
+        agent = Agent(DummyConfig(stream=False), FakeLLM(), DummyBoard())
+        agent._note_effect("workspace", "tmp/weatherclock.py", "replace", 340)
+        agent.record_execution_result(timeout_result)
+        joined = "\n".join(
+            message["content"] for message in agent.history)
+        self.assertIn("Execution was interrupted", joined)
+        self.assertIn("tmp/weatherclock.py (replace, +340 chars)", joined)
+        self.assertIn("generated code (timeout)", joined)
 
     def test_skill_proposal_requires_user_commit(self):
         proposal = (
@@ -2937,6 +3177,28 @@ class AgentTests(unittest.TestCase):
             self.assertFalse(has_code)
             self.assertIn("Use 115200 baud.", memory.load())
 
+    def test_builtin_memory_read_with_match_filters_lines(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = DummyConfig(stream=False)
+            memory = MemoryStore(root, config)
+            memory.append("ST7735 pins: SCK=9 MOSI=10")
+            memory.append("Unrelated display note.")
+            read_response = (
+                "```tool\n"
+                '{"name":"__memory","args":{"action":"read","match":"ST7735"}}\n'
+                "```"
+            )
+            llm = FakeLLM(read_response, "Done.")
+            agent = Agent(config, llm, DummyBoard(), memory=memory)
+            explanation, has_code = agent.ask("Show the ST7735 note")
+            self.assertEqual("Done.", explanation)
+            self.assertFalse(has_code)
+            joined = "\n".join(
+                message["content"] for message in agent.history)
+            self.assertIn("MEMORY.md matches", joined)
+            self.assertIn("ST7735 pins", joined)
+            self.assertNotIn("Unrelated display note", joined)
+
     def test_builtin_memory_delete_and_replace(self):
         with tempfile.TemporaryDirectory() as root:
             config = DummyConfig(stream=False)
@@ -2950,7 +3212,7 @@ class AgentTests(unittest.TestCase):
             replace_response = (
                 "```tool\n"
                 '{"name":"__memory","args":{"action":"replace",'
-                '"match":"Display","content":"Display is an SSD1306."}}\n'
+                '"match":"Display","content":"SSD1306"}}\n'
                 "```"
             )
             llm = FakeLLM(delete_response, "Deleted.", replace_response, "Replaced.")
@@ -2963,8 +3225,7 @@ class AgentTests(unittest.TestCase):
             explanation, has_code = agent.ask("Update the display note")
             self.assertEqual("Replaced.", explanation)
             self.assertFalse(has_code)
-            self.assertIn("SSD1306", memory.load())
-            self.assertNotIn("0x3C", memory.load())
+            self.assertIn("SSD1306 uses address 0x3C.", memory.load())
 
     def test_discard_records_local_event_for_follow_up(self):
         agent = Agent(DummyConfig(), FakeLLM("```python\nprint(1)\n```"), DummyBoard())

@@ -391,7 +391,7 @@ INDEX_HTML = r"""<!doctype html>
               </div>
               <label class="check" data-i18n="显示思考文本"><input id="cfgShowThinking" type="checkbox">显示思考文本</label>
               <label class="check" data-i18n="自动反馈执行结果"><input id="cfgAutoFeedback" type="checkbox">自动反馈执行结果</label>
-              <label class="check" data-i18n="后台执行代码（完成后自动继续对话）"><input id="cfgBackground" type="checkbox">后台执行代码（完成后自动继续对话）</label>
+              <label class="check" data-i18n="允许后台执行（仅在明确要求时使用）"><input id="cfgBackground" type="checkbox">允许后台执行（仅在明确要求时使用）</label>
               <label class="field" data-i18n="同时运行的后台程序数（1-4）">同时运行的后台程序数（1-4）<input id="cfgBackgroundMax" type="number" min="1" max="4" step="1"></label>
               <label class="field" data-i18n="自动反馈最大轮数（1-128）">自动反馈最大轮数（1-128）<input id="cfgMaxTurns" type="number" min="1" max="128" step="1"></label>
               <label class="field" data-i18n="单回合工具调用上限（1-128）">单回合工具调用上限（1-128）<input id="cfgMaxToolCalls" type="number" min="1" max="128" step="1"></label>
@@ -866,7 +866,7 @@ var I18N = {en:{
 "设备上次因看门狗复位（WDT_RESET），网页会话只保存在内存中，所以需要重新登录。常见原因是生成代码长时间阻塞、没有调用 __harness_check()，或长任务超过 watchdog_ms。":"The device reset because of the watchdog (WDT_RESET); web sessions live only in RAM, so sign in again. Common causes are generated code that blocks for a long time without calling __harness_check(), or a task that exceeds watchdog_ms.",
 " · AP {minutes} 分钟后关闭":" · AP off in {minutes} min",
 " · AP {seconds} 秒后关闭":" · AP off in {seconds} s",
-" · 仅显示前 32768 字符":" · showing the first 32768 chars",
+" · 仅显示前 {limit} 字符":" · showing the first {limit} chars",
 " · 只读":" · read-only",
 " · 已用 ":" · elapsed ",
 " · 最近用量 in/out {input}/{output}":" · last usage in/out {input}/{output}",
@@ -1032,7 +1032,7 @@ var I18N = {en:{
 "后台任务":"Background jobs",
 "后台任务已结束。":"Background jobs finished.",
 "后台任务结果":"Background result",
-"后台执行代码（完成后自动继续对话）":"Run code in background (continue automatically when done)",
+"允许后台执行（仅在明确要求时使用）":"Allow background execution (only when explicitly requested)",
 "后台程序在独立线程运行；完成后可继续对话或丢弃结果。AUTO 模式下设备会自动继续结果。":"Background programs run on worker threads; continue the conversation or discard the result when done. In AUTO mode the device continues results automatically.",
 "后台运行":"Run in background",
 "启用":"Enable",
@@ -1056,7 +1056,7 @@ var I18N = {en:{
 "工具结果 · {name} · {status}":"Tool result · {name} · {status}",
 "工具调用":"Tool call",
 "工具调用 · {name}":"Tool call · {name}",
-"工具调用上限需为 1-64":"Tool call limit must be 1-64",
+"工具调用上限需为 1-128":"Tool call limit must be 1-128",
 "已上传 {path}":"Uploaded {path}",
 "已丢弃":"Discarded",
 "已丢弃 {count} 个结果":"Discarded {count} results",
@@ -3176,7 +3176,7 @@ function openFile(path){
     $('fileSaveBtn').disabled=!data.editable;
     $('fileSaveBtn').hidden=!data.editable;
     setText($('fileEditorHint'),
-      t('{chars} 字符',{chars:data.chars})+(data.truncated?t(' · 仅显示前 32768 字符'):'')+
+      t('{chars} 字符',{chars:data.chars})+(data.truncated?t(' · 仅显示前 {limit} 字符',{limit:data.limit||131072}):'')+
       (data.editable?'':t(' · 只读')));
     show($('fileEditor'),true);
     try{$('fileEditor').scrollIntoView({behavior:'smooth',block:'start'});}catch(e){}
@@ -3326,7 +3326,7 @@ function loadConfig(){
     $('cfgBackground').checked=cfg.background_execution!==false;
     $('cfgBackgroundMax').value=cfg.background_max_jobs||4;
     $('cfgMaxTurns').value=cfg.max_turns||64;
-    $('cfgMaxToolCalls').value=cfg.max_tool_calls||64;
+    $('cfgMaxToolCalls').value=cfg.max_tool_calls||128;
     $('cfgContextTokens').value=cfg.context_tokens||200000;
     $('cfgAutoCompactTokens').value=cfg.auto_compact_tokens||150000;
     $('cfgAutoCompact').checked=cfg.auto_compact!==false;
@@ -3555,7 +3555,7 @@ document.addEventListener('DOMContentLoaded',function(){
     var tzOffset=parseInt($('cfgTimezoneOffset').value,10);
     if(!isFinite(tzOffset)||tzOffset< -720||tzOffset>840){toast(t('时区偏移需为 -720 到 840 分钟'));return;}
     var toolCalls=parseInt($('cfgMaxToolCalls').value,10);
-    if(!isFinite(toolCalls)||toolCalls<1||toolCalls>64){toast(t('工具调用上限需为 1-64'));return;}
+    if(!isFinite(toolCalls)||toolCalls<1||toolCalls>128){toast(t('工具调用上限需为 1-128'));return;}
     var contextTokens=parseInt($('cfgContextTokens').value,10);
     if(!isFinite(contextTokens)||contextTokens<1024||contextTokens>2000000){toast(t('上下文长度需为 1024-2000000'));return;}
     var compactTokens=parseInt($('cfgAutoCompactTokens').value,10);
@@ -3565,7 +3565,7 @@ document.addEventListener('DOMContentLoaded',function(){
       background_execution:$('cfgBackground').checked,
       background_max_jobs:parseInt($('cfgBackgroundMax').value,10)||4,
       max_turns:parseInt($('cfgMaxTurns').value,10)||64,
-      max_tool_calls:parseInt($('cfgMaxToolCalls').value,10)||64,
+      max_tool_calls:parseInt($('cfgMaxToolCalls').value,10)||128,
       context_tokens:contextTokens,
       auto_compact_tokens:compactTokens,
       auto_compact:$('cfgAutoCompact').checked,

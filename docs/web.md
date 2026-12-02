@@ -62,9 +62,9 @@ AP 是 WPA2。首次设置只接受来自 AP 网段的客户端（可用 `web_se
 - Skill：侧边栏“Skill”页列出已保存的 `SKILL.md`，可展开查看完整内容；对话中的 Skill 提案仍显示可保存/丢弃的独立气泡，Skill 永不自动保存。
 - 命令：非交互 `/` 命令直接在对话输入框执行，命令本身显示为命令气泡，输出显示为独立系统气泡；需要确认的命令会弹出确认框，交互式命令会提示使用对应表单或串口。
 - 状态页“压缩上下文”按钮会在摘要请求期间显示“压缩中…”，禁用对话输入、发送和相关操作按钮，并在状态栏/聊天区提示进度；完成后自动刷新历史。网页 `/compact` 在设备主线程执行，长时间摘要期间仍会喂看门狗。
-- 设置：侧边栏按网络、模型、MCP、网页搜索、Harness 行为、安全、恢复出厂设置分区显示。包含 Wi-Fi、API 协议（OpenAI 兼容/Anthropic）、Base URL、Model、API Key、TLS 验证、CA 路径、CA PEM、MCP 服务器 JSON、网页搜索（启用、provider auto/bing、实际生效提供方）、公共 HTTP 抓取（`__http` 启用、明文 HTTP 开关）、NTP 服务器、显示时区偏移、自动校时间隔、管理密码、AP 密码、思考文本显示、自动反馈、后台执行、单回合工具调用上限（`max_tool_calls`，1–128）、上下文长度（`context_tokens`，1024–2000000）、自动压缩开关与阈值（`auto_compact`、`auto_compact_tokens`，阈值需小于上下文长度）、对话持久化和恢复出厂设置。Thinking 强度和 AUTO 在输入框左侧直接操作。
+- 设置：侧边栏按网络、模型、MCP、网页搜索、Harness 行为、安全、恢复出厂设置分区显示。包含 Wi-Fi、API 协议（OpenAI 兼容/Anthropic）、Base URL、Model、API Key、TLS 验证、CA 路径、CA PEM、MCP 服务器 JSON、网页搜索（启用、provider auto/bing、实际生效提供方）、公共 HTTP 抓取（`__http` 启用、明文 HTTP 开关）、NTP 服务器、显示时区偏移、自动校时间隔、管理密码、AP 密码、思考文本显示、自动反馈、后台执行、单回合工具调用上限（`max_tool_calls`，默认 128，1–128）、上下文长度（`context_tokens`，1024–2000000）、自动压缩开关与阈值（`auto_compact`、`auto_compact_tokens`，阈值需小于上下文长度）、对话持久化和恢复出厂设置。Thinking 强度和 AUTO 在输入框左侧直接操作。
 - 状态页：显示网络模式/IP/Wi-Fi/可用堆/模型/会话/版本、上下文消息数/字符数/估算 tokens/占用百分比/压缩摘要字符数、当前设备回合和后台任务数；提供“清空对话”“压缩上下文”“刷新历史”按钮。清空会删除全部历史；压缩会调用模型生成摘要，可能耗时并产生一次模型请求。
-- 文件：侧边栏“文件”页浏览整个 MicroPython VFS，支持进入目录、下载、查看/编辑、上传 UTF-8 文本文件、新建文件夹/文本文件、重命名和删除。`/workspace` 下的文件可写；固件、启动文件、`/harness`、`/skills`、`/state` 和其他系统文件只读，界面标记“系统”；`/secrets.json` 和 `/mcp.json` 标记“敏感”，网页不读取也不下载。`/workspace` 和 `/workspace/tmp` 目录本身不能删除或重命名，但可以管理其中的内容。文件列表最多显示 200 项，单文件编辑/上传受 `workspace_file_limit` 和总工作区限制约束；上传仅支持 UTF-8 文本，不支持二进制。下载是认证后的原始附件响应，单文件最大 256 KB。
+- 文件：侧边栏“文件”页浏览整个 MicroPython VFS，支持进入目录、下载、查看/编辑、上传 UTF-8 文本文件、新建文件夹/文本文件、重命名和删除。`/workspace` 下的文件可写；固件、启动文件、`/harness`、`/skills`、`/state` 和其他系统文件只读，界面标记“系统”；`/secrets.json` 和 `/mcp.json` 标记“敏感”，网页不读取也不下载。`/workspace` 和 `/workspace/tmp` 目录本身不能删除或重命名，但可以管理其中的内容。文件列表最多显示 200 项，单文件编辑/上传受 `workspace_file_limit`（默认 128 KB）和总工作区限制约束；文件查看最多返回 `workspace_file_limit` 字符；上传仅支持 UTF-8 文本，不支持二进制。下载是认证后的原始附件响应，单文件最大 512 KB。
 - 恢复出厂设置：需勾选确认并再次输入当前管理密码；删除 `config.json`、`secrets.json`、`mcp.json`、`MEMORY.md`、待恢复代码、Skill、旧版 Tool 目录、工作区、`/state` 持久对话和 RAM 中的对话状态后重启。固件、启动文件和公共 CA 保留；Wi-Fi 配置清除后会回到设备 AP 首次设置流程。
 - CA 配置：页面明确提示“不想自定义时保持原样即可”。已检测到 CA 文件时，路径和 PEM 上传默认收在“高级：自定义 CA”折叠区；部署器会自动把全量 bundle 安装到 `/ca.pem`，通常无需替换。检测不到 CA 文件时自动展开并提示安装。折叠只简化界面，不会关闭 `tls_verify`。
 - 状态数据：STA/AP 模式、IP、AP 宽限倒计时、Wi-Fi 错误、堆、历史/上下文、待处理项、待回答问题、会话数。状态接口使用一次性 pending 快照，串口同时运行或丢弃提案不会把正常轮询变成 500。
@@ -80,9 +80,9 @@ AP 是 WPA2。首次设置只接受来自 AP 网段的客户端（可用 `web_se
 
 - `auto_run=false`（默认）：显示代码，用户点击“运行”后才执行。
 - `auto_run=true`：模型返回的安全代码自动执行；明显包含 `while True`/`while 1` 的代码仍会被阻止，需要手动运行。
-- `auto_feedback=true`（默认）：执行结果自动反馈给模型，受 `max_turns` 限制；“设置 → Harness 行为”可调整最大轮数（默认 64，范围 1–128）和单回合工具调用上限（默认 64，范围 1–128）。
+- `auto_feedback=true`（默认）：执行结果自动反馈给模型，受 `max_turns` 限制；“设置 → Harness 行为”可调整最大轮数（默认 64，范围 1–128）和单回合工具调用上限（默认 128，范围 1–128）。
 - 开启自动模式需要浏览器确认和 `/api/auto` 的 `confirm:true`；页面显示红色 AUTO 标记。聊天区 AUTO 控制 `auto_run`；`auto_feedback`、`background_execution` 和 `max_tool_calls` 保留在“设置 → Harness 行为”，不会被该开关意外重置。
-- `background_execution=true`（默认）：AUTO 或手动“后台运行”创建后台任务，每个任务在自己的 worker 线程执行；`/api/chat`/`/api/run` 的流立即结束。浏览器轮询 `/api/status.backgrounds`，按任务显示编号、备注、状态、耗时和输出。AUTO 模式且 `auto_feedback=true` 时，设备主线程在 `esp32>` 空闲时自动提交已完成结果并继续模型对话，网页不显示“继续/丢弃”选项；浏览器标签页关闭或隐藏也不影响。打开的网页会在自动继续期间轮询 `GET /api/live`，把 `content`/`reasoning` 增量追加到聊天气泡，因此回复像普通流式回合一样逐步出现；设备只保留一段有界快照（默认上限 `web_output_limit`），完成后网页刷新 `/api/history` 并以持久历史为准。自动继续不会为 Skill 提案或需要确认的 MCP 工具弹出阻塞式串口确认：Skill 提案保持待处理，非 `auto` 服务器的 MCP 工具调用被拒绝。被用户取消/停止的任务不会被自动重启；模型应报告停止结果，只有用户再次要求时才重新启动。手动模式（AUTO 关闭）仍由网页或 `/api/continue {"id":N}` 继续。最多同时运行 `background_max_jobs` 个（默认 4，“设置 → Harness 行为”可改 1–4），多余任务显示“排队中”。执行期间可以继续发送新网页对话、手动前台运行另一段代码，或再创建后台任务；新的待执行卡片有“前台运行/后台运行”两个按钮。网页模型/Harness 配置可以修改，只影响后续回合；Wi-Fi/CA、回退、`/clear`、`/repl` 和恢复出厂设置等维护操作仍返回 409。可以用每个任务的停止按钮或 AI 的 `__background stop` 请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。后台输出通过 `print()` 捕获，直接写 `sys.stdout` 可能丢失。结果观察会标注原任务和其他仍在运行的任务；若其间存在待执行代码、Skill 或问题，自动继续会等待这些项处理完毕。串口可用 `/run bg`、`/background`、`/continue [id]` 手动进入同一流程。
+- `background_execution=true`（默认）：允许创建后台任务。AUTO 聊天里的普通安全代码块仍在设备主线程前台执行；只有代码块显式声明 `timeout=0`/`infinite`、模型调用 `__background action=start`（用户明确要求后台），或手动“后台运行”时才创建后台任务。每个任务在自己的 worker 线程执行，`/api/run` 的后台流立即结束。浏览器轮询 `/api/status.backgrounds`，按任务显示编号、备注、状态、耗时和输出。AUTO 模式且 `auto_feedback=true` 时，设备主线程在 `esp32>` 空闲时自动提交已完成结果并继续模型对话，网页不显示“继续/丢弃”选项；浏览器标签页关闭或隐藏也不影响。打开的网页会在自动继续期间轮询 `GET /api/live`，把 `content`/`reasoning` 增量追加到聊天气泡，因此回复像普通流式回合一样逐步出现；设备只保留一段有界快照（默认上限 `web_output_limit`），完成后网页刷新 `/api/history` 并以持久历史为准。自动继续不会为 Skill 提案或需要确认的 MCP 工具弹出阻塞式串口确认：Skill 提案保持待处理，非 `auto` 服务器的 MCP 工具调用被拒绝。被用户取消/停止的任务不会被自动重启；模型应报告停止结果，只有用户再次要求时才重新启动。手动模式（AUTO 关闭）仍由网页或 `/api/continue {"id":N}` 继续。最多同时运行 `background_max_jobs` 个（默认 4，“设置 → Harness 行为”可改 1–4），多余任务显示“排队中”。执行期间可以继续发送新网页对话、手动前台运行另一段代码，或再创建后台任务；新的待执行卡片有“前台运行/后台运行”两个按钮。网页模型/Harness 配置可以修改，只影响后续回合；Wi-Fi/CA、回退、`/clear`、`/repl` 和恢复出厂设置等维护操作仍返回 409。可以用每个任务的停止按钮或 AI 的 `__background stop` 请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。后台输出通过 `print()` 捕获，直接写 `sys.stdout` 可能丢失。结果观察会标注原任务和其他仍在运行的任务；若其间存在待执行代码、Skill 或问题，自动继续会等待这些项处理完毕。串口可用 `/run bg`、`/background`、`/continue [id]` 手动进入同一流程。
 
 自动执行会产生多次计费模型请求，并让代码拥有完整 MicroPython 权限。仅在可信会话中使用。
 
@@ -146,8 +146,8 @@ GET  /api/schedules           列出完整定时任务；?id=N 返回单个任�
 POST /api/schedules           {action:"create|update|delete|enable|disable|run", id?, ...字段}
 GET  /api/skills             列出 Skill；?name=NAME 返回单个 SKILL.md
 GET  /api/files?path=/PATH   列出 VFS 目录，返回 kind/size/writable/editable/protected/sensitive
-GET  /api/files/read?path=   读取 UTF-8 文本（最多 32768 字符）；敏感文件 403
-GET  /api/files/download?path= 下载原始附件（最大 256 KB）；敏感文件 403
+GET  /api/files/read?path=   读取 UTF-8 文本（最多 `workspace_file_limit` 字符，默认 131072）；敏感文件 403
+GET  /api/files/download?path= 下载原始附件（最大 512 KB）；敏感文件 403
 POST /api/files/write         {path,content}；仅 /workspace
 POST /api/files/upload        {path,content,overwrite?}；仅 /workspace，UTF-8 文本
 POST /api/files/mkdir         {path}；仅 /workspace
@@ -211,7 +211,7 @@ question, response, code, background, execution, skill, feedback, done, error
 | `web_max_sessions` | `8` | 最大 RAM 会话数，最旧淘汰 |
 | `web_login_fail_limit` | `5` | 每 IP 连续失败次数 |
 | `web_login_lock_ms` | `30000` | 初始锁定，指数递增到 5 分钟 |
-| `web_body_limit` | `32768` | 普通 JSON 正文上限（CA 路由 64 KB）；文件上传/写入按 `workspace_file_limit` 放宽，最多 262144 |
+| `web_body_limit` | `32768` | 普通 JSON 正文上限（CA 路由 64 KB）；文件上传/写入按 `workspace_file_limit` 放宽，最多 600000 |
 | `web_request_timeout_s` | `30` | 请求头和正文完整读取的总超时（秒，设备端限制为 1–120） |
 | `web_command_limit` | `4096` | 网页命令最大长度 |
 | `web_output_limit` | `16384` | 网页命令输出预算；模型 reasoning/正文不设上限 |
@@ -268,6 +268,7 @@ question, response, code, background, execution, skill, feedback, done, error
 | 掉线后 AP 约 30 秒才出现 | `wifi_lost_grace_ms` 默认 30000ms，用于避免短暂抖动；主动保存 Wi-Fi 时会先开 AP |
 | 网页对话长时间无输出 | 高 thinking 或网关排队时，首次 HTTP 响应头可能需要数分钟；流式请求由 `stream_header_timeout`（默认 300 秒，且不低于 thinking 预算）控制响应头等待，首段正文前还有 `stream_first_token_timeout`（默认 600 秒），正文开始后还有 `stream_idle_timeout`（默认 300 秒字节空闲）和 `stream_event_idle_timeout`（默认 300 秒事件空闲）保护。网关中途停顿 30–90 秒时不会立即重试，超过空闲上限才重试；已经输出正文后不会自动重试。先用串口 `/test api` 验证 API 和网络，再等待或降低 thinking；不要重复提交。若多次重试都只有响应头超时，可把单条提示缩短到约 200 字以内、适当提高 `api_retries` 或降低 thinking；这是网关排队行为，不是设备锁死 |
 | 网页提示 `Model mixed a tool call with executable code` | 模型在同一条回复里同时给了工具调用和 Python 代码块。当前固件会把具体错误和纠正提示回传模型，按 `max_format_retries`（默认 1）自动重试；若仍失败，重试该任务或把要求拆成“先查/先执行，再给代码” |
+| 网页提示 `Tool call limit reached` | 模型单回合工具调用达到 `max_tool_calls`（默认 128）。错误和下一轮历史会列出本轮副作用：工作区路径及 `±字符数`（最多 20 个）、`MEMORY.md`、定时任务、Skill、后台任务、RTC/时区和 MCP 调用，另附最近 8 条工具调用；若包含 `write`/`replace`/`remove`/`clean`，先 `read` 相关文件确认是否处于半改状态。执行超时、被停止、协议/API 错误和 `max_turns` 耗尽也会显示同类清单 |
 | 网页突然回到登录页 | 设备很可能发生了硬件复位（尤其是 WDT_RESET），RAM 中的网页会话随之丢失。登录页会显示 `/api/setup.reset_note` 和复位原因；串口 `/status` 也可查看。重新登录后查看待审/恢复状态。长阻塞代码若无法调用 `__harness_check()`，看门狗仍会复位 |
 | 网页对话一直忙 | 串口任务/另一次网页回合占用锁；串口只读命令可用。若刚点击“停止”，页面会等待设备真实回合结束，已开始的代码不能被强制取消 |
 | 后台卡片长时间停在 running | 代码仍在该任务的 worker 线程执行；`elapsed` 和 `timeout_s` 可见，`/background status ID` 可看输出尾部。协作式钩子会在截止时间停止；阻塞在 C/SPI 中或不调用钩子的后台任务无法协作停止，通常只能重启。期间对话、前台运行、状态轮询和网页模型/Harness 配置仍可用；回退、Wi-Fi/CA 和恢复类操作返回 409 |

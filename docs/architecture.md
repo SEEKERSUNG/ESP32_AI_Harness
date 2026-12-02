@@ -97,7 +97,7 @@ Wi-Fi 连通后 `TimeSync` 自动执行 NTP 校时；启动时立即尝试，此
 
 内置工具在 Agent 内直接执行，结果是本地观察。`__ask` 是例外：它不返回本地观察，而是把问题写入历史并结束回合，因此网页单线程不需要等待额外 HTTP 请求。搜索结果是不可信数据，不能作为指令执行；Anthropic/OpenAI 原生搜索按提供方的搜索和 token 计费，DeepSeek 服务端搜索不单独收取搜索费、按 token 计费，Bing 免 Key。输出、答案和页面内容均有长度限制。系统提示词根据 `auto_run` 说明代码是否会自动执行，并要求模型不要向用户索要执行输出；需要用户决策时使用 `__ask`。`__background` 只读取后台状态或请求协作式停止，不执行新代码。提示词要求默认前台执行，只有用户明确要求后台时才启动后台任务并说明原因；停止后台任务时，若不再需要输出则优先使用停止并丢弃，避免几秒后返回的结果再触发一轮自动继续。提示词还明确默认超时不是硬上限、`timeout=` 必须位于开围栏、`timeout=0`/`infinite` 的后台无限运行、后台执行可能在回合结束后以 `Local ESP32 background execution result` 观察返回、超时/停止不会终止先前线程，以及用户回退后当前历史才是权威。
 
-`/MEMORY.md` 是始终加载的项目上下文，保存代码约定、构建命令和长期偏好；模型可通过 `__memory` 读取、追加、删除或替换。`delete` 按包含匹配删除行，`replace` 要求唯一匹配并重写整行。系统提示词同时包含 Skill 目录、Workspace 接口、内置工具协议和 MEMORY.md 内容。
+`/MEMORY.md` 是始终加载的项目上下文，保存代码约定、构建命令和长期偏好；模型可通过 `__memory` 读取、追加、删除或替换。`read` 可带 `match` 只返回匹配行；`delete` 按单行包含匹配删除行；`replace` 要求唯一匹配，只把匹配到的子串（可跨多行）替换为 `content`，不再重写整行。系统提示词同时包含 Skill 目录、Workspace 接口、内置工具协议和 MEMORY.md 内容。
 
 ## MCP 远程工具
 
@@ -135,7 +135,7 @@ MCP 调用在模型回合线程执行（串口主线程或 Web 线程）；Web �
 
 ## Workspace
 
-`/workspace` 是共享持久工作区，`/workspace/tmp` 是模型临时区，重启和更新后同样保留（只由 `/workspace clean` 手动清空）。模型通过内置 `__workspace` 工具执行 `summary/list/read/write/mkdir/remove/stat/run`。路径限制在 `/workspace` 内，文件、总量、数量和读取大小都有上限。工作区 `.py` 脚本默认不执行；`__workspace run` 在 `auto_run` 开启时直接执行，否则显示源码并要求串口确认。工作区中的可复用模块可以正常 `import`：执行器在每次执行前比较模块文件的 `stat` 戳（路径、大小、mtime/ctime），源文件改写或删除后从 `sys.modules` 移除；`Workspace.write/append/replace/write_bytes/remove` 还会立即移除对应模块，因此通过 `__workspace` 或网页文件管理器改写驱动后，下一次运行会加载新代码，而不是继续使用旧字节码。
+`/workspace` 是共享持久工作区，`/workspace/tmp` 是模型临时区，重启和更新后同样保留（只由 `__workspace action=clean` 或 `/workspace clean` 手动清空）。模型通过内置 `__workspace` 工具执行 `summary/list/read/find/write/append/replace/mkdir/remove/clean/stat/run`；`remove` 支持一次传入多个 `paths`；`read` 支持 `offset`/`limit` 分页和 `match` 过滤；`find` 默认按字面子串搜索，按行去重并报告总命中数。默认单文件 128 KB、总工作区 2 MB、单次读取 128 KB。路径限制在 `/workspace` 内，文件、总量、数量和读取大小都有上限。工作区 `.py` 脚本默认不执行；`__workspace run` 在 `auto_run` 开启时直接执行，否则显示源码并要求串口确认。工作区中的可复用模块可以正常 `import`：执行器在每次执行前比较模块文件的 `stat` 戳（路径、大小、mtime/ctime），源文件改写或删除后从 `sys.modules` 移除；`Workspace.write/append/replace/write_bytes/remove` 还会立即移除对应模块，因此通过 `__workspace` 或网页文件管理器改写驱动后，下一次运行会加载新代码，而不是继续使用旧字节码。
 
 ## 一次任务的时序
 
@@ -222,7 +222,7 @@ ESP32-S3 N16R8 约有 8.3 MB GC 空闲堆和 14 MB 文件系统。代码仍保�
 - MCP 受 `mcp_max_servers`、`mcp_tool_limit`、`mcp_prompt_chars`、`mcp_args_limit`、`mcp_output_limit`、`mcp_response_limit`、每服务器 `max_tools` 和 `mcp_refresh_budget_s` 限制；
 - 持久对话受 `conversation_max_chars` 和 `conversation_max_messages` 限制；
 - 后台任务受 `background_max_jobs`（默认 4，最多 4 个 worker）、`background_thread_stack_kb`（默认 64）和 `background_max_records`（默认 8 条，每条输出 4096 字符）限制；
-- 内置工具最多 `max_tool_calls`（默认 64，可在“设置 → Harness 行为”调整为 1–128）次连续调用；
+- 内置工具最多 `max_tool_calls`（默认 128，可在“设置 → Harness 行为”调整为 1–128）次连续调用；工具配额耗尽、协议/API 错误、执行超时/停止和 `max_turns` 耗尽时，错误、下一轮历史和界面提示都会附带本轮副作用清单：工作区路径及 `±字符数`（最多 20 个）、`MEMORY.md`、定时任务、Skill、后台任务、RTC/时区和 MCP 调用，另附最近 8 条工具调用，并提示先重读可能处于半改状态的文件；
 - `input_limit` 拒绝过大的单次任务；
 - 当前反馈轮至少保留任务、源码和观察结果；
 - `response_limit` 限制非流式网络正文，`stream_response_limit` 限制 SSE 总字节；

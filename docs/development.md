@@ -16,15 +16,15 @@
 新增或修改这些系统时至少覆盖：
 
 - Skill 的 `SKILL.md` frontmatter、保存、读取、删除和长度限制；
-- `tool` 调用循环、内置工具结果回到模型、`max_tool_calls`（默认 64）上限；
+- `tool` 调用循环、内置工具结果回到模型、`max_tool_calls`（默认 128）上限；
 - 原生 function calling：OpenAI `tools` 定义与 `tool_calls` 累积、Anthropic `input_schema` 与 `tool_use`/`input_json_delta`、assistant/tool 消息转换、空正文但有效工具调用、端点拒绝原生工具后的文本回退、`/native off`；
 - 内置工具协议容错：`tool_call`/`arguments` 别名、字符串 `args`、未知工具提示、动作与代码块混用/空代码块/超长代码的 `max_format_retries` 修复循环；Skill 头或描述校验错误带针对性提示，并至少重试 2 次；
 - 原生硬件：生成代码可直接 `import machine`，使用 `Pin`/`SPI`/`I2C`/`UART`/`PWM`/`ADC`/`TouchPad`/`RTC`/`time_pulse_us` 和 `neopixel`；执行器不再注入 `api`；
 - `skill` 提案解析、保存确认和本地事件；
 - `MEMORY.md` 创建、追加、删除、替换、清空和始终加载；
-- 自动模式：`auto_run` 只执行新生成代码，自动反馈循环受 `max_turns` 限制（默认 64）；`/auto turns N` 和网页“设置 → Harness 行为”可调整；`max_tool_calls`（默认 64，范围 1–128）同样可在该页调整；
+- 自动模式：`auto_run` 只执行新生成代码，自动反馈循环受 `max_turns` 限制（默认 64）；`/auto turns N` 和网页“设置 → Harness 行为”可调整；`max_tool_calls`（默认 128，范围 1–128）同样可在该页调整；
 - `__skill` 内置工具：`list`/`read` 按需读取 Skill 目录和正文，`delete` 在用户明确要求时删除 Skill 目录；
-- `__workspace` 内置工具：路径穿越、容量/数量限制、tmp 启动清理；
+- `__workspace` 内置工具：路径穿越、128 KB/2 MB/64 文件限制、`read` 的 `offset`/`limit`/`next_offset`/`truncated` 分页、`read match`、`find` 的行号去重/总命中/上下文/字面与正则搜索（含 MicroPython 无 `IGNORECASE` 时的大小写处理、1 MB 字面/512 KB 正则字节读取预算、`scan_truncated` 和 `max_hits=0`），以及批量 `remove` 和 `clean`；`summary` 必须用 `ilistdir`/`stat` 汇总而不能逐文件读取；
 - `__search`：只有 `auto` / `bing` 两种设置；`auto` 跟随模型 API 选择 Anthropic `web_search`、OpenAI Responses `web_search`、DeepSeek `deepseek_web_search`（Messages/Chat Completions 两种协议，关闭 thinking）或 Bing；count 上限、结果格式、输出/答案截断和 HTTP 错误；原生搜索失败回退 Bing；Bing RSS 解析、HTML 解析、实体解码、转义标签与 `<` 比较的区分；
 - `__ask`：问题和选项校验（空问题、超过 8 个选项、超长文本）、结束回合、问题写入历史、编号回答解析、网页 `question` 事件和 `/api/status.question`；
 - `__http`：公共/私有 IPv4、DNS 解析结果、端口和明文 HTTP 限制、URL 内嵌凭据、请求头注入、重定向逐跳校验、文本截断、二进制拒绝、下载大小和工作区写入；

@@ -59,16 +59,32 @@ class MemoryStore:
         if len(text) > self.append_limit():
             raise MemoryError("Memory append exceeds %s characters" % self.append_limit())
         current = self.load()
+        original_len = len(current)
         if len(current) + len(text) + 1 > self.limit():
             raise MemoryError("Memory exceeds %s characters" % self.limit())
         if not current.endswith("\n"):
             current += "\n"
-        write_text(self.path, current + text + "\n")
-        return {"chars": len(text), "total": len(current) + len(text) + 1}
+        updated = current + text + "\n"
+        write_text(self.path, updated)
+        return {
+            "chars": len(text),
+            "total": len(updated),
+            "delta": len(updated) - original_len,
+        }
 
     def matching(self, text):
-        match = self._line_text(text, "Memory match")
-        return [line for line in self.load().splitlines() if match in line]
+        match = self._match_text(text, "Memory match")
+        content = self.load()
+        if "\n" not in match:
+            return [line for line in content.splitlines() if match in line]
+        index = content.find(match)
+        if index < 0:
+            return []
+        start = content.rfind("\n", 0, index) + 1
+        end = content.find("\n", index + len(match))
+        if end < 0:
+            end = len(content)
+        return content[start:end].split("\n")
 
     def delete(self, text):
         match = self._line_text(text, "Memory match")
@@ -80,29 +96,34 @@ class MemoryStore:
             raise MemoryError("No memory line contains: %s" % match)
         updated = self._join_lines(kept, current)
         write_text(self.path, updated)
-        return {"removed": removed, "total": len(updated)}
+        return {
+            "removed": removed,
+            "total": len(updated),
+            "delta": len(updated) - len(current),
+        }
 
     def replace(self, match, text):
-        match = self._line_text(match, "Memory match")
-        replacement = self._line_text(text, "Memory replacement")
+        match = self._match_text(match, "Memory match")
+        replacement = self._replacement_text(text, "Memory replacement")
         current = self.load()
-        lines = current.splitlines()
-        indexes = [index for index, line in enumerate(lines) if match in line]
-        if not indexes:
-            raise MemoryError("No memory line contains: %s" % match)
-        if len(indexes) > 1:
+        count = current.count(match)
+        if count == 0:
+            raise MemoryError("No memory text contains: %s" % match)
+        if count > 1:
             raise MemoryError(
-                "%s memory lines contain '%s'; use a more specific match"
-                % (len(indexes), match)
+                "Memory match occurs %s times; use a more specific match"
+                % count
             )
-        index = indexes[0]
-        previous = lines[index]
-        lines[index] = replacement
-        updated = self._join_lines(lines, current)
+        updated = current.replace(match, replacement, 1)
         if len(updated) > self.limit():
             raise MemoryError("Memory exceeds %s characters" % self.limit())
         write_text(self.path, updated)
-        return {"before": previous, "after": replacement, "total": len(updated)}
+        return {
+            "before": match,
+            "after": replacement,
+            "total": len(updated),
+            "delta": len(updated) - len(current),
+        }
 
     def clear(self):
         write_text(self.path, TEMPLATE)
@@ -116,6 +137,20 @@ class MemoryStore:
             raise MemoryError("%s must be one line" % name)
         if len(text) > self.append_limit():
             raise MemoryError("%s exceeds %s characters" % (name, self.append_limit()))
+        return text
+
+    def _match_text(self, value, name):
+        text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+        if not text.strip():
+            raise MemoryError("%s is empty" % name)
+        if len(text) > self.limit():
+            raise MemoryError("%s exceeds %s characters" % (name, self.limit()))
+        return text
+
+    def _replacement_text(self, value, name):
+        text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+        if len(text) > self.limit():
+            raise MemoryError("%s exceeds %s characters" % (name, self.limit()))
         return text
 
     @staticmethod

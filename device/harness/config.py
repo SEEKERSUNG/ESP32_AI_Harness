@@ -40,7 +40,7 @@ DEFAULTS = {
     "summary_char_limit": 8192,
     "summary_input_chars": 120000,
     "summary_timeout": 300,
-    "max_tool_calls": 64,
+    "max_tool_calls": 128,
     "native_tools": True,
     "prompt_cache": True,
     "max_format_retries": 1,
@@ -54,10 +54,10 @@ DEFAULTS = {
     "skills_in_prompt": 20,
     "skill_char_limit": 16384,
     "skill_list_limit": 50,
-    "workspace_file_limit": 32768,
-    "workspace_total_limit": 262144,
+    "workspace_file_limit": 131072,
+    "workspace_total_limit": 2097152,
     "workspace_files_limit": 64,
-    "workspace_read_limit": 16384,
+    "workspace_read_limit": 131072,
     "workspace_list_limit": 100,
     "memory_char_limit": 8192,
     "memory_append_limit": 2048,
@@ -257,8 +257,12 @@ class Config:
         legacy_limit = False
         for key, old, new in (
             ("max_turns", 32, 64),
-            ("max_tool_calls", 16, 64),
+            ("max_tool_calls", 16, 128),
+            ("max_tool_calls", 64, 128),
             ("memory_append_limit", 512, 2048),
+            ("workspace_file_limit", 32768, 131072),
+            ("workspace_total_limit", 262144, 2097152),
+            ("workspace_read_limit", 16384, 131072),
         ):
             if stored.get(key) == old:
                 self.values[key] = new

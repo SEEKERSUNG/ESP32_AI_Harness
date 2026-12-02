@@ -8,6 +8,91 @@ class WorkspaceError(Exception):
     pass
 
 
+# find must stay below the watchdog/20s turn budget even when the workspace is
+# full. Literal find reads every file, so it gets a 1 MB budget; regex walks
+# matches (or lines) in Python, so it keeps a smaller 512 KB budget.
+FIND_SCAN_BYTES = 1024 * 1024
+FIND_REGEX_SCAN_BYTES = 512 * 1024
+FIND_REGEX_MATCH_LIMIT = 4096
+FIND_DISPLAY_PROBE_FACTOR = 32
+
+
+def _lower_regex_pattern(pattern):
+    """Lowercase literal pattern characters but preserve backslash escapes.
+
+    MicroPython's re module has no IGNORECASE flag. Lowercasing both the pattern
+    and the text gives case-insensitive matching, but ``\\S``/``\\W``/``\\D``
+    and anchors must keep their case.
+    """
+    result = []
+    escaped = False
+    for char in pattern:
+        if escaped:
+            result.append(char)
+            escaped = False
+        elif char == "\\":
+            result.append(char)
+            escaped = True
+        else:
+            result.append(char.lower())
+    return "".join(result)
+
+
+def _line_number_at(text, pos, state):
+    """Return a 1-based line number, advancing from the previous hit."""
+    last, line = state
+    if pos < last:
+        last = 0
+        line = 1
+    line += text.count("\n", last, pos)
+    state[0] = pos
+    state[1] = line
+    return line
+
+
+def _find_entries_at(text, hits, ctx):
+    """Build deduplicated, line-numbered entries for (line, pos) hits."""
+    lines_map = {}
+    length = len(text)
+    for line_no, pos in hits:
+        line_start = text.rfind("\n", 0, pos) + 1
+        line_end = text.find("\n", pos)
+        if line_end < 0:
+            line_end = length
+        block_start = line_start
+        for _ in range(ctx):
+            if block_start == 0:
+                break
+            previous = text.rfind("\n", 0, block_start - 1)
+            block_start = 0 if previous < 0 else previous + 1
+        block_end = line_end
+        for _ in range(ctx):
+            if block_end >= length:
+                break
+            following = text.find("\n", block_end + 1)
+            block_end = length if following < 0 else following
+        first_line = line_no - text.count("\n", block_start, line_start)
+        block = text[block_start:block_end]
+        for offset, line in enumerate(block.split("\n")):
+            number = first_line + offset
+            hit = number == line_no
+            if number not in lines_map:
+                lines_map[number] = [line, hit]
+            elif hit:
+                lines_map[number][1] = True
+    entries = []
+    for number in sorted(lines_map):
+        line, hit = lines_map[number]
+        if len(line) > 120:
+            line = line[:117] + "..."
+        entries.append({
+            "line": number,
+            "text": line,
+            "hit": hit,
+        })
+    return entries
+
+
 def _word_set(value):
     words = {}
     current = []
@@ -102,17 +187,34 @@ class Workspace:
             return default
         return max(minimum, min(value, maximum))
 
+    @staticmethod
+    def _text_value(value):
+        """Normalize write/append/replace input in one place."""
+        if isinstance(value, (bytes, bytearray)):
+            try:
+                return bytes(value).decode()
+            except ValueError:
+                raise WorkspaceError("Workspace files must be UTF-8 text")
+        return str(value)
+
     def file_limit(self):
-        return self._limit("workspace_file_limit", 32768)
+        return self._limit("workspace_file_limit", 131072)
 
     def total_limit(self):
-        return self._limit("workspace_total_limit", 262144)
+        return self._limit(
+            "workspace_total_limit", 2097152,
+            maximum=4 * 1024 * 1024)
 
     def files_limit(self):
         return self._limit("workspace_files_limit", 64)
 
     def read_limit(self):
-        return self._limit("workspace_read_limit", 16384)
+        # A read call can never return more than one whole workspace file.
+        # Keeping the defaults equal makes a single read cover the full file.
+        return min(
+            self._limit("workspace_read_limit", 131072),
+            self.file_limit(),
+        )
 
     def source_limit(self):
         return self.file_limit()
@@ -176,11 +278,23 @@ class Workspace:
             self._mkdir(path)
 
     def _is_dir(self, path):
+        # os.listdir() on a file throws OSError, which is very slow on this
+        # port and made summary()/find() spend tens of ms per file. st_mode
+        # gives the type without touching the directory contents.
         try:
-            os.listdir(path)
-            return True
+            mode = os.stat(path)[0]
         except OSError:
             return False
+        if mode & 0x4000:
+            return True
+        if mode == 0:
+            # Some ports report mode 0 for both files and directories.
+            try:
+                os.listdir(path)
+                return True
+            except OSError:
+                return False
+        return False
 
     def stat(self, relative):
         path, clean = self.path(relative)
@@ -203,6 +317,31 @@ class Workspace:
             raise WorkspaceError("Not a workspace directory: %s" % self.display(clean))
         limit = min(limit or self.list_limit(), self.list_limit())
         entries = []
+        if hasattr(os, "ilistdir"):
+            try:
+                raw = list(os.ilistdir(path))
+            except OSError:
+                return entries
+            for entry in raw[:limit]:
+                name = entry[0]
+                kind = entry[1]
+                is_dir = bool(kind & 0x4000)
+                size = 0
+                if not is_dir:
+                    try:
+                        size = entry[3]
+                    except IndexError:
+                        try:
+                            size = os.stat(path + "/" + name)[6]
+                        except OSError:
+                            continue
+                entries.append({
+                    "path": self.display(
+                        name if not clean else clean + "/" + name),
+                    "kind": "dir" if is_dir else "file",
+                    "size": size,
+                })
+            return sorted(entries, key=lambda item: item["path"])
         try:
             names = os.listdir(path)
         except OSError:
@@ -224,7 +363,7 @@ class Workspace:
             })
         return sorted(entries, key=lambda item: item["path"])
 
-    def _read_capped(self, relative, limit):
+    def _read_capped(self, relative, limit, offset=0):
         path, clean = self.path(relative, allow_empty=False)
         if self._is_dir(path):
             raise WorkspaceError("Cannot read a directory: %s" % self.display(clean))
@@ -232,20 +371,30 @@ class Workspace:
             text = read_text(path)
         except OSError:
             raise WorkspaceError("Workspace file not found: %s" % self.display(clean))
+        total = len(text)
+        try:
+            offset = int(offset)
+        except (TypeError, ValueError):
+            offset = 0
+        offset = max(0, min(offset, total))
         limit = max(1, int(limit))
-        truncated = len(text) > limit
+        chunk = text[offset:offset + limit]
+        next_offset = offset + len(chunk)
         return {
             "path": self.display(clean),
-            "text": text[:limit],
-            "chars": len(text),
-            "truncated": truncated,
+            "text": chunk,
+            "chars": total,
+            "returned": len(chunk),
+            "offset": offset,
+            "next_offset": next_offset,
+            "truncated": next_offset < total,
         }
 
-    def read(self, relative, limit=None):
+    def read(self, relative, offset=0, limit=None):
         cap = self.read_limit()
         if limit is not None:
-            cap = min(int(limit), cap)
-        return self._read_capped(relative, cap)
+            cap = min(max(1, int(limit)), cap)
+        return self._read_capped(relative, cap, offset)
 
     def read_source(self, relative, limit=None):
         """Read a complete script for execution, not a display-truncated view."""
@@ -254,7 +403,252 @@ class Workspace:
             cap = min(int(limit), cap)
         return self._read_capped(relative, cap)
 
+    def _find_targets(self, relative, max_files):
+        path, clean = self.path(relative)
+        try:
+            info = os.stat(path)
+        except OSError:
+            raise WorkspaceError(
+                "Workspace path not found: %s" % self.display(clean))
+        if not (info[0] & 0x4000):
+            return [(clean, path, info[6])], False
+        targets = []
+        truncated = False
+        stack = [(path, clean)]
+        while stack:
+            directory, base = stack.pop()
+            try:
+                if hasattr(os, "ilistdir"):
+                    raw = list(os.ilistdir(directory))
+                else:
+                    raw = [
+                        (name,
+                         0x4000 if self._is_dir(directory + "/" + name) else 0,
+                         0, None)
+                        for name in sorted(os.listdir(directory))
+                    ]
+            except OSError:
+                continue
+            for entry in raw:
+                name = entry[0]
+                kind = entry[1]
+                child = directory + "/" + name
+                child_relative = name if not base else base + "/" + name
+                if kind & 0x4000:
+                    stack.append((child, child_relative))
+                    continue
+                if len(targets) >= max_files:
+                    truncated = True
+                    break
+                try:
+                    size = entry[3]
+                except IndexError:
+                    try:
+                        size = os.stat(child)[6]
+                    except OSError:
+                        continue
+                if size is None:
+                    try:
+                        size = os.stat(child)[6]
+                    except OSError:
+                        continue
+                targets.append((child_relative, child, size))
+            if truncated:
+                break
+        targets.sort()
+        return targets, truncated
+
+    def find(self, pattern, path="", max_hits=20, ctx=0, icase=True,
+             regex=False):
+        """Literal (default) or regex search inside /workspace.
+
+        Matching lines are deduplicated by file and line number. The total is
+        the number of matches found (occurrences for literal search) and is
+        reported even when only max_hits rows are returned. It never silently
+        truncates: callers see ``shown``, ``matches``, ``files_truncated`` and
+        ``scan_truncated``.
+
+        Literal search uses C-level str.count/find, but still stops after
+        FIND_SCAN_BYTES bytes read from flash. Regex search walks lines or
+        matches in Python, so it stops earlier at FIND_REGEX_SCAN_BYTES or
+        FIND_REGEX_MATCH_LIMIT. Both report scan_truncated instead of risking
+        the watchdog.
+        """
+        pattern = str(pattern or "")
+        if not pattern:
+            raise WorkspaceError("pattern is required")
+        try:
+            max_hits = 20 if max_hits is None else int(max_hits)
+        except (TypeError, ValueError):
+            max_hits = 20
+        max_hits = max(0, min(max_hits, 100))
+        try:
+            ctx = 0 if ctx is None else int(ctx)
+        except (TypeError, ValueError):
+            ctx = 0
+        ctx = max(0, min(ctx, 5))
+        expression = None
+        needle = pattern
+        if regex:
+            try:
+                import re
+                expression = re.compile(
+                    _lower_regex_pattern(pattern) if icase else pattern)
+            except Exception as exc:
+                raise WorkspaceError("Invalid regex: %s" % exc)
+        elif icase:
+            needle = pattern.lower()
+        targets, files_truncated = self._find_targets(
+            path, max(64, self.files_limit()))
+        entries = []
+        total = 0
+        shown = 0
+        scanned = 0
+        skipped = 0
+        scan_bytes = 0
+        scan_truncated = False
+        scan_limit = (FIND_REGEX_SCAN_BYTES if expression is not None
+                      else FIND_SCAN_BYTES)
+        regex_pos_supported = None
+        for relative, full, size in targets:
+            if scan_bytes and scan_bytes + size > scan_limit:
+                scan_truncated = True
+                break
+            try:
+                if size > self.file_limit() * 4:
+                    skipped += 1
+                    continue
+                text = read_text(full)
+            except Exception:
+                skipped += 1
+                continue
+            scanned += 1
+            if "\r" in text:
+                text = text.replace("\r\n", "\n").replace("\r", "\n")
+            low = text.lower() if icase else text
+            remaining = max_hits - shown
+            hits = []
+            seen = {}
+            if expression is None:
+                total += low.count(needle)
+                if remaining > 0:
+                    pos = low.find(needle)
+                    state = [0, 1]
+                    probes = 0
+                    probe_limit = max(
+                        remaining * FIND_DISPLAY_PROBE_FACTOR, 64)
+                    step = max(1, len(needle))
+                    while (pos >= 0 and len(hits) < remaining
+                           and probes < probe_limit):
+                        probes += 1
+                        line_no = _line_number_at(low, pos, state)
+                        if line_no not in seen:
+                            seen[line_no] = 1
+                            hits.append((line_no, pos))
+                        pos = low.find(needle, pos + step)
+            else:
+                if regex_pos_supported is None:
+                    try:
+                        probe = expression.search(low, 0)
+                    except TypeError:
+                        # This port's regex.search has no pos argument.
+                        regex_pos_supported = False
+                    except Exception as exc:
+                        raise WorkspaceError("Regex search failed: %s" % exc)
+                    else:
+                        # A None probe only means this file has no match; keep
+                        # checking later files. A real match tells us whether
+                        # start() exists (MicroPython's match has group() only).
+                        if probe is not None:
+                            regex_pos_supported = (
+                                hasattr(probe, "start")
+                                and hasattr(probe, "end"))
+                # File sizes are bytes, match positions are character indexes.
+                # They match for ASCII; the per-file size cap bounds UTF-8
+                # overshoot to one workspace file.
+                limit = scan_limit - scan_bytes
+                if regex_pos_supported:
+                    pos = 0
+                    state = [0, 1]
+                    probes = 0
+                    while pos <= len(low) and probes < FIND_REGEX_MATCH_LIMIT:
+                        match = expression.search(low, pos)
+                        if match is None:
+                            break
+                        start = match.start()
+                        end = match.end()
+                        total += 1
+                        probes += 1
+                        if len(hits) < remaining:
+                            line_no = _line_number_at(low, start, state)
+                            if line_no not in seen:
+                                seen[line_no] = 1
+                                hits.append((line_no, start))
+                        if start > limit:
+                            scan_truncated = True
+                            break
+                        pos = end if end > start else start + 1
+                    if probes >= FIND_REGEX_MATCH_LIMIT:
+                        scan_truncated = True
+                else:
+                    low_lines = low.split("\n")
+                    line_offset = 0
+                    for index, line in enumerate(low_lines):
+                        line_start = line_offset
+                        line_offset += len(line) + 1
+                        if line_offset > limit:
+                            scan_truncated = True
+                            break
+                        if expression.search(line) is not None:
+                            total += 1
+                            if len(hits) < remaining:
+                                hits.append((index + 1, line_start))
+            if hits:
+                for entry in _find_entries_at(text, hits, ctx):
+                    entry["path"] = relative
+                    entries.append(entry)
+                shown += len(hits)
+            scan_bytes += size
+            if scan_truncated:
+                break
+        return {
+            "path": self.display(path),
+            "pattern": pattern,
+            "matches": total,
+            "shown": shown,
+            "files": scanned,
+            "skipped": skipped,
+            "files_truncated": files_truncated,
+            "scan_truncated": scan_truncated,
+            "scan_limit": scan_limit,
+            "max_hits": max_hits,
+            "ctx": ctx,
+            "entries": entries,
+        }
+
     def _walk(self, path, files):
+        # os.ilistdir returns name, type and size together, avoiding two
+        # slow stat calls per file (summary/find used to spend seconds here).
+        if hasattr(os, "ilistdir"):
+            try:
+                entries = os.ilistdir(path)
+            except OSError:
+                return
+            for entry in entries:
+                name = entry[0]
+                kind = entry[1]
+                child = path + "/" + name
+                if kind & 0x4000:
+                    self._walk(child, files)
+                else:
+                    try:
+                        files.append(entry[3])
+                    except IndexError:
+                        try:
+                            files.append(os.stat(child)[6])
+                        except OSError:
+                            pass
+            return
         try:
             names = os.listdir(path)
         except OSError:
@@ -278,13 +672,7 @@ class Workspace:
         path, clean = self.path(relative, allow_empty=False)
         if self._is_dir(path):
             raise WorkspaceError("Cannot write a directory: %s" % self.display(clean))
-        if isinstance(value, (bytes, bytearray)):
-            try:
-                value = bytes(value).decode()
-            except ValueError:
-                raise WorkspaceError("Workspace files must be UTF-8 text")
-        else:
-            value = str(value)
+        value = self._text_value(value)
         if len(value) > self.file_limit():
             raise WorkspaceError("Workspace file exceeds %s characters" % self.file_limit())
         exists = os.path.exists(path) if hasattr(os, "exists") else self._file_exists(path)
@@ -303,20 +691,18 @@ class Workspace:
         self._ensure_parent(self._parts(clean, allow_empty=False))
         write_text(path, value)
         forget_workspace_module(path)
-        return {"path": self.display(clean), "chars": len(value)}
+        return {
+            "path": self.display(clean),
+            "chars": len(value),
+            "delta": len(value) - current,
+        }
 
     def append(self, relative, value):
         path, clean = self.path(relative, allow_empty=False)
         if self._is_dir(path):
             raise WorkspaceError(
                 "Cannot append to a directory: %s" % self.display(clean))
-        if isinstance(value, (bytes, bytearray)):
-            try:
-                value = bytes(value).decode()
-            except ValueError:
-                raise WorkspaceError("Workspace files must be UTF-8 text")
-        else:
-            value = str(value)
+        value = self._text_value(value)
         exists = (os.path.exists(path) if hasattr(os, "exists")
                   else self._file_exists(path))
         existing = ""
@@ -332,13 +718,7 @@ class Workspace:
     def replace(self, relative, match, value, all=False):
         if not isinstance(match, str) or not match:
             raise WorkspaceError("match must be non-empty text")
-        if isinstance(value, (bytes, bytearray)):
-            try:
-                value = bytes(value).decode()
-            except ValueError:
-                raise WorkspaceError("Workspace files must be UTF-8 text")
-        else:
-            value = str(value)
+        value = self._text_value(value)
         path, clean = self.path(relative, allow_empty=False)
         if self._is_dir(path):
             raise WorkspaceError(
@@ -370,6 +750,7 @@ class Workspace:
             "path": self.display(clean),
             "occurrences": count if all else 1,
             "chars": len(updated),
+            "delta": len(updated) - len(text),
         }
 
     def write_bytes(self, relative, value, overwrite=True, limit=None):
@@ -411,7 +792,11 @@ class Workspace:
                 pass
             os.rename(temporary, path)
         forget_workspace_module(path)
-        return {"path": self.display(clean), "bytes": len(data)}
+        return {
+            "path": self.display(clean),
+            "bytes": len(data),
+            "delta": len(data) - current,
+        }
 
     @staticmethod
     def _file_exists(path):
@@ -436,13 +821,55 @@ class Workspace:
                 os.rmdir(path)
             except OSError:
                 raise WorkspaceError("Workspace directory is not empty: %s" % self.display(clean))
-            return {"path": self.display(clean), "removed": True}
+            return {"path": self.display(clean), "removed": True, "delta": 0}
+        try:
+            size = os.stat(path)[6]
+        except OSError:
+            size = 0
         try:
             os.remove(path)
         except OSError:
             raise WorkspaceError("Workspace file not found: %s" % self.display(clean))
         forget_workspace_module(path)
-        return {"path": self.display(clean), "removed": True}
+        return {
+            "path": self.display(clean),
+            "removed": True,
+            "delta": -size,
+        }
+
+    def remove_many(self, paths, limit=None):
+        """Remove several workspace paths in one call.
+
+        A newline- or comma-separated string is accepted for the textual tool
+        protocol; native function calling normally sends an array. Failures
+        are reported per path instead of aborting the whole batch.
+        """
+        if isinstance(paths, str):
+            items = [
+                item.strip() for item in paths.replace(",", "\n").split("\n")
+                if item.strip()
+            ]
+        elif isinstance(paths, (list, tuple)):
+            items = [str(item).strip() for item in paths if str(item).strip()]
+        else:
+            raise WorkspaceError("paths must be a list of workspace paths")
+        if not items:
+            raise WorkspaceError("paths is empty")
+        maximum = max(1, int(limit or 128))
+        if len(items) > maximum:
+            raise WorkspaceError(
+                "At most %s paths can be removed per call" % maximum)
+        removed = []
+        failed = []
+        delta = 0
+        for item in items:
+            try:
+                result = self.remove(item)
+                removed.append(result["path"])
+                delta += int(result.get("delta", 0) or 0)
+            except Exception as exc:
+                failed.append((str(item), str(exc)))
+        return {"removed": removed, "failed": failed, "delta": delta}
 
     def _remove_tree(self, path):
         try:
@@ -464,27 +891,19 @@ class Workspace:
             pass
 
     def clean_tmp(self):
+        before = self.summary()
         self._remove_tree(self.tmp)
         self._mkdir(self.tmp)
-        return self.summary()
+        result = self.summary()
+        result["delta"] = result["chars"] - before["chars"]
+        return result
 
     def summary(self):
         count, total = self.totals()
-        tmp_count = 0
-        tmp_total = 0
-        try:
-            for name in os.listdir(self.tmp):
-                path = self.tmp + "/" + name
-                if self._is_dir(path):
-                    files = []
-                    self._walk(path, files)
-                    tmp_count += len(files)
-                    tmp_total += sum(files)
-                else:
-                    tmp_count += 1
-                    tmp_total += os.stat(path)[6]
-        except OSError:
-            pass
+        tmp_files = []
+        self._walk(self.tmp, tmp_files)
+        tmp_count = len(tmp_files)
+        tmp_total = sum(tmp_files)
         return {
             "root": "/workspace",
             "tmp": "/workspace/tmp",

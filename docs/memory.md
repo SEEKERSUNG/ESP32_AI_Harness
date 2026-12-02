@@ -27,13 +27,17 @@
 /memory clear
 ```
 
-`/memory append` 会在末尾追加一行；`/memory replace <匹配文本>` 会先显示唯一匹配的整行，再提示输入新的整行内容；`/memory delete <匹配文本>` 会列出所有匹配行并要求确认；`/memory clear` 需要确认并恢复模板。匹配是行内包含匹配，区分大小写。
+`/memory append` 会在末尾追加一行；`/memory replace <匹配文本>` 会先显示唯一匹配的整行，再提示输入替换文本（也可用 `match => new` 单行形式）；替换只改匹配到的子串，保留该行其余内容；`/memory delete <匹配文本>` 会列出所有匹配行并要求确认；`/memory clear` 需要确认并恢复模板。匹配是行内包含匹配，区分大小写。
 
 ## 模型接口
 
 ````text
 ```tool
 {"name":"__memory","args":{"action":"read"}}
+```
+
+```tool
+{"name":"__memory","args":{"action":"read","match":"ST7735"}}
 ```
 
 ```tool
@@ -49,7 +53,7 @@
 ```
 ````
 
-模型追加内容和替换内容都受 `memory_append_limit`（默认 2048 字符）和总长度限制。`delete` 删除所有包含 `match` 的行；`replace` 要求恰好一行匹配，并用 `content` 重写该整行。模型修改记忆前应先 `read`。不要把 API Key、Wi-Fi 密码写进 MEMORY.md。
+追加内容受 `memory_append_limit`（默认 2048 字符）和总长度限制；`replace` 的匹配和替换文本可以跨多行，受 `memory_char_limit`（默认 8192 字符）和总长度限制。`read` 带 `match` 时只返回包含它的行（多行 `match` 返回对应整段）；`delete` 删除所有包含单行 `match` 的行；`replace` 要求 `match` 在 MEMORY.md 中恰好出现一次，只把该子串替换为 `content`，行内其余内容保留，`content` 为空时删除该子串。模型修改记忆前应先 `read`。回合异常结束时，副作用清单会显示 `MEMORY.md (replace ×N, ±字符数)`，便于判断修改是否落地。不要把 API Key、Wi-Fi 密码写进 MEMORY.md。
 
 ## 建议内容
 

@@ -70,7 +70,7 @@ HELP = """Commands:
   /memory               Show always-loaded MEMORY.md
   /memory append <text> Append a line to MEMORY.md
   /memory delete <text> Delete matching MEMORY.md lines (confirm)
-  /memory replace <text> [=> <new>] Replace one matching MEMORY.md line
+  /memory replace <text> [=> <new>] Replace the matching text in MEMORY.md
   /memory clear         Reset MEMORY.md after confirmation
   /search <query>       Search the web (auto/bing provider)
   /search provider ...  Set search provider: auto or bing
@@ -1567,7 +1567,13 @@ class Application:
                         if acquired:
                             self.end_operation()
                 else:
-                    self.handle_task(line)
+                    try:
+                        self.handle_task(line)
+                    except (KeyboardInterrupt, LLMStreamCancelled):
+                        raise
+                    except Exception as exc:
+                        self.ui.line(
+                            "Error: %s" % self.agent.error_report(exc))
             except KeyboardInterrupt:
                 self.ui.line("Input cancelled.")
             except LLMStreamCancelled:
@@ -2311,6 +2317,7 @@ class Application:
             return
         result = self.agent.execute_pending(self.executor)
         self.show_result(result)
+        self._show_interrupted_effects(result)
         if self.agent.recovered_execution:
             self.ui.line("Recovered code executed; automatic feedback skipped because the original task context is unavailable.")
             return
@@ -2325,6 +2332,10 @@ class Application:
                     "Maximum automatic feedback turns reached; waiting for a new task. "
                     "Use /auto turns N to raise max_turns."
                 )
+                effects = self.agent.turn_effects_summary()
+                if effects:
+                    self.ui.line("Side effects this turn:")
+                    self.ui.line(effects)
                 return
             self.ui.line("Sending bounded execution result to the model...")
             self.prepare_cloud()
@@ -2341,6 +2352,7 @@ class Application:
                 return
             result = self.agent.execute_pending(self.executor)
             self.show_result(result)
+            self._show_interrupted_effects(result)
             if self.agent.recovered_execution:
                 self.ui.line("Recovered code executed; automatic feedback skipped because the original task context is unavailable.")
                 return
@@ -2531,6 +2543,7 @@ class Application:
             self.ui.line("The background result is unavailable.")
             return
         self.show_result(result)
+        self._show_interrupted_effects(result)
         if job.get("recovered"):
             self.ui.line(
                 "Recovered code executed; automatic feedback skipped because "
@@ -2570,6 +2583,15 @@ class Application:
         self.ui.line(
             "Rewound context to before: \"%s\" (removed %s message(s); %s remain)."
             % (preview, removed, len(self.agent.history)))
+
+    def _show_interrupted_effects(self, result):
+        if not (getattr(result, "timed_out", False)
+                or getattr(result, "cancelled", False)):
+            return
+        effects = self.agent.turn_effects_summary()
+        if effects:
+            self.ui.line("Side effects this turn:")
+            self.ui.line(effects)
 
     def show_result(self, result):
         sink = self.ui.sink()
@@ -3004,6 +3026,7 @@ class Application:
                 return
             result = self.executor.execute(bundle["text"])
             self.show_result(result)
+            self._show_interrupted_effects(result)
             self.agent.record_local_observation(
                 "Local workspace script result for '%s':\n%s" % (
                     bundle["path"],
@@ -3485,12 +3508,12 @@ class Application:
                 return
             self.ui.line("Current line: %s" % matches[0])
             if not replacement:
-                replacement = self.ui.readline("New memory line: ")
+                replacement = self.ui.readline("New text: ")
             if not replacement.strip():
                 self.ui.line("Replacement cancelled.")
                 return
             result = self.memory.replace(match, replacement)
-            self.ui.line("Memory line replaced; MEMORY.md is now %s chars." % (
+            self.ui.line("Memory text replaced; MEMORY.md is now %s chars." % (
                 result["total"]))
             return
         if action == "clear":

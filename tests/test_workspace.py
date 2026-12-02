@@ -1,9 +1,30 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from harness.workspace import Workspace, WorkspaceError
 from tests.support import DummyConfig
+
+
+class _NoStartMatch:
+    def __init__(self, text):
+        self._text = text
+
+    def group(self, index=0):
+        return self._text
+
+
+class _NoStartExpression:
+    """Emulate MicroPython's match object, which has no start()/span()."""
+
+    def __init__(self, pattern):
+        self._pattern = pattern
+
+    def search(self, text, pos=0):
+        if text.find(self._pattern, pos) < 0:
+            return None
+        return _NoStartMatch(self._pattern)
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -143,6 +164,27 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(WorkspaceError):
                 workspace.write("c.txt", "1")
 
+    def test_write_and_append_enforce_the_same_limits(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = DummyConfig(
+                workspace_file_limit=10, workspace_total_limit=15)
+            workspace = Workspace(root, config, clean_tmp=False)
+            workspace.write("a.txt", "12345")
+            workspace.append("a.txt", "67890")
+            with self.assertRaises(WorkspaceError) as raised:
+                workspace.append("a.txt", "1")
+            self.assertIn("exceeds 10 characters", str(raised.exception))
+            with self.assertRaises(WorkspaceError) as raised:
+                workspace.write("a.txt", "12345678901")
+            self.assertIn("exceeds 10 characters", str(raised.exception))
+            workspace.write("b.txt", "12345")
+            with self.assertRaises(WorkspaceError) as raised:
+                workspace.append("b.txt", "1")
+            self.assertIn("exceeds 15 characters", str(raised.exception))
+            with self.assertRaises(WorkspaceError) as raised:
+                workspace.write("c.txt", "1")
+            self.assertIn("exceeds 15 characters", str(raised.exception))
+
     def test_remove_and_clean_tmp(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Workspace(root, DummyConfig(), clean_tmp=False)
@@ -155,4 +197,183 @@ class WorkspaceTests(unittest.TestCase):
             workspace.remove("dir")
             workspace.write("tmp/x.txt", "x")
             workspace.clean_tmp()
+            self.assertEqual([], workspace.list("tmp"))
+
+    def test_default_limits_are_128k_and_2m(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            self.assertEqual(131072, workspace.file_limit())
+            self.assertEqual(2097152, workspace.total_limit())
+            self.assertEqual(131072, workspace.read_limit())
+
+    def test_read_supports_offset_and_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("big.txt", "0123456789")
+            page = workspace.read("big.txt", offset=3, limit=4)
+            self.assertEqual("3456", page["text"])
+            self.assertEqual(10, page["chars"])
+            self.assertEqual(3, page["offset"])
+            self.assertEqual(7, page["next_offset"])
+            self.assertEqual(4, page["returned"])
+            self.assertTrue(page["truncated"])
+            page = workspace.read("big.txt", offset=7, limit=10)
+            self.assertEqual("789", page["text"])
+            self.assertEqual(10, page["next_offset"])
+            self.assertFalse(page["truncated"])
+            page = workspace.read("big.txt", offset=99)
+            self.assertEqual("", page["text"])
+            self.assertEqual(10, page["offset"])
+            self.assertEqual(10, page["next_offset"])
+            self.assertFalse(page["truncated"])
+
+    def test_read_limit_follows_file_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = DummyConfig(
+                workspace_file_limit=10, workspace_read_limit=100)
+            workspace = Workspace(root, config, clean_tmp=False)
+            workspace.write("a.txt", "0123456789")
+            self.assertEqual(10, workspace.read_limit())
+            page = workspace.read("a.txt")
+            self.assertEqual("0123456789", page["text"])
+            self.assertFalse(page["truncated"])
+
+            config = DummyConfig(
+                workspace_file_limit=10, workspace_read_limit=4)
+            workspace = Workspace(root, config, clean_tmp=False)
+            page = workspace.read("a.txt")
+            self.assertEqual("0123", page["text"])
+            self.assertEqual(4, page["next_offset"])
+            self.assertTrue(page["truncated"])
+            page = workspace.read("a.txt", limit=100)
+            self.assertEqual("0123", page["text"])
+
+    def test_find_reports_line_numbers_and_total(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write(
+                "a.py", "alpha\nBeta alpha alpha\nGamma\n")
+            workspace.write("sub/b.py", "alphabet\n")
+            result = workspace.find("alpha")
+            # The fast total counts occurrences; rows are deduplicated by line.
+            self.assertEqual(4, result["matches"])
+            self.assertEqual(3, result["shown"])
+            self.assertEqual(2, result["files"])
+            hits = [
+                (entry["path"], entry["line"])
+                for entry in result["entries"] if entry["hit"]
+            ]
+            self.assertEqual(
+                [("a.py", 1), ("a.py", 2), ("sub/b.py", 1)], hits)
+
+    def test_find_max_hits_and_context(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write(
+                "a.txt", "hit 1\nctx\nhit 2\nctx\nhit 3\n")
+            result = workspace.find("hit", max_hits=2, ctx=1)
+            self.assertEqual(3, result["matches"])
+            self.assertEqual(2, result["shown"])
+            entries = [(entry["line"], entry["hit"])
+                       for entry in result["entries"]]
+            self.assertEqual(
+                [(1, True), (2, False), (3, True), (4, False)], entries)
+            result = workspace.find("hit", max_hits=0)
+            self.assertEqual(3, result["matches"])
+            self.assertEqual(0, result["shown"])
+            self.assertEqual([], result["entries"])
+
+    def test_find_large_literal_uses_fast_total(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = DummyConfig(
+                workspace_file_limit=1024 * 1024,
+                workspace_total_limit=2 * 1024 * 1024,
+            )
+            workspace = Workspace(root, config, clean_tmp=False)
+            workspace.write("big.txt", "x" * 600000)
+            result = workspace.find("x", max_hits=5)
+            self.assertEqual(600000, result["matches"])
+            self.assertEqual(1, result["shown"])
+            self.assertFalse(result["scan_truncated"])
+
+    def test_find_literal_scan_is_bounded(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = DummyConfig(
+                workspace_file_limit=131072,
+                workspace_total_limit=2 * 1024 * 1024,
+            )
+            workspace = Workspace(root, config, clean_tmp=False)
+            for index in range(9):
+                workspace.write("f%d.txt" % index, "x" * 131072)
+            result = workspace.find("zzz_not_there")
+            self.assertTrue(result["scan_truncated"])
+            self.assertEqual(8, result["files"])
+            self.assertEqual(0, result["matches"])
+
+    def test_find_regex_scan_is_bounded(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = DummyConfig(
+                workspace_file_limit=1024 * 1024,
+                workspace_total_limit=2 * 1024 * 1024,
+            )
+            workspace = Workspace(root, config, clean_tmp=False)
+            workspace.write("big.txt", "x" * 600000)
+            result = workspace.find("x", regex=True, max_hits=5)
+            self.assertTrue(result["scan_truncated"])
+            self.assertLessEqual(result["matches"], 4096)
+            self.assertEqual(1, result["shown"])
+
+    def test_find_regex_falls_back_when_match_has_no_start(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("a.txt", "alpha\nbeta\nalpha alpha\n")
+            with mock.patch(
+                    "re.compile",
+                    side_effect=lambda pattern, flags=0: _NoStartExpression(pattern)):
+                result = workspace.find("alpha", regex=True)
+            self.assertEqual(2, result["matches"])
+            self.assertEqual(2, result["shown"])
+            self.assertEqual(
+                [(1, True), (3, True)],
+                [(entry["line"], entry["hit"])
+                 for entry in result["entries"]])
+
+    def test_find_supports_case_and_regex(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("a.txt", "Alpha\nbeta\n")
+            workspace.write("b.txt", "L0899\nl0899\n   \n")
+            self.assertEqual(1, workspace.find("alpha")["matches"])
+            self.assertEqual(0, workspace.find("alpha", icase=False)["matches"])
+            self.assertEqual(1, workspace.find("A.*a", regex=True)["matches"])
+            # MicroPython re has no IGNORECASE; the pattern is lowercased
+            # outside escapes, so case-insensitive regex works by default.
+            self.assertEqual(
+                2, workspace.find(r"L08\d9", regex=True)["matches"])
+            self.assertEqual(
+                1, workspace.find(
+                    "L0899", regex=True, icase=False)["matches"])
+            # \S must stay uppercase when the pattern is lowercased.
+            self.assertEqual(
+                2, workspace.find(r"\S+", regex=True, path="b.txt")["matches"])
+            with self.assertRaises(WorkspaceError):
+                workspace.find("(", regex=True)
+
+    def test_remove_many_reports_each_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("tmp/a.py", "a")
+            workspace.write("tmp/b.py", "b")
+            workspace.write("tmp/c.py", "c")
+            result = workspace.remove_many("tmp/a.py,tmp/b.py")
+            self.assertEqual(
+                ["/workspace/tmp/a.py", "/workspace/tmp/b.py"],
+                result["removed"])
+            self.assertEqual([], result["failed"])
+            self.assertEqual(1, len(workspace.list("tmp")))
+            result = workspace.remove_many(
+                ["tmp/c.py", "tmp/missing.py"])
+            self.assertEqual(["/workspace/tmp/c.py"], result["removed"])
+            self.assertEqual(1, len(result["failed"]))
+            self.assertIn("missing.py", result["failed"][0][0])
             self.assertEqual([], workspace.list("tmp"))

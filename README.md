@@ -49,6 +49,7 @@
 
 - **双 API 协议与原生工具调用**：侧边栏“设置 → 模型”、`/setup` 和 `/model` 可选择 OpenAI 兼容（`chat/completions`）或 Anthropic Messages（`/v1/messages`）。内置工具优先通过原生 function calling 发送（OpenAI `tools` / Anthropic `input_schema`），端点拒绝原生工具时自动回退到文本 `tool` 块。
 - **内置工具**：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time`、`__schedule`；不再加载模型自定义可执行 Tool。
+- **Workspace 大文件与检索**：单文件默认 128 KB、总工作区 2 MB；`__workspace read` 支持 `offset`/`limit` 分页和 `match` 过滤，`find` 支持跨文件字面/正则搜索、行号、上下文行和明确的命中总数。
 - **Skills 与 Memory**：Skill 是 Markdown `SKILL.md` 指令包，永不执行；`MEMORY.md` 始终加载，支持读取、追加、删除和替换。
 - **公共网络抓取**：`__http` 支持 GET/HEAD 公共 HTTPS 页面、JSON API 和小文件下载；私有、回环、链路本地、CGNAT 和保留地址在连接前及每次重定向前都会被拒绝，校验后的 DNS 地址固定用于实际连接，跨源重定向不转发调用方 Header。
 - **模型提问**：模型可通过 `__ask` 提交问题和最多 8 个选项；串口打印编号选项，网页显示问题卡，回答作为下一条用户消息发送。

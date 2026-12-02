@@ -48,14 +48,16 @@ class MemoryTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 memory.delete("no such line")
 
-    def test_memory_replace_requires_unique_match(self):
+    def test_memory_replace_substitutes_only_the_match(self):
         with tempfile.TemporaryDirectory() as root:
             memory = MemoryStore(root, DummyConfig())
-            memory.append("Board serial uses 115200 baud.")
-            result = memory.replace("serial", "Board serial uses 9600 baud.")
-            self.assertEqual("Board serial uses 115200 baud.", result["before"])
-            self.assertEqual("Board serial uses 9600 baud.", result["after"])
-            self.assertIn("9600", memory.load())
+            memory.append("Board serial uses 115200 baud; keep the rest.")
+            result = memory.replace("115200", "9600")
+            self.assertEqual("115200", result["before"])
+            self.assertEqual("9600", result["after"])
+            text = memory.load()
+            self.assertIn("Board serial uses 9600 baud; keep the rest.", text)
+            self.assertNotIn("115200", text)
             memory.append("Second serial note.")
             with self.assertRaises(Exception) as caught:
                 memory.replace("serial", "Changed.")
@@ -63,11 +65,37 @@ class MemoryTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 memory.replace("missing", "Changed.")
 
-    def test_memory_replace_is_bounded_to_one_line(self):
+    def test_memory_replace_accepts_multiline_and_empty_text(self):
         with tempfile.TemporaryDirectory() as root:
-            memory = MemoryStore(root, DummyConfig(memory_append_limit=32))
+            memory = MemoryStore(root, DummyConfig())
+            memory.append("old section line 1\nold section line 2\nkeep me")
+            memory.replace(
+                "old section line 1\nold section line 2",
+                "new section line 1\nnew section line 2")
+            text = memory.load()
+            self.assertIn(
+                "new section line 1\nnew section line 2\nkeep me", text)
+            self.assertNotIn("old section", text)
+            memory.replace("keep me", "")
+            self.assertNotIn("keep me", memory.load())
+
+    def test_memory_replace_is_bounded_by_total_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            memory = MemoryStore(
+                root, DummyConfig(memory_append_limit=32,
+                                  memory_char_limit=256))
             memory.append("short note")
             with self.assertRaises(Exception):
-                memory.replace("short", "x" * 40)
-            with self.assertRaises(Exception):
-                memory.replace("short", "two\nlines")
+                memory.replace("short", "x" * 300)
+
+    def test_memory_matching_filters_lines(self):
+        with tempfile.TemporaryDirectory() as root:
+            memory = MemoryStore(root, DummyConfig())
+            memory.append("ST7735 pins: SCK=9 MOSI=10")
+            memory.append("Display uses address 0x3C.")
+            self.assertEqual(
+                ["ST7735 pins: SCK=9 MOSI=10"], memory.matching("ST7735"))
+            self.assertEqual([], memory.matching("missing"))
+            self.assertEqual(
+                ["Display uses address 0x3C."],
+                memory.matching("Display uses address 0x3C."))

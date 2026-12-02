@@ -39,11 +39,34 @@ class ActionFormatError(AgentError):
     pass
 
 
+class ToolCallLimitError(AgentError):
+    """The per-turn tool budget was exhausted.
+
+    The turn can stop between two edits, so the error carries a bounded list
+    of the tool calls that already ran. Both the user and the next model turn
+    can then re-read the affected files instead of guessing.
+    """
+
+    def __init__(self, limit, total, lines):
+        self.limit = limit
+        self.total = total
+        self.lines = lines
+        self.message = (
+            "Tool call limit reached (%s); the turn ended before the next "
+            "tool call. Do not assume the task is complete.\n%s\nRe-read any "
+            "changed file before continuing; it may contain a partial edit."
+            % (limit, lines)
+        )
+
+    def __str__(self):
+        return self.message
+
+
 class ToolResult:
     """Result of a built-in tool call (skill, workspace, memory or search)."""
 
     def __init__(self, ok, output, error, elapsed_ms, timed_out=False,
-                 end_turn=False):
+                 end_turn=False, meta=None):
         self.ok = ok
         self.output = output
         self.error = error
@@ -52,6 +75,8 @@ class ToolResult:
         # __ask ends the model turn so the user can answer; no observation is
         # appended in the same turn.
         self.end_turn = end_turn
+        # Optional structured metadata for the turn side-effect summary.
+        self.meta = meta or {}
 
     def observation(self, limit=0):
         status = "timeout" if self.timed_out else ("ok" if self.ok else "error")
@@ -530,6 +555,68 @@ def auto_source_is_safe(source):
     return True
 
 
+def _bounded_int(value, default, minimum, maximum):
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def _workspace_bool(value, default):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _format_workspace_find(result):
+    lines = []
+    for entry in result.get("entries") or []:
+        if entry.get("hit"):
+            prefix = "%s:%s:" % (entry["path"], entry["line"])
+        else:
+            prefix = "%s-%s-" % (entry["path"], entry["line"])
+        lines.append("%s %s" % (prefix, entry["text"]))
+    total = result.get("matches", 0)
+    shown = result.get("shown", 0)
+    if total == 0:
+        path = result.get("path", "/workspace")
+        scope = ("the scanned portion of %s" % path
+                 if result.get("scan_truncated") else path)
+        lines.insert(0, "No matches for %r in %s." % (
+            result.get("pattern", ""), scope))
+    elif shown < total:
+        lines.append("-- %s of %s matches shown (max_hits=%s)" % (
+            shown, total, result.get("max_hits", 20)))
+    else:
+        lines.append("-- %s match(es) in %s file(s)" % (
+            total, result.get("files", 0)))
+    if result.get("scan_truncated"):
+        lines.append(
+            "-- scan stopped after %s bytes read; match total may be incomplete"
+            % result.get("scan_limit", 512 * 1024))
+    if result.get("files_truncated"):
+        lines.append("-- file scan stopped at %s file(s)" % result.get("files", 0))
+    if result.get("skipped"):
+        lines.append("-- %s file(s) skipped (binary or too large)"
+                     % result.get("skipped"))
+    return "\n".join(lines)
+
+
+def _workspace_limits_text(config):
+    return (
+        "Workspace limits: %s chars per file, %s chars total, %s files; "
+        "action=summary reports current usage."
+        % (
+            config.get("workspace_file_limit", 131072),
+            config.get("workspace_total_limit", 2097152),
+            config.get("workspace_files_limit", 64),
+        )
+    )
+
+
 def system_prompt(config, board, workspace=False):
     if config.get("auto_run"):
         execution_note = (
@@ -585,15 +672,19 @@ def system_prompt(config, board, workspace=False):
         workspace_note = (
             "The device persists user files under /workspace. When the user asks "
             "to list, read, inspect or edit workspace files, use the __workspace "
-            "built-in tool (summary/list/read/write/append/replace/mkdir/remove/"
-            "stat/run). Do not return Python that imports os and calls listdir/"
+            "built-in tool (summary/list/read/find/write/append/replace/mkdir/"
+            "remove/clean/stat/run). read is paginated with offset/limit, and "
+            "find returns line-numbered matches with an explicit total. Do not "
+            "return Python that imports os and calls listdir/"
             "open/stat just to browse or display /workspace; that wastes a device "
             "execution turn. For a nontrivial program that needs several debug "
             "cycles, write the first version to /workspace/tmp/<name>.py once, then "
             "use read/replace/append and run; this avoids resending the whole "
             "program in every reply. /workspace/tmp is AI scratch space that now "
             "persists across reboots; remove files you no longer need instead of "
-            "assuming they disappear, and keep user files outside tmp. Generated code may "
+            "assuming they disappear (remove accepts a paths list), use "
+            "action=clean to empty tmp, and keep user files outside tmp. "
+            + _workspace_limits_text(config) + " Generated code may "
             "access workspace files only when the task truly needs computation "
             "over their contents. "
         )
@@ -670,7 +761,7 @@ def system_prompt(config, board, workspace=False):
             config.get("code_timeout_s", 20),
             config.get("code_timeout_max_s", 300),
             config.get("code_limit"),
-            config.get("workspace_file_limit", 32768),
+            config.get("workspace_file_limit", 131072),
             board.capabilities(),
         )
     )
@@ -1251,11 +1342,24 @@ def native_tool_definitions(config, skills=None, workspace=None, memory=None,
     if memory is not None:
         tools.append(_tool_schema(
             "__memory",
-            "Read or edit MEMORY.md, the always-loaded project context.",
+            "Read or edit MEMORY.md, the always-loaded project context. read "
+            "with match returns only matching lines. replace substitutes the "
+            "unique exact occurrence of match (it may span lines) with content "
+            "and keeps the rest of the line; it does not rewrite the whole line.",
             {
                 "action": {"type": "string", "enum": ["read", "append", "delete", "replace"]},
-                "content": {"type": "string"},
-                "match": {"type": "string", "description": "Line substring to match."},
+                "content": {
+                    "type": "string",
+                    "description": "Text to append, or replacement text for "
+                                   "replace (may be multi-line; empty deletes "
+                                   "the matched text).",
+                },
+                "match": {
+                    "type": "string",
+                    "description": "Exact substring for replace (may span "
+                                   "lines); a contains filter for read; must "
+                                   "be one line for delete.",
+                },
             },
             ["action"],
         ))
@@ -1303,17 +1407,27 @@ def native_tool_definitions(config, skills=None, workspace=None, memory=None,
             "Read, write or inspect /workspace. Use this instead of generating "
             "os/listdir/open code to browse workspace files. `write`, `append` "
             "and `replace` update a stored file; `run` executes an existing .py "
-            "file and never writes it. For a longer program that needs several "
-            "debug cycles, write it once to /workspace/tmp and use append/replace "
-            "for later edits so the whole program is not resent every turn. "
-            "Write first, then run.",
+            "file and never writes it. read supports offset/limit pagination "
+            "and a match filter; find searches files by literal substring or "
+            "regex and reports the total hit count. remove accepts one path or "
+            "a paths array; clean empties /workspace/tmp. For a longer program "
+            "that needs several debug cycles, write it once to /workspace/tmp "
+            "and use append/replace for later edits so the whole program is "
+            "not resent every turn. Write first, then run. "
+            + _workspace_limits_text(config),
             {
                 "action": {
                     "type": "string",
-                    "enum": ["summary", "list", "read", "write", "append",
-                             "replace", "mkdir", "remove", "stat", "run"],
+                    "enum": ["summary", "list", "read", "find", "write",
+                             "append", "replace", "mkdir", "remove", "clean",
+                             "stat", "run"],
                 },
                 "path": {"type": "string", "description": "Path relative to /workspace."},
+                "paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Paths for a batch action=remove.",
+                },
                 "content": {
                     "type": "string",
                     "description": "Content for write/append, or replacement text "
@@ -1321,7 +1435,36 @@ def native_tool_definitions(config, skills=None, workspace=None, memory=None,
                 },
                 "match": {
                     "type": "string",
-                    "description": "Exact text to replace for action=replace.",
+                    "description": "Exact text to replace for action=replace; "
+                                   "a filter for action=read.",
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "For action=read: character offset to start at.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "For action=read: maximum characters to return.",
+                },
+                "pattern": {
+                    "type": "string",
+                    "description": "For action=find: literal substring (or regex text).",
+                },
+                "max_hits": {
+                    "type": "integer",
+                    "description": "For find/read match: matching lines to return (default 20).",
+                },
+                "ctx": {
+                    "type": "integer",
+                    "description": "For find/read match: context lines around each hit (0-5).",
+                },
+                "icase": {
+                    "type": "boolean",
+                    "description": "For find/read match: case-insensitive search (default true).",
+                },
+                "regex": {
+                    "type": "boolean",
+                    "description": "For find/read match: treat pattern as a regular expression.",
                 },
                 "all": {
                     "type": "boolean",
@@ -1427,7 +1570,9 @@ def _native_tool_prompt(config, skills=None, workspace=None, memory=None):
     if memory is not None:
         lines.append(
             "MEMORY.md is always loaded as project context. Read it before changing "
-            "it; keep additions short and never store secrets in it.")
+            "it; read with match filters to matching lines. replace substitutes the "
+            "unique exact match (which may span lines) and keeps the rest of the "
+            "line. Keep additions short and never store secrets in it.")
     if config.get("search_enabled", True):
         lines.append(
             "__search follows the model API: Anthropic/OpenAI/DeepSeek native "
@@ -1462,15 +1607,20 @@ def _native_tool_prompt(config, skills=None, workspace=None, memory=None):
         lines.extend([
             "Use __workspace for workspace listing, reading, writing and inspection. "
             "Do not generate os/listdir/open code just to browse /workspace; a python "
-            "block is appropriate only when computation over file contents is needed.",
+            "block is appropriate only when computation over file contents is needed. "
+            "read with offset/limit continues a large file; read with match or "
+            "action=find searches by line and reports the total hit count. "
+            "remove accepts a paths list to delete several files in one call; clean "
+            "empties /workspace/tmp.",
             "For a longer program that needs several debug cycles, write the first "
             "version to /workspace/tmp once, then use append/replace for later edits "
             "and run the stored file; only the changed fragment is sent instead of "
             "the whole program. Do not also return a python block for the same "
             "version.",
             "/workspace is persistent user data; /workspace/tmp is AI scratch "
-            "space that persists across reboots (clean it with /workspace clean). "
-            "action=run asks for confirmation unless AUTO mode is enabled.",
+            "space that persists across reboots (clean it with __workspace "
+            "action=clean or /workspace clean). action=run asks for confirmation "
+            "unless AUTO mode is enabled. " + _workspace_limits_text(config),
         ])
     return "\n".join(lines)
 
@@ -1560,12 +1710,15 @@ def builtin_tool_prompt(config, skills=None, workspace=None, memory=None):
         lines.extend([
             "\n\nBuilt-in memory interface (always available):",
             '- read: ```tool {"name":"__memory","args":{"action":"read"}}```',
+            '- read one topic: ```tool {"name":"__memory","args":{"action":"read","match":"ST7735"}}```',
             '- append: ```tool {"name":"__memory","args":{"action":"append","content":"..."}}```',
             '- delete: ```tool {"name":"__memory","args":{"action":"delete","match":"..."}}```',
             '- replace: ```tool {"name":"__memory","args":{"action":"replace","match":"...","content":"..."}}```',
             "MEMORY.md is always loaded as project context. Keep additions short and factual.",
-            "Read before changing memory. delete removes every line containing match; "
-            "replace requires exactly one matching line and rewrites that whole line.",
+            "Read before changing memory. read with match returns only matching lines. "
+            "delete removes every line containing match. replace substitutes exactly one "
+            "occurrence of match, which may span multiple lines, and keeps the rest of the "
+            "line; content replaces only that text, and empty content deletes it.",
         ])
     if config.get("search_enabled", True):
         lines.extend([
@@ -1625,10 +1778,16 @@ def builtin_tool_prompt(config, skills=None, workspace=None, memory=None):
             '- summary: ```tool {"name":"__workspace","args":{"action":"summary"}}```',
             '- list: ```tool {"name":"__workspace","args":{"action":"list","path":""}}```',
             '- read: ```tool {"name":"__workspace","args":{"action":"read","path":"notes.txt"}}```',
+            '- read a page: ```tool {"name":"__workspace","args":{"action":"read","path":"tmp/big.py","offset":131072,"limit":32768}}``` (next_offset is in the result)',
+            '- read matches: ```tool {"name":"__workspace","args":{"action":"read","path":"tmp/big.py","match":"GPIO"}}```',
+            '- find: ```tool {"name":"__workspace","args":{"action":"find","pattern":"GPIO","path":"","max_hits":20,"ctx":0}}``` (literal substring; set regex=true for a regex; reports total matches)',
             '- write: ```tool {"name":"__workspace","args":{"action":"write","path":"tmp/data.txt","content":"..."}}```',
             '- append: ```tool {"name":"__workspace","args":{"action":"append","path":"tmp/script.py","content":"..."}}```',
             '- replace: ```tool {"name":"__workspace","args":{"action":"replace","path":"tmp/script.py","match":"old text","content":"new text"}}``` (match must be unique unless all=true; empty content deletes it)',
-            '- mkdir/remove/stat: use the same action/path fields.',
+            '- mkdir/stat: use the same action/path fields.',
+            '- remove: ```tool {"name":"__workspace","args":{"action":"remove","path":"tmp/old.py"}}```',
+            '- remove several: ```tool {"name":"__workspace","args":{"action":"remove","paths":["tmp/a.py","tmp/b.py"]}}``` (one call instead of one per file)',
+            '- clean: ```tool {"name":"__workspace","args":{"action":"clean"}}``` (empties /workspace/tmp; the same as /workspace clean)',
             '- run: ```tool {"name":"__workspace","args":{"action":"run","path":"tmp/script.py","timeout":30}}``` (asks for confirmation unless /auto run on; timeout is optional)',
             '- run in background: ```tool {"name":"__workspace","args":{"action":"run","path":"tmp/script.py","background":true,"timeout":120}}``` (only when the user explicitly asks for background; returns a background job id)',
             "For a program that needs several debug cycles, write it once to "
@@ -1658,7 +1817,8 @@ def builtin_tool_prompt(config, skills=None, workspace=None, memory=None):
             "only when the task genuinely needs computation over file contents.",
             "The workspace run timeout is the JSON args.timeout field, separate from a python fence timeout= annotation.",
             "A workspace run is foreground work on the serial main thread; it may run while background jobs continue, but avoid modifying files another job is using.",
-            "/workspace is persistent user data. /workspace/tmp is AI scratch space that persists across reboots; clean it with /workspace clean when no longer needed.",
+            "/workspace is persistent user data. /workspace/tmp is AI scratch space that persists across reboots; clean it with __workspace action=clean (or /workspace clean) when no longer needed.",
+            _workspace_limits_text(config),
             "Stored scripts are data only. With /auto run on, __workspace run executes a .py file directly; "
             "otherwise Harness asks the user to confirm before executing.",
         ])
@@ -1871,6 +2031,7 @@ class Agent:
         self._native_tools_failed = False
         self._last_reasoning = ""
         self._context_warned = False
+        self._reset_turn_effects()
 
     def has_pending(self):
         return self.pending_source is not None or self.pending_skill is not None
@@ -1929,6 +2090,7 @@ class Agent:
             self.original_request = _first_user_anchor(self.history)
         if not self.original_request and not _is_context_meta_question(text):
             self.original_request = text[:input_limit]
+        self._reset_turn_effects()
         self.turns = 0
         self.last_task = text[:200]
         self.last_user_index = None
@@ -1977,6 +2139,7 @@ class Agent:
         self.turns = 0
         self.recovered_pending = False
         self.recovered_execution = False
+        self._reset_turn_effects()
         self._trim_history()
         self.original_request = ""
         for message in self.history:
@@ -2013,8 +2176,19 @@ class Agent:
     def record_execution_result(self, result, recovered=False,
                                 background=False, job_id=0, task=""):
         """Commit an execution observation and make it available to feedback."""
+        if background:
+            # A background result starts a fresh continuation turn; do not
+            # mix in the effects recorded when the job was originally started.
+            self._reset_turn_effects()
         self.last_result = result
         self.recovered_execution = bool(recovered)
+        if not recovered and not background:
+            if getattr(result, "timed_out", False):
+                self._note_effect("execution", "generated code", "timeout")
+            elif getattr(result, "cancelled", False):
+                self._note_effect("execution", "generated code", "cancelled")
+            else:
+                self._note_effect("execution", "generated code", "run")
         limit = min(
             max(512, self.config.get("history_chars") // 3),
             self.config.get("output_limit") + 1024,
@@ -2058,6 +2232,14 @@ class Agent:
                 "Local ESP32 execution result. Use it to continue the current task.\n"
                 + result.observation(limit)
             )
+        if not background and not recovered and (
+                getattr(result, "timed_out", False)
+                or getattr(result, "cancelled", False)):
+            effects = self.turn_effects_summary()
+            if effects:
+                self.history.append(observation_message(
+                    "Execution was interrupted; side effects this turn:\n%s\n"
+                    "Re-read changed files before continuing." % effects))
         self.history.append(observation_message(observation))
         self._trim_history()
         self._persist()
@@ -2087,14 +2269,28 @@ class Agent:
             raise
 
     def _commit_failed_turn(self, extra_messages, exc):
-        if isinstance(exc, LLMStreamCancelled):
-            reason = "the user stopped it"
-        elif isinstance(exc, AgentError):
-            reason = "the turn stopped: %s" % self._brief_error(exc)
+        if isinstance(exc, ToolCallLimitError):
+            note = (
+                "Tool call limit reached (%s); the previous turn stopped "
+                "before the task was complete. Files may contain partial "
+                "edits; re-read them before continuing.\n%s"
+                % (exc.limit, exc.lines)
+            )
         else:
-            reason = "the request failed: %s" % self._brief_error(exc)
-        note = ("The previous turn did not finish (%s). It stopped before "
-                "completion; do not assume the task was done." % reason)
+            if isinstance(exc, LLMStreamCancelled):
+                reason = "the user stopped it"
+            elif isinstance(exc, AgentError):
+                reason = "the turn stopped: %s" % self._brief_error(exc)
+            else:
+                reason = "the request failed: %s" % self._brief_error(exc)
+            note = ("The previous turn did not finish (%s). It stopped before "
+                    "completion; do not assume the task was done." % reason)
+            effects = self.turn_effects_summary()
+            if effects:
+                note += (
+                    "\n\n" + effects
+                    + "\nRe-read changed files before continuing."
+                )
         messages = [message for message in self._history_entries(extra_messages)
                     if isinstance(message, dict) and message.get("content")]
         if messages:
@@ -2116,6 +2312,7 @@ class Agent:
                 self._notice("MCP refresh failed: %s" % self._brief_error(exc))
         self._maybe_auto_compact(extra_messages)
         tool_rounds = 0
+        tool_log = []
         format_rounds = 0
         action_rounds = 0
         while True:
@@ -2139,7 +2336,7 @@ class Agent:
                 explanation, tool_call = parse_tool_call(
                     response,
                     self.config.get("tool_args_limit", 2048),
-                    self.config.get("workspace_file_limit", 32768) * 2 + 4096,
+                    self.config.get("workspace_file_limit", 131072) * 2 + 4096,
                     self.config.get("mcp_args_limit", 8192),
                     # __background start carries source code, not a short
                     # command. Allow worst-case JSON escaping overhead
@@ -2223,16 +2420,14 @@ class Agent:
             format_rounds = 0
             action_rounds = 0
             if native_calls:
-                limit = self.config.get("max_tool_calls", 64)
+                limit = self.config.get("max_tool_calls", 128)
                 if len(native_calls) > 1 and any(
                         call.get("name") == "__ask" for call in native_calls):
                     raise ActionFormatError(
                         "__ask must be the only native tool call in a response")
                 if tool_rounds + len(native_calls) > limit:
-                    raise AgentError(
-                        "Tool call limit reached (%s); simplify the task or "
-                        "raise max_tool_calls in Settings > Harness behavior" % limit
-                    )
+                    raise self._tool_limit_error(
+                        limit, tool_log, len(native_calls))
                 calls = []
                 results = []
                 for call in native_calls:
@@ -2250,6 +2445,7 @@ class Agent:
                         result = self._execute_tool(call)
                     calls.append(call)
                     results.append(result)
+                    tool_log.append(self._describe_tool_call(call, result))
                     if result.end_turn:
                         question_text = format_question(self.pending_question)
                         content = question_text
@@ -2265,14 +2461,12 @@ class Agent:
                     explanation, calls, results, self._last_reasoning))
                 continue
             if tool_call is not None:
-                if tool_rounds >= self.config.get("max_tool_calls", 64):
-                    raise AgentError(
-                        "Tool call limit reached (%s); simplify the task or "
-                        "raise max_tool_calls in Settings > Harness behavior"
-                        % self.config.get("max_tool_calls", 64)
-                    )
+                limit = self.config.get("max_tool_calls", 128)
+                if tool_rounds >= limit:
+                    raise self._tool_limit_error(limit, tool_log, 1)
                 tool_rounds += 1
                 result = self._execute_tool(tool_call)
+                tool_log.append(self._describe_tool_call(tool_call, result))
                 if result.end_turn:
                     question_text = format_question(self.pending_question)
                     content = question_text
@@ -2287,7 +2481,7 @@ class Agent:
                 if tool_call["name"] == "__skill":
                     limit = self.config.get("skill_char_limit", 16384) + 4096
                 elif tool_call["name"] == "__workspace":
-                    limit = self.config.get("workspace_read_limit", 16384) + 8192
+                    limit = self.config.get("workspace_read_limit", 131072) + 8192
                 elif tool_call["name"] == "__memory":
                     limit = self.config.get("memory_char_limit", 8192) + 2048
                 elif tool_call["name"] == "__search":
@@ -2657,6 +2851,248 @@ class Agent:
         text = str(exc).replace("\r", " ").replace("\n", " ").strip()
         return text[:200]
 
+    def error_report(self, exc):
+        """Error text plus the current turn's persistent side effects."""
+        text = str(exc)
+        if isinstance(exc, ToolCallLimitError):
+            return text
+        try:
+            effects = self.turn_effects_summary()
+        except Exception:
+            effects = ""
+        if effects:
+            text += (
+                "\n\nSide effects this turn:\n" + effects
+                + "\nRe-read changed files before continuing."
+            )
+        return text
+
+    @staticmethod
+    def _tool_log_text(value, limit=48):
+        text = " ".join(str(value or "").split())
+        if len(text) > limit:
+            return text[:limit] + "..."
+        return text
+
+    @classmethod
+    def _describe_tool_call(cls, call, result=None):
+        """Return a short, secret-free description for the limit report."""
+        name = str(call.get("name") or "?")
+        args = call.get("args")
+        if not isinstance(args, dict):
+            args = {}
+        action = str(args.get("action") or "").lower()
+        bits = [name]
+        if action:
+            bits.append(action)
+        if name in ("__workspace", "__memory"):
+            path = args.get("path")
+            if path:
+                bits.append(str(path)[:80])
+            paths = args.get("paths")
+            if paths is not None:
+                if isinstance(paths, (list, tuple)):
+                    count = len(paths)
+                else:
+                    count = len([
+                        item for item in str(paths).replace(",", "\n").split("\n")
+                        if item.strip()
+                    ])
+                bits.append("%s paths" % count)
+            match = args.get("match")
+            if match:
+                bits.append('match="%s"' % cls._tool_log_text(match))
+            if action in ("write", "append", "replace") and "content" in args:
+                bits.append("%s chars" % len(str(args.get("content") or "")))
+        elif name == "__background":
+            if args.get("id") is not None:
+                bits.append("#%s" % args.get("id"))
+            if action == "start":
+                bits.append("%s chars" % len(str(args.get("source") or "")))
+        elif name == "__http":
+            if args.get("path"):
+                bits.append(str(args.get("path"))[:80])
+        elif name == "__skill":
+            if args.get("name"):
+                bits.append(str(args.get("name"))[:60])
+        status = "ok"
+        if result is not None and not result.ok:
+            status = "error"
+        return "[%s] %s" % (status, " ".join(bits))
+
+    def _reset_turn_effects(self):
+        self.turn_effects = []
+        self.turn_effect_overflow = {}
+
+    @staticmethod
+    def _format_effect(item):
+        actions = []
+        for action, count in item["actions"].items():
+            actions.append(action if count == 1 else "%s ×%s" % (action, count))
+        text = "%s (%s" % (item["label"], ", ".join(actions))
+        delta = item.get("delta", 0)
+        if delta:
+            text += ", %s%s chars" % ("+" if delta > 0 else "", delta)
+        return text + ")"
+
+    def _note_effect(self, kind, label, action, delta=0):
+        label = str(label or "?")[:80]
+        for item in self.turn_effects:
+            if item["kind"] == kind and item["label"] == label:
+                item["actions"][action] = item["actions"].get(action, 0) + 1
+                item["delta"] = item.get("delta", 0) + int(delta or 0)
+                return
+        if len(self.turn_effects) >= 24:
+            self.turn_effect_overflow[kind + ":" + label] = 1
+            return
+        self.turn_effects.append({
+            "kind": kind,
+            "label": label,
+            "actions": {action: 1},
+            "delta": int(delta or 0),
+        })
+
+    def turn_effects_summary(self):
+        """Bounded summary of persistent side effects in the current turn."""
+        if not self.turn_effects and not self.turn_effect_overflow:
+            return ""
+        workspace = []
+        persistent = []
+        external = []
+        execution = []
+        for item in self.turn_effects:
+            text = "- " + self._format_effect(item)
+            if item["kind"] == "workspace":
+                workspace.append(text)
+            elif item["kind"] == "execution":
+                execution.append(text)
+            elif item["kind"] == "mcp":
+                external.append(text)
+            else:
+                persistent.append(text)
+        lines = []
+        if workspace:
+            lines.append(
+                "Workspace files changed this turn; re-read before continuing:")
+            lines.extend(workspace)
+        if persistent:
+            lines.append("Persistent state changed this turn:")
+            lines.extend(persistent)
+        if external:
+            lines.append("External tool calls this turn:")
+            lines.extend(external)
+        if execution:
+            lines.append("Device execution this turn:")
+            lines.extend(execution)
+        if self.turn_effect_overflow:
+            lines.append(
+                "- ... %s more changed item(s) omitted"
+                % len(self.turn_effect_overflow))
+        return "\n".join(lines)
+
+    def _note_tool_effect(self, name, args, result):
+        """Record persistent side effects for abort reports and retries."""
+        if not isinstance(args, dict):
+            args = {}
+        action = str(args.get("action") or "").lower()
+        meta = result.meta if result is not None else {}
+        if not isinstance(meta, dict):
+            meta = {}
+        if name == "__workspace":
+            delta = meta.get("delta", 0)
+            if action in ("write", "append", "replace"):
+                if result.ok and args.get("path"):
+                    self._note_effect(
+                        "workspace", args.get("path"), action, delta)
+            elif action == "remove":
+                paths = meta.get("paths")
+                if paths is None and result.ok and args.get("path"):
+                    paths = [args.get("path")]
+                if paths:
+                    for path in paths:
+                        self._note_effect("workspace", path, "remove")
+            elif action == "clean":
+                if result.ok:
+                    self._note_effect(
+                        "workspace", "/workspace/tmp", "clean", delta)
+            elif action == "run":
+                path = meta.get("run_path") or args.get("path")
+                if path:
+                    self._note_effect(
+                        "execution", path,
+                        "run bg" if meta.get("background") else "run")
+                if meta.get("background") and meta.get("job_id") is not None:
+                    self._note_effect(
+                        "background",
+                        "background job #%s" % meta.get("job_id"), "start")
+        elif name == "__memory":
+            if result.ok and action in ("append", "replace", "delete"):
+                self._note_effect(
+                    "memory", "MEMORY.md", action, meta.get("delta", 0))
+        elif name == "__schedule":
+            if result.ok and action in (
+                    "create", "update", "delete", "enable", "disable", "run"):
+                job_id = args.get("id")
+                if job_id is not None:
+                    label = "schedule #%s" % job_id
+                elif args.get("name"):
+                    label = "schedule %s" % str(args.get("name"))[:40]
+                else:
+                    label = "schedule"
+                self._note_effect("schedule", label, action)
+        elif name == "__skill":
+            if result.ok and action == "delete" and args.get("name"):
+                self._note_effect(
+                    "skill", "skill %s" % str(args.get("name"))[:40],
+                    "delete")
+        elif name == "__background":
+            if action in ("stopdiscard", "stop-discard"):
+                action = "stop_discard"
+            if result.ok and action in (
+                    "start", "stop", "stop_discard", "discard",
+                    "discard_all"):
+                job_id = meta.get("job_id")
+                if job_id is None:
+                    job_id = args.get("id")
+                if job_id is not None:
+                    label = "background job #%s" % job_id
+                else:
+                    label = "background all"
+                self._note_effect("background", label, action)
+        elif name == "__time":
+            if result.ok and action in ("set", "timezone"):
+                self._note_effect(
+                    "time", "RTC" if action == "set" else "timezone", action)
+        elif name == "__http":
+            if result.ok and action == "download":
+                self._note_effect(
+                    "workspace",
+                    meta.get("download_path") or args.get("path") or "download",
+                    "download")
+        elif name.startswith("mcp__"):
+            if result.ok:
+                self._note_effect("mcp", name[:60], "call")
+
+    def _tool_limit_error(self, limit, log, pending=0):
+        total = len(log)
+        lines = []
+        effects = self.turn_effects_summary()
+        if effects:
+            lines.append(effects)
+        shown = log[-8:]
+        lines.append("Last completed tool calls (%s total):" % total)
+        if total > len(shown):
+            lines.append(
+                "- ... %s earlier call(s) omitted" % (total - len(shown)))
+        for item in shown:
+            lines.append("- " + item)
+        if pending:
+            lines.append(
+                "- %s call(s) in the final response were not executed" % pending)
+        if total == 0 and not pending:
+            lines.append("- (no tool calls completed)")
+        return ToolCallLimitError(limit, total, "\n".join(lines))
+
     def _int_config(self, name, default):
         try:
             return int(self.config.get(name, default))
@@ -2730,7 +3166,7 @@ class Agent:
         if name == "__skill":
             return self.config.get("skill_char_limit", 16384) + 4096
         if name == "__workspace":
-            return self.config.get("workspace_read_limit", 16384) + 8192
+            return self.config.get("workspace_read_limit", 131072) + 8192
         if name == "__memory":
             return self.config.get("memory_char_limit", 8192) + 2048
         if name == "__search":
@@ -2848,6 +3284,10 @@ class Agent:
                 "or an MCP tool listed in the system prompt" % name,
                 0,
             )
+        try:
+            self._note_tool_effect(name, args, result)
+        except Exception:
+            pass
         if self.on_tool_result is not None:
             try:
                 self.on_tool_result(name, result)
@@ -2977,7 +3417,9 @@ class Agent:
                 "id. Do not submit the same source again."
                 % (job.get("id", "?"), job.get("phase", "?"),
                    timeout_label, job.get("note") or "<task>"),
-                "", self._elapsed(started))
+                "", self._elapsed(started),
+                meta={"job_id": job.get("id")},
+            )
         if action in ("list", "ls"):
             if not hasattr(runner, "background_summary_lines"):
                 return ToolResult(
@@ -3458,8 +3900,12 @@ class Agent:
         if tool is None:
             return ToolResult(False, "", "HTTP tool is unavailable", 0)
         result = tool.run(args)
+        meta = {}
+        if str(args.get("action", "")).lower() == "download":
+            meta["download_path"] = args.get("path") or "download"
         return ToolResult(
-            result.ok, result.output, result.error, result.elapsed_ms
+            result.ok, result.output, result.error, result.elapsed_ms,
+            meta=meta,
         )
 
     def _run_mcp_tool(self, name, args):
@@ -3526,6 +3972,21 @@ class Agent:
         action = str(args.get("action", "")).lower()
         try:
             if action == "read":
+                match = args.get("match")
+                if match:
+                    lines = self.memory.matching(match)
+                    if not lines:
+                        return ToolResult(
+                            True,
+                            "MEMORY.md has no text matching: %s" % match,
+                            "", 0,
+                        )
+                    return ToolResult(
+                        True,
+                        "MEMORY.md matches (%s line(s)):\n%s" % (
+                            len(lines), "\n".join(lines)),
+                        "", 0,
+                    )
                 bundle = self.memory.bundle()
                 return ToolResult(
                     True,
@@ -3539,7 +4000,8 @@ class Agent:
                 result = self.memory.append(args.get("content"))
                 return ToolResult(
                     True, "Appended %s chars; total %s." % (
-                        result["chars"], result["total"]), "", 0
+                        result["chars"], result["total"]), "", 0,
+                    meta={"delta": result.get("delta", 0)},
                 )
             if action == "delete":
                 match = args.get("match")
@@ -3548,19 +4010,25 @@ class Agent:
                 result = self.memory.delete(match)
                 return ToolResult(
                     True, "Deleted %s memory line(s); total %s chars." % (
-                        result["removed"], result["total"]), "", 0
+                        result["removed"], result["total"]), "", 0,
+                    meta={"delta": result.get("delta", 0)},
                 )
             if action == "replace":
+                if args.get("content") is None:
+                    raise RuntimeError(
+                        "content is required for action=replace; use an empty "
+                        "string to delete the matched text")
                 result = self.memory.replace(
                     args.get("match"), args.get("content")
                 )
                 return ToolResult(
-                    True, "Replaced memory line; total %s chars." % (
-                        result["total"]), "", 0
+                    True, "Replaced memory text; total %s chars." % (
+                        result["total"]), "", 0,
+                    meta={"delta": result.get("delta", 0)},
                 )
             return ToolResult(
                 False, "",
-                "Usage: action=read, action=append with content, "
+                "Usage: action=read with optional match, action=append with content, "
                 "action=delete with match, or action=replace with match and content",
                 0,
             )
@@ -4243,6 +4711,12 @@ class Agent:
         return int(time.monotonic() * 1000) - started
 
     def _run_workspace_tool(self, args):
+        started = self._ticks()
+        result = self._run_workspace_tool_inner(args)
+        result.elapsed_ms = self._elapsed(started)
+        return result
+
+    def _run_workspace_tool_inner(self, args):
         if self.workspace is None:
             return ToolResult(False, "", "Workspace is unavailable", 0)
         action = str(args.get("action", "")).lower()
@@ -4258,9 +4732,11 @@ class Agent:
                 summary = self.workspace.summary()
                 return ToolResult(
                     True,
-                    "workspace: %s\nfiles: %s/%s\nchars: %s/%s\ntmp: %s files, %s chars" % (
+                    "workspace: %s\nfiles: %s/%s\nchars: %s/%s\n"
+                    "file limit: %s chars\ntmp: %s files, %s chars" % (
                         summary["root"], summary["files"], summary["files_limit"],
                         summary["chars"], summary["total_limit"],
+                        summary["file_limit"],
                         summary["tmp_files"], summary["tmp_chars"],
                     ),
                     "", 0,
@@ -4279,15 +4755,66 @@ class Agent:
                 path = args.get("path")
                 if not path:
                     raise WorkspaceError("path is required")
-                bundle = self.workspace.read(path)
+                match = args.get("match")
+                if match:
+                    result = self.workspace.find(
+                        match,
+                        path=path,
+                        max_hits=_bounded_int(
+                            args.get("max_hits"), 20, 0, 100),
+                        ctx=_bounded_int(args.get("ctx"), 0, 0, 5),
+                        icase=_workspace_bool(args.get("icase"), True),
+                        regex=_workspace_bool(args.get("regex"), False),
+                    )
+                    return ToolResult(
+                        True, _format_workspace_find(result), "", 0)
+                try:
+                    offset = max(0, int(args.get("offset", 0)))
+                except (TypeError, ValueError):
+                    raise WorkspaceError("offset must be an integer")
+                raw_limit = args.get("limit")
+                if raw_limit is None:
+                    limit = None
+                else:
+                    try:
+                        limit = max(1, int(raw_limit))
+                    except (TypeError, ValueError):
+                        raise WorkspaceError("limit must be an integer")
+                bundle = self.workspace.read(
+                    path, offset=offset, limit=limit)
                 lines = [
                     "path: %s" % bundle["path"],
-                    "chars: %s (truncated=%s)" % (
-                        bundle["chars"], bundle["truncated"]),
+                    "chars: %s (returned=%s, offset=%s, next_offset=%s, "
+                    "truncated=%s)" % (
+                        bundle["chars"], bundle["returned"],
+                        bundle["offset"], bundle["next_offset"],
+                        bundle["truncated"]),
                     "text:",
                     bundle["text"],
                 ]
+                if bundle["truncated"]:
+                    lines.append(
+                        "more: call read again with offset=%s"
+                        % bundle["next_offset"])
                 return ToolResult(True, "\n".join(lines), "", 0)
+            if action == "find":
+                pattern = args.get("pattern")
+                if not pattern:
+                    pattern = args.get("match")
+                if not pattern:
+                    raise WorkspaceError(
+                        "pattern is required for action=find")
+                result = self.workspace.find(
+                    pattern,
+                    path=args.get("path", ""),
+                    max_hits=_bounded_int(
+                        args.get("max_hits"), 20, 0, 100),
+                    ctx=_bounded_int(args.get("ctx"), 0, 0, 5),
+                    icase=_workspace_bool(args.get("icase"), True),
+                    regex=_workspace_bool(args.get("regex"), False),
+                )
+                return ToolResult(
+                    True, _format_workspace_find(result), "", 0)
             if action == "write":
                 path = args.get("path")
                 if not path:
@@ -4298,7 +4825,9 @@ class Agent:
                     path, args["content"], bool(args.get("overwrite", True))
                 )
                 return ToolResult(
-                    True, "Wrote %s (%s chars)." % (result["path"], result["chars"]), "", 0
+                    True, "Wrote %s (%s chars)." % (
+                        result["path"], result["chars"]), "", 0,
+                    meta={"delta": result.get("delta", 0)},
                 )
             if action == "append":
                 path = args.get("path")
@@ -4309,7 +4838,8 @@ class Agent:
                 result = self.workspace.append(path, args["content"])
                 return ToolResult(
                     True, "Appended to %s (%s chars)." % (
-                        result["path"], result["chars"]), "", 0
+                        result["path"], result["chars"]), "", 0,
+                    meta={"delta": result.get("delta", 0)},
                 )
             if action == "replace":
                 path = args.get("path")
@@ -4329,7 +4859,8 @@ class Agent:
                 return ToolResult(
                     True, "Replaced %s occurrence(s) in %s (%s chars)." % (
                         result["occurrences"], result["path"],
-                        result["chars"]), "", 0
+                        result["chars"]), "", 0,
+                    meta={"delta": result.get("delta", 0)},
                 )
             if action == "mkdir":
                 path = args.get("path")
@@ -4338,11 +4869,50 @@ class Agent:
                 result = self.workspace.mkdir(path)
                 return ToolResult(True, "Created %s." % result["path"], "", 0)
             if action == "remove":
+                paths = args.get("paths")
+                if paths is not None:
+                    result = self.workspace.remove_many(paths)
+                    removed = result["removed"]
+                    failed = result["failed"]
+                    lines = ["Removed %s path(s)." % len(removed)]
+                    if removed:
+                        lines.append("\n".join(removed))
+                    if failed:
+                        lines.append("Failed %s path(s):" % len(failed))
+                        for item, message in failed:
+                            lines.append("%s: %s" % (item, message))
+                        return ToolResult(
+                            False, "\n".join(lines),
+                            "%s path(s) could not be removed" % len(failed), 0,
+                            meta={"delta": result.get("delta", 0),
+                                  "paths": removed},
+                        )
+                    return ToolResult(
+                        True, "\n".join(lines), "", 0,
+                        meta={"delta": result.get("delta", 0),
+                              "paths": removed},
+                    )
                 path = args.get("path")
                 if not path:
-                    raise WorkspaceError("path is required")
+                    raise WorkspaceError(
+                        "path or paths is required for action=remove")
                 result = self.workspace.remove(path)
-                return ToolResult(True, "Removed %s." % result["path"], "", 0)
+                return ToolResult(
+                    True, "Removed %s." % result["path"], "", 0,
+                    meta={"delta": result.get("delta", 0),
+                          "paths": [result["path"]]},
+                )
+            if action == "clean":
+                summary = self.workspace.clean_tmp()
+                return ToolResult(
+                    True,
+                    "Cleaned /workspace/tmp; workspace has %s/%s files and "
+                    "%s/%s chars." % (
+                        summary["files"], summary["files_limit"],
+                        summary["chars"], summary["total_limit"]),
+                    "", 0,
+                    meta={"delta": summary.get("delta", 0)},
+                )
             if action == "run":
                 path = args.get("path")
                 if not path:
@@ -4461,11 +5031,14 @@ class Agent:
                             "infinite" if job.get("timeout") == 0
                             else job.get("timeout")),
                         "", 0,
+                        meta={"run_path": bundle["path"], "background": True,
+                              "job_id": job.get("id")},
                     )
                 result = self.executor.execute(source, timeout_s=timeout)
                 return ToolResult(
                     result.ok, result.output, result.error, result.elapsed_ms,
                     timed_out=result.timed_out,
+                    meta={"run_path": bundle["path"], "background": False},
                 )
             if action == "stat":
                 path = args.get("path", "")
@@ -4476,8 +5049,8 @@ class Agent:
                 )
             return ToolResult(
                 False, "",
-                "Usage: action=summary|list|read|write|append|replace|"
-                "mkdir|remove|stat|run",
+                "Usage: action=summary|list|read|find|write|append|replace|"
+                "mkdir|remove|clean|stat|run",
                 0,
             )
         except Exception as exc:
@@ -4779,6 +5352,7 @@ class Agent:
         self.recovered_execution = False
         self._context_warned = False
         self._persist_error = False
+        self._reset_turn_effects()
         if self.conversation is not None:
             try:
                 self.conversation.clear()

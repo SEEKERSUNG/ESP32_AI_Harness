@@ -108,6 +108,7 @@ class FakeAgent:
         self.last_user_index = None
         self.ask_text = "hello"
         self.ask_code = None
+        self.ask_timeout = None
         self.ask_question = None
         self.ask_stream = False
         self.ask_error = None
@@ -122,6 +123,12 @@ class FakeAgent:
         self.ask_calls = []
         self.execute_result = FakeResult()
         self.skill_metadata = {"name": "demo-skill", "chars": 12}
+
+    def error_report(self, exc):
+        return str(exc)
+
+    def turn_effects_summary(self):
+        return ""
 
     def has_pending(self):
         return any((self.pending_source, self.pending_skill))
@@ -160,6 +167,7 @@ class FakeAgent:
         sink.model_result(None, self.app.llm)
         if self.ask_code is not None:
             self.pending_source = self.ask_code
+            self.pending_timeout = self.ask_timeout
         self.pending_question = self.ask_question
         self.turns = 1
         return self.ask_text, self.ask_code is not None
@@ -1223,6 +1231,9 @@ class WebAppTests(unittest.TestCase):
         self.app.config.values["auto_run"] = True
         self.app.config.values["auto_feedback"] = True
         self.app.agent.ask_code = "print(1)"
+        # Only an explicit infinite request starts a background job from a
+        # normal chat code block; ordinary AUTO code stays in the foreground.
+        self.app.agent.ask_timeout = 0
         writer = self.call(request("POST", "/api/chat",
                                    {"text": "run it"}, token=token))
         kinds = [event["t"] for event in writer.events]
@@ -1403,7 +1414,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(0, self.app.agent.executed)
         self.assertNotIn("execution", [event["t"] for event in writer.events])
 
-    def test_chat_code_can_start_another_background_job_while_one_runs(self):
+    def test_chat_code_runs_foreground_while_background_job_runs(self):
         token = self.token()
         self.app.config.values["auto_run"] = True
         self.app.config.values["background_execution"] = True
@@ -1420,12 +1431,15 @@ class WebAppTests(unittest.TestCase):
         code = [event for event in writer.events if event["t"] == "code"][0]
         self.assertTrue(code["auto"])
         self.assertTrue(code["runnable"])
-        self.assertTrue(code["background"])
-        self.assertIn("background",
+        self.assertFalse(code["background"])
+        self.assertIn("execution",
                       [event["t"] for event in writer.events])
+        self.assertNotIn("background",
+                         [event["t"] for event in writer.events])
         self.assertIsNone(self.app.agent.pending_source)
-        self.assertEqual(1, len(self.app.background_started))
-        self.assertEqual(2, len(self.app.background_jobs))
+        self.assertEqual(1, self.app.agent.executed)
+        self.assertEqual(0, len(self.app.background_started))
+        self.assertEqual(1, len(self.app.background_jobs))
         self.assertEqual("running", self.app.background_jobs[0]["phase"])
 
     def test_continue_waits_for_pending_code_or_question(self):
@@ -2128,6 +2142,22 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(1, self.app.agent.feedback_calls)
         self.assertEqual(1, self.app.main_calls)
         self.assertGreaterEqual(self.app.prepare_calls, 2)
+
+    def test_infinite_auto_code_waits_when_background_is_disabled(self):
+        token = self.token()
+        self.app.config.values["auto_run"] = True
+        self.app.config.values["background_execution"] = False
+        self.app.agent.ask_code = "print(1)"
+        self.app.agent.ask_timeout = 0
+        writer = self.call(request("POST", "/api/chat",
+                                   {"text": "run forever"}, token=token))
+        code = [event for event in writer.events if event["t"] == "code"][0]
+        self.assertFalse(code["auto"])
+        self.assertFalse(code["background"])
+        self.assertIn("notice", [event["t"] for event in writer.events])
+        self.assertEqual(0, self.app.agent.executed)
+        self.assertEqual("print(1)", self.app.agent.pending_source)
+        self.assertEqual("code", writer.events[-1]["pending"])
 
     def test_chat_auto_blocks_unsafe_loop(self):
         token = self.token()

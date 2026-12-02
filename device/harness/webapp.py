@@ -34,8 +34,8 @@ from .webui import APP_CSS, APP_JS, INDEX_HTML
 FILE_SENSITIVE_PATHS = ("/secrets.json", "/mcp.json")
 FILE_PROTECTED_PATHS = ("/workspace", "/workspace/tmp")
 FILE_LIST_LIMIT = 200
-FILE_READ_LIMIT = 32768
-FILE_MAX_BYTES = 262144
+# One whole workspace file in UTF-8 can be up to four bytes per character.
+FILE_MAX_BYTES = 524288
 
 
 def _error(message, status=400, code="invalid"):
@@ -378,7 +378,9 @@ class WebTurnSink:
 
     def error(self, message, code="internal"):
         self.flush()
-        self._send({"t": "error", "code": code, "message": str(message)[:600]})
+        # Tool-limit reports include a bounded list of completed tool calls;
+        # keep enough room for it without allowing unbounded model errors.
+        self._send({"t": "error", "code": code, "message": str(message)[:4000]})
 
 
 class WebApp:
@@ -392,12 +394,12 @@ class WebApp:
         # actual file limit is enforced again by Workspace.write().
         try:
             file_limit = int(self.app.config.get(
-                "workspace_file_limit", 32768))
+                "workspace_file_limit", 131072))
         except (TypeError, ValueError):
-            file_limit = 32768
+            file_limit = 131072
         # JSON.stringify leaves non-ASCII characters as UTF-8 (up to four
         # bytes each), so budget four bytes per character plus escaping.
-        return max(65536, min(file_limit * 4 + 8192, 262144))
+        return max(65536, min(file_limit * 4 + 8192, 600000))
 
     def request_timeout(self):
         try:
@@ -749,7 +751,7 @@ class WebApp:
             "auto_compact_tokens": self.app.config.get(
                 "auto_compact_tokens", 150000),
             "max_turns": self.app.config.get("max_turns", 64),
-            "max_tool_calls": self.app.config.get("max_tool_calls", 64),
+            "max_tool_calls": self.app.config.get("max_tool_calls", 128),
             "input_limit": self.app.config.get("input_limit", 2000),
             "stream_header_timeout": self.app.config.get("stream_header_timeout", 300),
             "stream_idle_timeout": self.app.config.get("stream_idle_timeout", 300),
@@ -1991,9 +1993,9 @@ class WebApp:
 
     def _file_limit(self):
         try:
-            value = int(self.app.config.get("workspace_file_limit", 32768))
+            value = int(self.app.config.get("workspace_file_limit", 131072))
         except (TypeError, ValueError):
-            value = 32768
+            value = 131072
         return max(1, value)
 
     def _file_entry(self, path, name):
@@ -2012,7 +2014,8 @@ class WebApp:
             "kind": "dir" if is_dir else "file",
             "size": size,
             "writable": mutable,
-            "editable": bool(mutable and not is_dir and size <= limit),
+            "editable": bool(
+                mutable and not is_dir and size <= limit * 4),
             "sensitive": self._file_secret(path),
             # /workspace and /workspace/tmp are containers rather than system
             # files; they cannot be renamed or deleted, but should not be
@@ -2087,16 +2090,18 @@ class WebApp:
         if state["kind"] == "dir":
             raise _error("Cannot read a directory", 400, "files")
         text = self._read_file_text(path)
-        truncated = len(text) > FILE_READ_LIMIT
+        limit = self._file_limit()
+        truncated = len(text) > limit
         writer.send_json(200, {
             "ok": True,
             "path": path,
-            "text": text[:FILE_READ_LIMIT],
+            "text": text[:limit],
             "chars": len(text),
+            "limit": limit,
             "truncated": truncated,
             "writable": state["writable"],
             "editable": bool(
-                state["writable"] and len(text) <= self._file_limit()),
+                state["writable"] and not truncated),
         })
 
     def _file_download(self, req, writer):
@@ -2353,7 +2358,7 @@ class WebApp:
             except BaseException as exc:
                 sink.error(
                     "Automatic feedback failed: %s. Send a new message to continue."
-                    % exc,
+                    % agent.error_report(exc),
                     "model",
                 )
                 return
@@ -2364,7 +2369,7 @@ class WebApp:
             pass
         except BaseException as exc:
             try:
-                sink.error(str(exc), "internal")
+                sink.error(agent.error_report(exc), "internal")
             except LLMStreamCancelled:
                 pass
         finally:
@@ -2418,7 +2423,7 @@ class WebApp:
             pass
         except BaseException as exc:
             try:
-                sink.error(str(exc), "model")
+                sink.error(agent.error_report(exc), "model")
             except LLMStreamCancelled:
                 pass
         finally:
@@ -2471,7 +2476,7 @@ class WebApp:
             pass
         except BaseException as exc:
             try:
-                sink.error(str(exc), "internal")
+                sink.error(agent.error_report(exc), "internal")
             except LLMStreamCancelled:
                 pass
         finally:
@@ -2498,18 +2503,29 @@ class WebApp:
         if timeout is None:
             timeout = self.app.config.get("code_timeout_s", 20)
         if auto and safe:
-            if self.app.config.get("background_execution", True):
-                try:
-                    job = self.app.start_background(auto=True, driver="web")
-                except Exception as exc:
-                    sink.notice(
-                        "Background start failed (%s); the code remains "
-                        "pending for manual review." % exc)
-                    sink.code(source, False, safe, timeout)
-                    return False
-                sink.code(source, True, True, timeout, background=True)
-                sink.background(job, phase=job.get("phase", "queued"))
-                return "background"
+            # A normal python block is foreground work even in AUTO mode: the
+            # prompt tells the model to use __background action=start only when
+            # the user explicitly asks for a background job. The one exception
+            # is an explicit timeout=0/infinite block, which can only run in
+            # the background.
+            if timeout == 0:
+                if self.app.config.get("background_execution", True):
+                    try:
+                        job = self.app.start_background(auto=True, driver="web")
+                    except Exception as exc:
+                        sink.notice(
+                            "Background start failed (%s); the code remains "
+                            "pending for manual review." % exc)
+                        sink.code(source, False, safe, timeout)
+                        return False
+                    sink.code(source, True, True, timeout, background=True)
+                    sink.background(job, phase=job.get("phase", "queued"))
+                    return "background"
+                sink.code(source, False, True, timeout)
+                sink.notice(
+                    "timeout=0 requires background execution; the code remains "
+                    "pending for manual review.")
+                return False
             sink.code(source, True, True, timeout)
             return True
         sink.code(source, False, safe, timeout)
@@ -2525,19 +2541,31 @@ class WebApp:
                     lambda: agent.execute_pending(self.app.executor)
                 )
             except BaseException as exc:
-                sink.error("Execution handoff failed: %s" % exc, "internal")
+                sink.error(
+                    "Execution handoff failed: %s"
+                    % agent.error_report(exc), "internal")
                 return
             sink.execution(result, auto)
+            if (getattr(result, "timed_out", False)
+                    or getattr(result, "cancelled", False)):
+                effects = agent.turn_effects_summary()
+                if effects:
+                    sink.notice(
+                        "Execution was interrupted; side effects this turn:\n"
+                        + effects)
             if agent.recovered_execution:
                 sink.notice("Recovered code executed; automatic feedback is skipped.")
                 return
             if not self.app.config.get("auto_feedback", True):
                 return
             if not agent.can_continue():
-                sink.notice(
+                message = (
                     "Maximum automatic feedback turns reached. "
-                    "Raise max_turns in settings or use /auto turns N."
-                )
+                    "Raise max_turns in settings or use /auto turns N.")
+                effects = agent.turn_effects_summary()
+                if effects:
+                    message += "\nSide effects this turn:\n" + effects
+                sink.notice(message)
                 return
             if sink.closed:
                 return
@@ -2552,7 +2580,7 @@ class WebApp:
             except BaseException as exc:
                 sink.error(
                     "Automatic feedback failed: %s. Send a new message to continue."
-                    % exc,
+                    % agent.error_report(exc),
                     "model",
                 )
                 return

@@ -75,10 +75,10 @@ URL:  http://192.168.4.1/
 | `/memory` | 显示始终加载的 `/MEMORY.md` |
 | `/memory append <text>` | 追加一行记忆 |
 | `/memory delete <text>` | 删除包含匹配文本的行（确认） |
-| `/memory replace <text> [=> <new>]` | 替换唯一匹配的整行；省略 `=> <new>` 时提示输入新内容 |
+| `/memory replace <text> [=> <new>]` | 替换唯一匹配的文本；省略 `=> <new>` 时提示输入新内容 |
 | `/memory clear` | 恢复模板（确认） |
 
-`/MEMORY.md` 会在每次请求时自动加入系统提示词，适合代码约定、构建命令、引脚和长期偏好。模型也可以通过内置 `__memory` 工具读取、追加、删除或替换；`delete` 删除所有匹配行，`replace` 要求唯一匹配并重写整行。详见 [MEMORY.md](memory.md)。
+`/MEMORY.md` 会在每次请求时自动加入系统提示词，适合代码约定、构建命令、引脚和长期偏好。模型也可以通过内置 `__memory` 工具读取、追加、删除或替换；`read` 可带 `match` 只返回匹配行，`delete` 删除所有匹配行，`replace` 要求唯一匹配、只替换匹配到的文本（可跨多行）并保留行内其余内容。详见 [MEMORY.md](memory.md)。
 
 ## Web Search
 
@@ -166,7 +166,7 @@ Skill 是 Markdown 指令包，放在 `/skills/<name>/SKILL.md`，不是可执�
 
 ## 内置工具
 
-Harness 不再支持模型自定义可执行 Tool。模型通过原生 function calling 调用内置工具：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time` 和 `__schedule`。OpenAI 兼容端点使用 `tools`，Anthropic 使用 `input_schema`；工具结果以原生 assistant/tool 消息回传。端点拒绝原生工具时自动回退到文本 `tool` 块，也可用 `/native off` 强制使用文本协议。单次任务最多 `max_tool_calls` 次连续调用（默认 64，可在网页“设置 → Harness 行为”调整为 1–128）。`__background` 只查看/请求停止后台任务；`__time` 读取 RTC 并按配置时区返回本地时间/UTC，也可按用户明确要求写入 RTC 或修改显示时区；`__schedule` 管理持久定时任务；内置工具直接读写 Skill、Workspace、MEMORY、Search/HTTP、定时任务或后台状态，不加载任意本地代码。
+Harness 不再支持模型自定义可执行 Tool。模型通过原生 function calling 调用内置工具：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time` 和 `__schedule`。OpenAI 兼容端点使用 `tools`，Anthropic 使用 `input_schema`；工具结果以原生 assistant/tool 消息回传。端点拒绝原生工具时自动回退到文本 `tool` 块，也可用 `/native off` 强制使用文本协议。单次任务最多 `max_tool_calls` 次连续调用（默认 128，可在网页“设置 → Harness 行为”调整为 1–128）。任何非正常结束（工具配额耗尽、协议/API 错误、执行超时或被停止、`max_turns` 耗尽）都会附上本轮副作用清单：工作区文件（含 `±字符数` 变化，最多 20 个路径）、`MEMORY.md`、定时任务、Skill、后台任务、RTC/时区和 MCP 调用，另附最近 8 条工具调用；错误、下一轮历史和串口/网页提示都会带上，并提示先重新 `read` 可能处于半改状态的文件。`__background` 只查看/请求停止后台任务；`__time` 读取 RTC 并按配置时区返回本地时间/UTC，也可按用户明确要求写入 RTC 或修改显示时区；`__schedule` 管理持久定时任务；内置工具直接读写 Skill、Workspace、MEMORY、Search/HTTP、定时任务或后台状态，不加载任意本地代码。
 
 `__time` 用于回答“现在几点/今天几号”，直接读取 `machine.RTC().datetime()`，不依赖模型猜测：
 
@@ -319,7 +319,7 @@ GPIO 26–37（Flash/PSRAM）、43/44（控制台 UART）、19/20（原生 USB�
 | `/workspace remove <path>` | 删除文件/空目录（确认） |
 | `/workspace clean` | 清空 `/workspace/tmp`（确认） |
 
-模型通过 `__workspace` 工具读写；`write`/`append`/`replace` 修改文件，`replace` 使用唯一 `match`（`all=true` 可全部替换，空 `content` 删除匹配）。需要多轮调试的长程序应首次写入 `/workspace/tmp`，之后只发送改动片段并 `run`，避免每轮重发完整程序。`/workspace` 持久保存用户资料，`/workspace/tmp` 重启和更新后也保留，需要时用 `/workspace clean` 清空。工作区脚本不会自动执行；开启 `/auto run on` 后，模型可用 `__workspace run` 直接执行 `.py` 并拿到输出，否则 Harness 会显示源码并要求串口确认。短脚本用前台 `run`；长时间运行的脚本可传 `background=true`（或串口 `/workspace run bg <path>`）创建后台任务。详见 [Workspace](workspace.md)。
+模型通过 `__workspace` 工具读写；`write`/`append`/`replace` 修改文件，`replace` 使用唯一 `match`（`all=true` 可全部替换，空 `content` 删除匹配）。`remove` 支持单个 `path`，也支持 `paths` 数组一次删除多个文件；`clean` 清空 `/workspace/tmp`（等价于 `/workspace clean`）。`read` 支持 `offset`/`limit` 分页和 `match` 过滤；`find` 按字面子串（`regex=true` 为正则）跨文件搜索，按行号去重并明确报告“N of M”命中数，`max_hits=0` 只给总数；字面搜索有 1 MB 字节读取预算，正则默认忽略大小写通过小写化 pattern（保留 `\S` 等转义）和文本实现，并有 512 KB 字节 / 4096 次匹配预算；超出时都返回 `scan_truncated`，防止看门狗复位。默认 `workspace_file_limit=131072`（128 KB）、`workspace_total_limit=2097152`（2 MB）、`workspace_read_limit=131072`，`read` 默认一次可读满单文件。需要多轮调试的长程序应首次写入 `/workspace/tmp`，之后只发送改动片段并 `run`，避免每轮重发完整程序。`/workspace` 持久保存用户资料，`/workspace/tmp` 重启和更新后也保留，需要时用 `__workspace action=clean` 或 `/workspace clean` 清空。工作区脚本不会自动执行；开启 `/auto run on` 后，模型可用 `__workspace run` 直接执行 `.py` 并拿到输出，否则 Harness 会显示源码并要求串口确认。短脚本用前台 `run`；长时间运行的脚本可传 `background=true`（或串口 `/workspace run bg <path>`）创建后台任务。详见 [Workspace](workspace.md)。
 
 ## 典型流程
 

@@ -56,9 +56,9 @@
 - 定时任务保存在 `/state/schedules.json`，按 RTC 本地时间执行。提示词任务在设备空闲时自动发起模型回合，即使没有浏览器打开也会运行并产生计费请求；生成代码仍遵守 AUTO/确认，AUTO 关闭时只会留下待执行代码。代码任务会按保存的源码在后台自动运行，AI 通过 `__schedule` 创建、修改、启用或立即运行代码任务必须先开启 AUTO（停用/删除不受限）；网页表单由管理员确认后创建，不要求 AUTO。RTC 未同步（年份早于 2025）时全部跳过。失败后 60 秒重试、最多 3 次；重复任务错过多次只补跑一次。`/schedule` 和网页可随时停用/删除；恢复出厂设置删除全部任务。
 - `__time action=set` 会直接写入 RTC，`action=timezone` 会修改显示时区并重排每日任务；只在用户明确要求时使用。手动时间可能在下一次 NTP 同步时被覆盖。
 - `/undo` 和网页回退只删除对话上下文，不回滚已经执行的 GPIO、文件、网络或其他设备副作用；它还会清除待执行代码、Skill 提案、待回答问题和最近执行结果。后台任务运行期间不能回退。
-- 网页 `/api/command` 接受配置、Memory/Skill/Workspace 写入、MCP、后台控制、`/http`、`/run`、`/run bg`、`/workspace run` 和 `/continue` 等命令；风险操作在浏览器确认后以 `confirm:true` 重试，生成/工作区代码仍通过主线程 handoff 执行。需要第二行输入或重启设备的 `/setup`、`/wifi`、`/model`、`/ca`、`/factory-reset`、`/web reset-password` 使用专用网页表单/按钮（`/repl` 仅串口；`/memory replace` 可用 `=>` 单行形式）。回退可通过 `/undo`/`/rewind` 或专用 `POST /api/rewind`。
+- 网页 `/api/command` 接受配置、Memory/Skill/Workspace 写入、MCP、后台控制、`/http`、`/run`、`/run bg`、`/workspace run` 和 `/continue` 等命令；风险操作在浏览器确认后以 `confirm:true` 重试，生成/工作区代码仍通过主线程 handoff 执行。需要第二行输入或重启设备的 `/setup`、`/wifi`、`/model`、`/ca`、`/factory-reset`、`/web reset-password` 使用专用网页表单/按钮（`/repl` 仅串口；`/memory replace` 可用 `match => new` 单行形式，只替换匹配到的子串）。回退可通过 `/undo`/`/rewind` 或专用 `POST /api/rewind`。
 - Web CA 上传只接受包含 PEM 标记、路径为绝对 `.pem` 且不含 `..` 的内容，上限 64 KB。全量 Mozilla bundle 建议通过部署或串口安装。
-- 网页文件管理器可以列出整个 VFS，但写入、上传、重命名和删除只允许 `/workspace` 下的路径；`/workspace` 与 `/workspace/tmp` 只能管理内容，不能删除/重命名目录本身。固件、启动文件、`/harness`、`/skills`、`/state` 等系统文件只读。`/secrets.json` 和 `/mcp.json` 不出现在可读/下载接口，界面标记“敏感”。路径校验拒绝 `..`、反斜杠和控制字符，并按大小写不敏感方式拦截敏感文件名。上传只接受 UTF-8 文本并受 `workspace_file_limit` 和工作区总量限制；下载上限 256 KB。文件页沿用网页管理员会话，不是额外的权限边界。
+- 网页文件管理器可以列出整个 VFS，但写入、上传、重命名和删除只允许 `/workspace` 下的路径；`/workspace` 与 `/workspace/tmp` 只能管理内容，不能删除/重命名目录本身。固件、启动文件、`/harness`、`/skills`、`/state` 等系统文件只读。`/secrets.json` 和 `/mcp.json` 不出现在可读/下载接口，界面标记“敏感”。路径校验拒绝 `..`、反斜杠和控制字符，并按大小写不敏感方式拦截敏感文件名。上传只接受 UTF-8 文本并受 `workspace_file_limit`（默认 128 KB）和工作区总量限制；下载上限 512 KB。文件页沿用网页管理员会话，不是额外的权限边界。
 - Web 线程只处理 HTTP 和模型请求，不直接执行前台生成代码、不调用 `os.dupterm`、不复位设备、不直接喂看门狗；前台生成代码和工作区脚本通过主线程 handoff 执行。后台 worker 线程只运行经过相同确认规则的任务，使用线程级输出隔离，也不调用 `os.dupterm`/`machine.reset`/喂狗。执行器的协作式钩子只在主线程调用 `feed_execution()`；后台 worker 的喂狗调用是空操作。因此网页触发的可协作长前台程序可以安全超过 30 秒；不经过钩子的前台阻塞（如单次 C/SPI 调用或超长非 `range` 的 `for` 循环）仍会停止喂狗并复位，而后台任务完全阻塞时主线程仍喂狗，该任务通常只能靠重启恢复。共享执行运行时必须在最后一个执行结束/线程结束后恢复 `builtins.print`、`builtins.__harness_check` 和 `time` 模块。
 - 单 Web 线程意味着长对话期间其他网页请求排队；这不是并发隔离，不能用来承载多用户或公网访问。请求头和正文读取有 `web_request_timeout_s` 总超时，但长模型回合期间网络维护仍会延后。
 - 网页“停止”按钮对本页持有的流通过关闭请求取消；对串口、AUTO 自动继续或定时任务则调用 `POST /api/stop`，设置主线程协作取消标志，在下一个网络检查点抛出 `LLMStreamCancelled`，主线程执行器也会在 `__harness_check()`、插桩后的 `range`、所有 `while` 条件或 `time.sleep()` 检查点返回 `cancelled`。阻塞在 C/SPI 调用中的代码仍无法被强制终止，代码副作用不会因点击停止而撤销。
@@ -85,7 +85,7 @@
 - Anthropic/OpenAI 原生搜索通过一次独立的模型 API 请求执行，会按各自的搜索和 token 价格计费；DeepSeek 直连的 `deepseek_web_search` 不单独收取搜索费，按模型 token 计费。Bing 免 Key，但查询会发送到 `cn.bing.com`，默认返回 RSS（失败后 HTML），受 `search_html_limit` 限制。独立的 DeepSeek Search API 和专用 Key 已移除。
 - `auto` 模式会复用当前模型提供方的 `api_key` 访问其原生搜索服务，不需要单独的搜索 Key；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing。原生搜索失败时会自动回退到 Bing，并在结果中注明；显式 `bing` 不会静默换源。
 - `/workspace` 是共享可写工作区，模型可按用户要求写入持久文件或 tmp；不要在其中保存 Wi-Fi 密码、API Key 等秘密。
-- `/workspace/tmp` 重启和更新后保留，只有 `/workspace clean` 会清空；工作区脚本默认只是数据，不会自动执行。`/workspace run` 需要人工确认；`__workspace run` 在 `auto_run` 开启时直接执行，关闭时显示源码并要求串口确认。
+- `/workspace/tmp` 重启和更新后保留，只有 `__workspace action=clean` 或 `/workspace clean` 会清空；`__workspace action=remove` 的 `paths` 批量删除同样只作用于 `/workspace` 且不越过路径校验。工作区脚本默认只是数据，不会自动执行。`/workspace run` 需要人工确认；`__workspace run` 在 `auto_run` 开启时直接执行，关闭时显示源码并要求串口确认。
 - 自动模式 `auto_run` 会立即执行生成的 Python，默认关闭，必须由用户在可信会话中显式开启。
 - 自动模式仍不会在启动时执行恢复代码；明显无限循环的代码会被阻止自动执行。
 - 自动模式下，模型在解释中向用户提问并同时返回代码时，Harness 会把“提问 + 代码”作为协议错误要求模型纠正，不会先执行代码；这是保守文本启发式，模型仍可能用其他措辞绕过，不能替代用户审查。

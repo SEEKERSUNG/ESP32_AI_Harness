@@ -27,6 +27,18 @@
 ```
 
 ```tool
+{"name":"__workspace","args":{"action":"read","path":"tmp/big.py","offset":65536,"limit":32768}}
+```
+
+```tool
+{"name":"__workspace","args":{"action":"read","path":"tmp/big.py","match":"GPIO"}}
+```
+
+```tool
+{"name":"__workspace","args":{"action":"find","pattern":"GPIO","path":"","max_hits":20,"ctx":0}}
+```
+
+```tool
 {"name":"__workspace","args":{"action":"run","path":"tmp/script.py"}}
 ```
 
@@ -49,9 +61,39 @@
 ```tool
 {"name":"__workspace","args":{"action":"remove","path":"notes/old.md"}}
 ```
+
+```tool
+{"name":"__workspace","args":{"action":"remove","paths":["tmp/a.py","tmp/b.py"]}}
+```
+
+```tool
+{"name":"__workspace","args":{"action":"clean"}}
+```
 ````
 
-`write` 默认覆盖已有文件；传入 `"overwrite": false` 可以拒绝覆盖。`append` 在文件末尾追加；`replace` 用 `match` 定位并用 `content` 替换，`match` 必须唯一，除非传 `"all": true`；`content` 为空表示删除匹配内容。`write`/`append`/`replace` 只修改文件，不执行代码。
+`write` 默认覆盖已有文件；传入 `"overwrite": false` 可以拒绝覆盖。`append` 在文件末尾追加；`replace` 用 `match` 定位并用 `content` 替换，`match` 必须唯一，除非传 `"all": true`；`content` 为空表示删除匹配内容。`remove` 可以用单个 `path`，也可以用 `paths` 数组一次删除多个文件；`clean` 清空 `/workspace/tmp`，等价于 `/workspace clean`。`write`/`append`/`replace` 只修改文件，不执行代码。
+
+### 分页读取与查找
+
+`read` 默认一次最多返回 `workspace_read_limit` 字符（默认与 `workspace_file_limit` 相同，即 131072），因此单个 128 KB 文件可以一次读完；传入 `offset`/`limit` 可分页。结果包含文件总字符 `chars`、本次返回 `returned`、起始 `offset`、下一次偏移 `next_offset` 和 `truncated`；还有内容时提示用 `offset=next_offset` 继续。`read` 带 `match` 时只返回匹配行，等价于对该文件执行 `find`（此时忽略 `offset`/`limit`）。
+
+`find` 默认是字面子串搜索（`regex=true` 才使用正则），默认忽略大小写（`icase=false` 关闭）。返回格式：
+
+```text
+mpu6500.py:41: ACC_SCALE = 16410
+st7735.py:241:     def show(self):
+-- 12 of 1643 matches shown (max_hits=20)
+```
+
+- 上下文行使用 `path-line- text`（`ctx` 默认 0，最大 5）。
+- 同一行多次命中按行号去重，只输出一条；`shown` 是实际输出的匹配行数，`matches` 是命中次数（字面搜索用 `str.count` 的精确总数；不支持 `match.start()` 的正则回退按匹配行计数）。
+- 最多返回 `max_hits` 条（默认 20，最大 100）；`max_hits=0` 表示只给总数、不返回行。footer 明确显示 `N of M`，不会静默截断。
+- 字面搜索对每个文件用一次 `count()` 拿总数、只用 `find()` 定位要显示的前几条，行号只对显示条目计算；不会逐行跑 Python 循环。字面搜索仍有 1 MB（按读取字节计）扫描预算，避免 2 MB 工作区 + 64 个文件的固定开销逼近 20 秒回合上限。
+- `regex=true` 时 MicroPython 的 `re` 没有 `IGNORECASE` flag，Harness 会把 pattern 和文本同时小写化（保留 `\S`/`\W`/`\D` 等反斜杠转义的大小写）来实现默认忽略大小写。正则扫描有 512 KB / 4096 次匹配的预算，超出时 footer 会显示 `scan stopped after ... bytes read`，不会拖到看门狗复位。
+- 两条路径超出预算时都返回 `scan_truncated=true` 并显示 footer；不会静默截断。
+- 单行超过 120 字符会截断并加省略号。
+- `__workspace` 工具结果中的 `elapsed_ms` 现在是实际耗时，便于判断 find/read 的性能。
+- 只搜索 `/workspace`；系统模块（`/harness/*.mpy` 等）不在搜索范围内。
 
 ### 使用约定
 
@@ -79,7 +121,7 @@
 
 ## 网页文件页
 
-侧边栏“文件”页可以浏览整个设备 VFS、下载文件、查看/编辑文本、上传 UTF-8 文本、新建文件夹或文本文件、重命名和删除。只有 `/workspace` 下的路径可以写入、上传、重命名和删除；`/workspace` 与 `/workspace/tmp` 本身不能删除或重命名。固件、启动文件、`/harness`、`/skills`、`/state` 等系统文件在界面中标为“系统”，只能查看/下载。`/secrets.json` 和 `/mcp.json` 标记“敏感”，网页 API 不读取、不下载。上传只支持文本，受 `workspace_file_limit` 和工作区总量限制；下载单文件上限 256 KB。文件页是 `__workspace` 之外的图形化入口，不改变工作区限制，也不是代码执行沙箱。
+侧边栏“文件”页可以浏览整个设备 VFS、下载文件、查看/编辑文本、上传 UTF-8 文本、新建文件夹或文本文件、重命名和删除。只有 `/workspace` 下的路径可以写入、上传、重命名和删除；`/workspace` 与 `/workspace/tmp` 本身不能删除或重命名。固件、启动文件、`/harness`、`/skills`、`/state` 等系统文件在界面中标为“系统”，只能查看/下载。`/secrets.json` 和 `/mcp.json` 标记“敏感”，网页 API 不读取、不下载。上传只支持文本，受 `workspace_file_limit`（默认 128 KB）和工作区总量限制；文件页读取最多显示 `workspace_file_limit` 字符，下载单文件上限 512 KB。文件页是 `__workspace` 之外的图形化入口，不改变工作区限制，也不是代码执行沙箱。
 
 ## 限制
 
@@ -87,11 +129,13 @@
 
 | 配置 | 默认值 |
 |---|---:|
-| `workspace_file_limit` | 32768 字符 |
-| `workspace_total_limit` | 262144 字符 |
+| `workspace_file_limit` | 131072 字符（128 KB） |
+| `workspace_total_limit` | 2097152 字符（2 MB） |
 | `workspace_files_limit` | 64 个文件 |
-| `workspace_read_limit` | 16384 字符 |
+| `workspace_read_limit` | 131072 字符（默认等于 `workspace_file_limit`） |
 | `workspace_list_limit` | 100 项 |
+
+这些上限会写入系统提示和 `__workspace` 的原生工具描述；`__workspace action=summary` 返回当前文件数、总字符、单文件上限和 tmp 用量，写大文件（例如内嵌字库表）前应先确认预算。`summary` 只对目录项做 `stat` 求和，不逐个读取文件内容，因此 17 个文件/626 KB 的工作区也能在毫秒级返回；字符数按 VFS 字节大小近似（纯 ASCII 完全一致，UTF-8 中文会偏大）。回合异常结束时，副作用清单会按文件显示动作次数和 `±字符数` 变化，便于判断某次 `replace` 是否真正写入。
 
 路径可以是相对 `/workspace` 的相对路径，或以 `/workspace` 开头的绝对路径；禁止 `..`、反斜杠和非法字符，最多 4 层目录。`/workspace` 本身只作为根目录。
 
@@ -100,7 +144,7 @@
 | 目录 | 用途 | 生命周期 |
 |---|---|---|
 | `/workspace` | 用户资料和共享数据 | 持久，启动保留 |
-| `/workspace/tmp` | 模型临时文件 | 重启和更新后保留；需要时手动 `/workspace clean` |
+| `/workspace/tmp` | 模型临时文件 | 重启和更新后保留；需要时手动 `__workspace action=clean` 或 `/workspace clean` |
 | `/skills/<name>/` | Skill 指令包 | 持久；删除 Skill 时移除 |
 
 工作区不是代码执行沙箱，也不是秘密存储。它只是 Harness 提供的受限文件接口。
