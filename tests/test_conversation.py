@@ -164,7 +164,7 @@ class ConversationStoreTests(unittest.TestCase):
         }))
         self.assertIsNone(store.load())
 
-    def test_limits_keep_newest_messages(self):
+    def test_limits_keep_newest_messages_and_report_drops(self):
         store = ConversationStore(self.directory.name, self.config(
             conversation_max_chars=4096, conversation_max_messages=4))
         messages = [
@@ -175,6 +175,21 @@ class ConversationStoreTests(unittest.TestCase):
         state = store.load()
         self.assertEqual(1, len(state["messages"]))
         self.assertEqual("b" * 3000, state["messages"][0]["content"])
+        self.assertEqual(1, state["dropped_messages"])
+
+    def test_restore_tells_the_model_when_the_snapshot_dropped_messages(self):
+        config = self.config(
+            conversation_max_chars=4096, conversation_max_messages=4)
+        store = ConversationStore(self.directory.name, config)
+        store.save([
+            {"role": "user", "content": "a" * 3000},
+            {"role": "assistant", "content": "b" * 3000},
+        ], "older summary", "first task")
+        agent = Agent(config, FakeLLM(), DummyBoard(), conversation=store)
+        agent.restore_conversation(store.load())
+        self.assertIn("1 earlier message was not stored", agent.summary)
+        self.assertIn("older summary", agent.summary)
+        self.assertIn("Session note", agent._system_content())
 
     def test_disabled_store_does_not_write(self):
         store = ConversationStore(self.directory.name, self.config(

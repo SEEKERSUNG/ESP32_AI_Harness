@@ -1018,6 +1018,8 @@ var I18N = {en:{
 "压缩失败: {error}":"Compaction failed: {error}",
 "压缩完成：{text}":"Compaction complete: {text}",
 "压缩摘要 {chars} 字符":"Summary {chars} chars",
+" · 硬裁剪丢弃 {count} 条未摘要消息":" · hard limit dropped {count} unsummarized messages",
+" · 上次请求省略 {count} 条旧消息":" · last request omitted {count} older messages",
 "参数（{chars} 字符）":"Arguments ({chars} chars)",
 "发送":"Send",
 "发送消息与设备上的 Agent 交流。输入 / 可直接运行命令；思考、工具调用、代码和正文会分别显示。":"Chat with the on-device agent. Start with / to run a command; thinking, tool calls, code and text are shown separately.",
@@ -1479,6 +1481,12 @@ function renderStatusScreen(status){
     percent:(Math.round(percent*10)/10)}));
   var usage=(status.model&&status.model.usage)||{};
   var summaryText=t('压缩摘要 {chars} 字符',{chars:history.summary_chars||0});
+  var droppedMessages=history.trimmed_messages||0;
+  if(droppedMessages){
+    summaryText+=t(' · 硬裁剪丢弃 {count} 条未摘要消息',{count:droppedMessages});
+  }else if(history.omitted_messages){
+    summaryText+=t(' · 上次请求省略 {count} 条旧消息',{count:history.omitted_messages});
+  }
   if(usage.input_tokens||usage.output_tokens){
     summaryText+=t(' · 最近用量 in/out {input}/{output}',
       {input:(usage.input_tokens||0),output:(usage.output_tokens||0)});

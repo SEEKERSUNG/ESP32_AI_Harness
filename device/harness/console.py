@@ -3316,6 +3316,16 @@ class Application:
         self.ui.line("History: %s messages, %s chars (~%s tokens); summary: %s chars" % (
             usage["messages"], usage["chars"], usage["history_tokens"],
             usage["summary_chars"]))
+        trimmed = usage.get("trimmed_messages", 0)
+        if trimmed:
+            self.ui.line(
+                "Hard limits dropped %s messages without a summary (latest "
+                "drop: %s)." % (trimmed, usage.get("last_trimmed_messages", 0)))
+        omitted = usage.get("omitted_messages", 0)
+        if omitted:
+            self.ui.line(
+                "The last request omitted %s older messages to fit the "
+                "history/context budget." % omitted)
         if usage["auto_compact"]:
             self.ui.line("Auto-compact: on at %s tokens; keep last %s messages" % (
                 usage["auto_compact_tokens"],

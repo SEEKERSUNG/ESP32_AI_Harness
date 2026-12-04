@@ -188,20 +188,28 @@ class ConfigTests(unittest.TestCase):
                 "max_turns": 32,
                 "max_tool_calls": 16,
                 "memory_append_limit": 512,
+                "history_messages": 200,
+                "conversation_max_messages": 120,
             }), encoding="utf-8")
             config = Config(root)
             self.assertEqual(64, config.get("max_turns"))
             self.assertEqual(128, config.get("max_tool_calls"))
             self.assertEqual(2048, config.get("memory_append_limit"))
+            self.assertEqual(400, config.get("history_messages"))
+            self.assertEqual(400, config.get("conversation_max_messages"))
             path.write_text(json.dumps({
                 "max_turns": 40,
                 "max_tool_calls": 20,
                 "memory_append_limit": 600,
+                "history_messages": 300,
+                "conversation_max_messages": 150,
             }), encoding="utf-8")
             config = Config(root)
             self.assertEqual(40, config.get("max_turns"))
             self.assertEqual(20, config.get("max_tool_calls"))
             self.assertEqual(600, config.get("memory_append_limit"))
+            self.assertEqual(300, config.get("history_messages"))
+            self.assertEqual(150, config.get("conversation_max_messages"))
             path.write_text(json.dumps({
                 "max_tool_calls": 64,
             }), encoding="utf-8")

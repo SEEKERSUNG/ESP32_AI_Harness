@@ -602,6 +602,8 @@ class WebApp:
                 "estimated_tokens": usage.get("estimated_tokens", 0),
                 "percent": usage.get("percent", 0),
                 "summary_chars": len(getattr(agent, "summary", "") or ""),
+                "trimmed_messages": usage.get("trimmed_messages", 0),
+                "omitted_messages": usage.get("omitted_messages", 0),
             },
             "pending": pending,
             "question": getattr(agent, "pending_question", None),

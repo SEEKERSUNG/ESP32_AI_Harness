@@ -150,6 +150,38 @@ class FailingSummaryLLM:
         )
 
 
+class ChunkSummaryLLM:
+    """Return a distinct summary for each compaction chunk."""
+
+    def __init__(self):
+        self.calls = []
+
+    def complete(self, messages, **kwargs):
+        self.calls.append(messages)
+        return "summary-%s" % len(self.calls)
+
+    def complete_stream(self, messages, **kwargs):
+        return self.complete(messages, **kwargs)
+
+
+class PartialSummaryLLM:
+    """Succeed on the first compaction chunk, then fail."""
+
+    def __init__(self):
+        self.calls = 0
+        self.messages = []
+
+    def complete(self, messages, **kwargs):
+        self.calls += 1
+        self.messages.append(messages)
+        if self.calls > 1:
+            raise RuntimeError("second chunk failed")
+        return "first chunk summary"
+
+    def complete_stream(self, messages, **kwargs):
+        return self.complete(messages, **kwargs)
+
+
 class FallbackLLM:
     def __init__(self):
         self.calls = []
@@ -277,6 +309,44 @@ class ContextBudgetTests(unittest.TestCase):
         agent._trim_history()
         self.assertEqual(4, len(agent.history))
 
+    def test_history_trimming_reports_unsummarized_loss(self):
+        notices = []
+        config = DummyConfig(
+            history_messages=2,
+            history_chars=100000,
+            context_tokens=100000,
+        )
+        agent = Agent(config, FakeLLM(), DummyBoard())
+        agent.on_notice = notices.append
+        agent.history = [
+            {"role": "user", "content": "old %s" % index}
+            for index in range(5)
+        ]
+        agent._trim_history()
+        self.assertEqual(2, len(agent.history))
+        self.assertEqual(3, agent.trimmed_messages)
+        self.assertEqual(3, agent.last_trimmed_messages)
+        self.assertTrue(any("without a summary" in text for text in notices))
+
+    def test_request_builder_reports_omitted_history(self):
+        notices = []
+        config = DummyConfig(
+            history_messages=2,
+            history_chars=100000,
+            context_tokens=100000,
+        )
+        agent = Agent(config, FakeLLM(), DummyBoard())
+        agent.on_notice = notices.append
+        agent.history = [
+            {"role": "user", "content": "old %s" % index}
+            for index in range(4)
+        ]
+        agent._build_messages([])
+        self.assertEqual(2, agent.last_omitted_messages)
+        self.assertTrue(any("omitted 2 older messages" in text
+                            for text in notices))
+        self.assertEqual(4, len(agent.history))
+
 
 class CompactionTests(unittest.TestCase):
     def test_manual_compaction_summarizes_and_keeps_recent_messages(self):
@@ -360,6 +430,10 @@ class CompactionTests(unittest.TestCase):
             _summary_goal(
                 "## 进度\n\n### 用户目标\n继续修复 harness_issues.md\n\n"
                 "### 下一步"))
+        self.assertEqual(
+            "repair the sensor",
+            _summary_goal(
+                "### User goal\nrepair the sensor\n\n### Done\n- checked"))
 
     def test_rebuild_original_request_uses_the_summary_goal(self):
         agent = Agent(DummyConfig(), FakeLLM(), DummyBoard())
@@ -429,7 +503,7 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(2, len(llm.calls))
 
     def test_auto_compaction_shrinks_the_keep_window_for_few_large_messages(self):
-        llm = FakeLLM("Auto summary")
+        llm = FakeLLM("Auto summary", "Auto summary", "Auto summary")
         config = DummyConfig(
             auto_compact=True,
             auto_compact_tokens=1000,
@@ -449,10 +523,11 @@ class CompactionTests(unittest.TestCase):
         self.assertTrue(agent._maybe_auto_compact([]))
         self.assertEqual("Auto summary", agent.summary)
         self.assertEqual(1, len(agent.history))
-        self.assertIn("older messages omitted", llm.calls[0][1]["content"])
+        self.assertIn(
+            "message truncated for compaction", llm.calls[0][1]["content"])
 
     def test_manual_compaction_shrinks_the_keep_window_for_few_large_messages(self):
-        llm = FakeLLM("Manual summary")
+        llm = FakeLLM("Manual summary", "Manual summary", "Manual summary")
         config = DummyConfig(
             auto_compact=False,
             compact_keep_messages=4,
@@ -472,7 +547,147 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual("Manual summary", agent.summary)
         self.assertLess(len(agent.history), 4)
         self.assertGreaterEqual(len(agent.history), 1)
-        self.assertIn("older messages omitted", llm.calls[0][1]["content"])
+        self.assertIn(
+            "message truncated for compaction", llm.calls[0][1]["content"])
+
+    def test_auto_compaction_triggers_on_message_pressure(self):
+        llm = FakeLLM("Message summary")
+        config = DummyConfig(
+            auto_compact=True,
+            auto_compact_tokens=1000000,
+            compact_keep_messages=1,
+            context_tokens=1000000,
+            history_messages=40,
+            max_tool_calls=4,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        agent.history = [
+            {"role": "user" if index % 2 == 0 else "assistant",
+             "content": "message %s" % index}
+            for index in range(30)
+        ]
+        self.assertTrue(agent._maybe_auto_compact([]))
+        self.assertEqual("Message summary", agent.summary)
+        self.assertEqual(1, len(agent.history))
+
+    def test_compaction_chunks_all_old_messages_oldest_first(self):
+        llm = ChunkSummaryLLM()
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=1,
+            compact_chunk_limit=8,
+            summary_input_chars=600,
+            summary_char_limit=200,
+            history_messages=100,
+            history_chars=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        contents = [
+            "item-%02d-%s" % (index, "x" * 40) for index in range(24)
+        ]
+        agent.history = [
+            {"role": "user" if index % 2 == 0 else "assistant",
+             "content": content}
+            for index, content in enumerate(contents)
+        ]
+        self.assertTrue(agent.compact())
+        self.assertGreater(len(llm.calls), 1)
+        joined = "\n".join(call[1]["content"] for call in llm.calls)
+        for content in contents[:-1]:
+            self.assertIn(content, joined)
+        self.assertIn(contents[0], llm.calls[0][1]["content"])
+        self.assertIn(contents[-2], llm.calls[-1][1]["content"])
+        self.assertEqual(1, len(agent.history))
+
+    def test_compaction_summary_sees_goals_beside_large_observations(self):
+        llm = FakeLLM("Goal summary")
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=1,
+            summary_input_chars=12000,
+            summary_char_limit=200,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        agent.history = [
+            {"role": "user", "content": "fix the ST7735 display"},
+            {"role": "assistant", "content": "I will inspect it"},
+            {"role": "user", "kind": "observation",
+             "content": "Local ESP32 execution result\n" + "trace " * 20000},
+            {"role": "assistant", "content": "first answer"},
+            {"role": "user", "content": "latest question"},
+        ]
+        self.assertTrue(agent.compact())
+        transcript = llm.calls[0][1]["content"]
+        self.assertIn("I will inspect it", transcript)
+        self.assertIn("chars omitted from observation", transcript)
+        self.assertLess(len(transcript), 12000)
+
+    def test_compaction_partial_failure_keeps_unsummarized_messages(self):
+        llm = PartialSummaryLLM()
+        notices = []
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=2,
+            compact_chunk_limit=4,
+            summary_input_chars=500,
+            summary_char_limit=200,
+            history_messages=100,
+            history_chars=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        agent.on_notice = notices.append
+        contents = [
+            "row-%02d-%s" % (index, "z" * 60) for index in range(20)
+        ]
+        agent.history = [
+            {"role": "user" if index % 2 == 0 else "assistant",
+             "content": content}
+            for index, content in enumerate(contents)
+        ]
+        self.assertTrue(agent.compact())
+        self.assertEqual(2, llm.calls)
+        self.assertEqual("first chunk summary", agent.summary)
+        remaining = [message["content"] for message in agent.history]
+        self.assertGreater(len(remaining), 2)
+        self.assertTrue(any("stopped early" in text for text in notices))
+        first_transcript = llm.messages[0][1]["content"]
+        # Every message is either covered by the one successful chunk or still
+        # present in history; a failed later chunk must not delete its input.
+        for content in contents[:-2]:
+            self.assertTrue(
+                content in first_transcript or content in remaining,
+                "message lost after a partial failure: %s" % content)
+        self.assertIn(contents[-2], remaining)
+
+    def test_compaction_chunk_limit_keeps_unsummarized_messages(self):
+        llm = ChunkSummaryLLM()
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=2,
+            compact_chunk_limit=1,
+            summary_input_chars=500,
+            summary_char_limit=200,
+            history_messages=100,
+            history_chars=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        contents = [
+            "part-%02d-%s" % (index, "y" * 60) for index in range(20)
+        ]
+        agent.history = [
+            {"role": "user" if index % 2 == 0 else "assistant",
+             "content": content}
+            for index, content in enumerate(contents)
+        ]
+        self.assertTrue(agent.compact())
+        self.assertEqual(1, len(llm.calls))
+        transcript = llm.calls[0][1]["content"]
+        remaining = [message["content"] for message in agent.history]
+        self.assertIn(contents[0], transcript)
+        for content in contents[:-2]:
+            self.assertTrue(
+                content in transcript or content in remaining,
+                "message lost without a summary: %s" % content)
 
     def test_auto_compaction_failure_does_not_block_request(self):
         llm = FailingSummaryLLM()
@@ -3309,7 +3524,9 @@ class AgentTests(unittest.TestCase):
     def test_feedback_keeps_source_when_it_exceeds_history_budget(self):
         source = "print('" + ("x" * 100) + "')"
         llm = FakeLLM("```python\n%s\n```" % source, "Done")
-        config = DummyConfig(history_chars=30, code_limit=500)
+        # This test exercises the request-builder budget, not compaction.
+        config = DummyConfig(
+            history_chars=30, code_limit=500, auto_compact=False)
         agent = Agent(config, llm, DummyBoard())
         agent.ask("long source")
         agent.execute_pending(Executor(DummyBoard()))

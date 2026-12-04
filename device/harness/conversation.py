@@ -19,7 +19,7 @@ class ConversationStore:
         self.config = config
         self.enabled = True
         self.max_chars = 200000
-        self.max_messages = 120
+        self.max_messages = 400
         path = DEFAULT_PATH
         if config is not None:
             self.enabled = bool(config.get("persist_conversation", True))
@@ -28,9 +28,9 @@ class ConversationStore:
             except (TypeError, ValueError):
                 self.max_chars = 200000
             try:
-                self.max_messages = int(config.get("conversation_max_messages", 120))
+                self.max_messages = int(config.get("conversation_max_messages", 400))
             except (TypeError, ValueError):
-                self.max_messages = 120
+                self.max_messages = 400
             path = str(config.get("conversation_file", DEFAULT_PATH) or DEFAULT_PATH)
         if not path.startswith("/") or ".." in path:
             path = DEFAULT_PATH
@@ -40,6 +40,7 @@ class ConversationStore:
         self.last_error = ""
         self.last_messages = 0
         self.last_chars = 0
+        self.last_dropped_messages = 0
 
     def load(self):
         if not self.enabled:
@@ -79,13 +80,20 @@ class ConversationStore:
         if not isinstance(original_request, str):
             original_request = ""
         original_request = original_request[:4096]
+        try:
+            recorded_dropped = int(data.get("dropped_messages", 0) or 0)
+        except (TypeError, ValueError):
+            recorded_dropped = 0
         messages = self._bounded(messages)
+        dropped = max(0, recorded_dropped) + self.last_dropped_messages
+        self.last_dropped_messages = dropped
         self.last_messages = len(messages)
         self.last_chars = self._chars(messages)
         return {
             "messages": messages,
             "summary": summary,
             "original_request": original_request,
+            "dropped_messages": dropped,
             "saved_at": data.get("saved_at", 0),
         }
 
@@ -102,6 +110,7 @@ class ConversationStore:
             "saved_at": self._now(),
             "summary": summary,
             "original_request": original_request[:4096],
+            "dropped_messages": self.last_dropped_messages,
             "messages": bounded,
         }
         self._ensure_directory()
@@ -118,6 +127,7 @@ class ConversationStore:
         remove_file(self.path)
         self.last_messages = 0
         self.last_chars = 0
+        self.last_dropped_messages = 0
         self.last_error = ""
 
     def exists(self):
@@ -134,11 +144,14 @@ class ConversationStore:
             "exists": self.exists(),
             "messages": self.last_messages,
             "chars": self.last_chars,
+            "dropped_messages": self.last_dropped_messages,
         }
 
     def _bounded(self, messages):
         selected = []
         total = 0
+        dropped = 0
+        budget_full = False
         for message in reversed(messages):
             if not isinstance(message, dict):
                 continue
@@ -146,29 +159,41 @@ class ConversationStore:
             content = message.get("content")
             if role not in ("user", "assistant") or not isinstance(content, str):
                 continue
-            if len(selected) >= self.max_messages:
-                break
+            if budget_full or len(selected) >= self.max_messages:
+                dropped += 1
+                continue
             reasoning = message.get("reasoning")
             if role != "assistant" or not isinstance(reasoning, str):
                 reasoning = ""
             reasoning = reasoning[:4096]
-            if total + len(content) + len(reasoning) > self.max_chars:
+            if total + len(content) > self.max_chars:
                 if selected:
-                    break
+                    budget_full = True
+                    dropped += 1
+                    continue
                 # A single oversized message: keep its most recent content
-                # tail and drop the optional reasoning drawer.
+                # tail.
                 content = content[-self.max_chars:]
-                reasoning = ""
             kind = message.get("kind")
             stored = {"role": role, "content": content}
             if kind in ("user", "assistant", "observation"):
                 stored["kind"] = kind
-            if reasoning:
-                stored["reasoning"] = reasoning
-            selected.append(stored)
-            total += len(content) + len(reasoning)
-        selected.reverse()
-        return selected
+            selected.append((stored, reasoning))
+            total += len(content)
+        # Reasoning is display-only. Attach it newest-first with whatever
+        # budget remains, but never let it push an older message (real
+        # context) out of the persisted snapshot.
+        for stored, reasoning in selected:
+            if not reasoning:
+                continue
+            if total + len(reasoning) > self.max_chars:
+                continue
+            stored["reasoning"] = reasoning
+            total += len(reasoning)
+        self.last_dropped_messages = dropped
+        result = [item[0] for item in selected]
+        result.reverse()
+        return result
 
     @staticmethod
     def _chars(messages):

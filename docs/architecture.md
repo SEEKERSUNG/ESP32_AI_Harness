@@ -46,7 +46,7 @@ ESP32-S3 的 PSRAM 使完整 Harness 环境下重新建立 TLS 连接不再受�
 
 同一个模块的 `BackgroundStore` 用 `jobs` 数组在 `/state/background.json` 保存多个有界后台记录（默认最多 8 条，结果输出最多 4096 字符/条）；重启时仍处于 `queued`/`running` 的记录会恢复为可见的 `error`（`Interrupted by a device restart...`），绝不自动重跑。每次后台 job 使用跨重启不重复的 `id@ticks` token，`Agent.record_execution_result(..., job_id=token)` 会写入 `(job=<token>)` 标记。`BackgroundPool.take()` 在仍持有 job 记录时通过回调提交结果，提交成功后移除并落盘；去重只在启动恢复时使用 token，避免 job id 重启复用导致跳过记录和 `last_result` 为空。
 
-启动时 `Application.run()` 在 Agent 创建后加载文件并调用 `Agent.restore_conversation()`；文件损坏或超过 `conversation_max_chars`/`conversation_max_messages` 时按最新消息裁剪，损坏文件不会阻止启动。`/clear` 删除两个文件；恢复出厂设置删除 `/state`。“设置 → Harness 行为”可关闭 `persist_conversation`（同时关闭后台结果落盘）。
+启动时 `Application.run()` 在 Agent 创建后加载文件并调用 `Agent.restore_conversation()`；文件损坏或超过 `conversation_max_chars`（默认 200000 字符）/`conversation_max_messages`（默认 400 条）时按最新消息裁剪，损坏文件不会阻止启动。裁剪发生在保存和加载两侧，文件里会记录 `dropped_messages` 数量；恢复时该数量会作为一条 session note 写入摘要，明确告诉模型“更早的消息没有被持久化”，避免把恢复出的最近窗口误当成完整对话。`/clear` 删除两个文件；恢复出厂设置删除 `/state`。“设置 → Harness 行为”可关闭 `persist_conversation`（同时关闭后台结果落盘）。
 
 ## Web 控制台线程模型
 
@@ -69,15 +69,18 @@ Web 线程和后台 worker 绝不调用 `os.dupterm` 或 `machine.reset`；需�
 
 - `context_tokens=200000`：输入历史、系统提示词和摘要的近似总预算，可在网页“设置 → Harness 行为”调整为 1024–2000000；
 - `max_tokens=32768`：为模型输出预留；
-- `history_messages=200`、`history_chars=900000`：额外的内存和消息数量上限；
-- `auto_compact`（默认 true）和 `auto_compact_tokens=150000`：自动压缩开关与阈值，阈值必须小于 `context_tokens`，均可在网页设置调整；
+- `history_messages=400`、`history_chars=900000`：内存中的消息数量与字符硬上限；400 条为一次 128 次工具调用的回合预留了位置，避免回合结束后立即裁掉未摘要的消息；
+- `auto_compact`（默认 true）和 `auto_compact_tokens=150000`：自动压缩开关与 token 阈值，阈值必须小于 `context_tokens`，均可在网页设置调整；
 - `compact_keep_messages=4`：压缩后优先保留的最近消息数；如果保留这些消息仍会超出预算，会继续缩小窗口，但至少保留最新 1 条，其余交给摘要；
+- `compact_chunk_limit=4`：一次自动/手动压缩最多发起的摘要请求数；每次请求只删除**已经被摘要覆盖**的最旧消息，没送入摘要的消息继续留在历史里；
 - `summary_char_limit=8192`：摘要最大字符数；
-- `summary_input_chars=120000`：单次摘要请求最多送入的较早消息字符数；
+- `summary_input_chars=120000`：单个摘要请求最多送入的较早消息字符数；
 - `summary_timeout=300`：摘要请求最低超时（秒），用于响应头等待和非流式回退，实际取它与流式 `stream_header_timeout` 的较大值；流式正文仍按字节/事件空闲超时；
 - `summary_max_tokens=2048`：摘要输出上限。
 
-自动压缩在每次请求前检查。达到阈值时，Agent 用最近消息之外的较早历史（必要时合并旧摘要）发起一次流式摘要请求，临时关闭 thinking；成功后删除被压缩的消息，把摘要放入系统提示词，并按预算保留最近消息（必要时少于 `compact_keep_messages`，至少 1 条）。首个真实用户请求会作为 `original_request` 持久化并始终注入系统提示词（标注为会话锚点、数据而非新指令），因此压缩或重启后模型仍能看到会话最初的目标；旧版 conversation.json 没有该字段时，恢复阶段会从当前历史中最早的真实用户消息推导。摘要请求输入限定在 `summary_input_chars`（默认 120000）字符窗口内，输出达到 `summary_max_tokens` 时接受截断摘要；压缩失败不会阻断当前请求，仍由常规裁剪保证不超过上下文预算。`/compact` 手动触发同一流程，`/context` 显示估算值，`/summary` 查看摘要。
+自动压缩在每次请求前检查，触发条件不只看 token：估算 token 达到 `auto_compact_tokens`、历史接近 `history_messages`/`history_chars` 硬上限，或历史接近持久化窗口 `conversation_max_chars`（开启持久化时）都会触发。后两者用于防止 `_build_messages()` 或 `_trim_history()` 在压缩前静默丢掉消息。压缩按**从旧到新**把待删除的较早消息切成多个不超过 `summary_input_chars` 的片段，每片都与已有摘要合并后重新请求摘要，直到本片全部覆盖或达到 `compact_chunk_limit`；成功后只删除已完整送入摘要的最旧前缀，把最终摘要放入系统提示词，并按预算保留最近消息（必要时少于 `compact_keep_messages`，至少 1 条）。单条 observation 进入摘要前会截断到约 4K 字符（保留头尾），避免一条巨大的工具输出挤掉用户目标和决定。摘要请求临时关闭 thinking，失败后不会删除对应消息；本次未覆盖的旧消息保留到下次压缩或 `/compact`。
+
+首个真实用户请求会作为 `original_request` 持久化并始终注入系统提示词（标注为会话锚点、数据而非新指令），因此压缩或重启后模型仍能看到会话最初的目标；旧版 conversation.json 没有该字段时，恢复阶段会从当前历史中最早的真实用户消息推导。摘要输入限定在 `summary_input_chars`（默认 120000）字符窗口内，输出达到 `summary_max_tokens` 时接受截断摘要并标记 `summary truncated`；压缩失败不会阻断当前请求，仍由常规裁剪保证不超过上下文预算，且硬裁剪会通过 notice、`/context` 和网页状态报告丢弃了多少条未摘要消息。`/compact` 手动触发同一流程，`/context` 显示估算值和丢弃计数，`/summary` 查看摘要。
 
 ## Skills、内置工具与 MEMORY.md
 

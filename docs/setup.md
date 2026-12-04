@@ -258,7 +258,7 @@ SSID:     ESP32-Harness-XXXX
 - `/test` 检查 Wi-Fi、安全时间和模型配置；
 - `/test api` 发送一次真实小请求，会产生少量费用；
 - `/thinking` 查看或切换思考级别；reasoning 文本默认显示（`show_thinking=true`），可用 `/thinking show off` 隐藏；正文实时打印，并显示耗时、finish_reason、reasoning/正文长度；
-- `/context` 查看近似 token 使用和自动压缩阈值；`/compact` 手动压缩较早历史，`/summary` 查看摘要。
+- `/context` 查看近似 token 使用、自动压缩阈值以及硬裁剪丢弃的未摘要消息数；`/compact` 手动压缩较早历史，`/summary` 查看摘要。
 - 生成代码直接使用 MicroPython 的 `machine`、`neopixel`、`framebuf` 等模块；没有 `/peripherals` 配置步骤，也没有 `api` 对象。接线和引脚由用户提供，可用 `I2C.scan()` 确认设备地址（例如 SSD1306 的 `0x3C`）。
 - `/auto run on` 自动执行生成代码并自动反馈；默认关闭，建议只在可信会话开启。
 - 网页“设置 → Harness 行为”可关闭 `background_execution`（默认开启），并调整 `background_max_jobs`（默认 4，范围 1–4）和 `max_tool_calls`（默认 128，范围 1–128）。开启后允许创建后台任务，但普通代码块仍在前台执行；只有用户明确要求、代码块声明 `timeout=0`/`infinite` 或模型调用 `__background action=start` 时才进入后台。网页可同时运行多个后台任务、继续发消息或前台运行其他代码；每个任务显示编号、备注和耗时，可分别停止。AUTO 模式且 `auto_feedback` 开启时，设备主线程会自动继续完成的后台结果，不要求用户选择“继续/丢弃”，也不依赖网页保持打开；手动模式仍显示继续/丢弃按钮。AI 或网页按钮可请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。串口可用 `/run bg [备注]`、`/background` 和 `/continue [id]`。`background_thread_stack_kb`（默认 32）和 `background_max_records`（默认 8）通常无需修改。它不改变确认、超时或权限规则。
