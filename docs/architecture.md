@@ -40,7 +40,7 @@ ESP32-S3 的 PSRAM 使完整 Harness 环境下重新建立 TLS 连接不再受�
 
 ## 持久化上下文
 
-`conversation.py` 把已提交的 `history`、压缩摘要和首个用户请求锚点原子写入 `/state/conversation.json`（临时文件 + rename）。只保存 user/assistant 文本、assistant 的可选 reasoning（每条最多 4096 字符）、可选的 `kind` 标记、摘要和 `original_request`，不保存 pending 代码、系统提示词或秘密配置。写入发生在每次成功提交模型响应、执行观察、本地记录和压缩之后；重试耗尽、工具/回合上限、用户取消等失败结束也会保存本轮已产生的用户消息、工具结果和一条“本轮未完成”说明，避免停止点附近的上下文丢失，不在流式 token 级别写盘，避免 Flash 磨损。
+`conversation.py` 用“基础快照 + 追加日志”保存已提交的 `history`、压缩摘要和首个用户请求锚点：需要重写时把快照原子写入 `/state/conversation.json`（临时文件 + rename），正常回合只把新增消息追加到 `/state/conversation.json.log`。只保存 user/assistant 文本、assistant 的可选 reasoning（每条最多 4096 字符）、可选的 `kind` 标记、摘要和 `original_request`，不保存 pending 代码、系统提示词或秘密配置。写入/追加发生在每次成功提交模型响应、执行观察、本地记录和压缩之后；重试耗尽、工具/回合上限、用户取消等失败结束也会保存本轮已产生的用户消息、工具结果和一条“本轮未完成”说明，避免停止点附近的上下文丢失，不在流式 token 级别写盘，避免 Flash 磨损。
 
 `kind` 区分真实用户输入（`user`）、助手回复（`assistant`）和 Harness 插入的本地观察（`observation`），使网页只给真实用户消息提供回退按钮，并让 `/undo` 不会把工具结果当成用户回合。旧文件没有 `kind` 时按已知的 `Local ...`、失败说明等前缀推断。
 
