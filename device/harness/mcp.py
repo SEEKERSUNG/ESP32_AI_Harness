@@ -30,7 +30,7 @@ RESERVED_HEADERS = (
     "accept", "content-type", "mcp-protocol-version", "mcp-session-id",
     "mcp-method", "mcp-name",
 )
-MCP_CLIENT_INFO = {"name": "esp32-harness", "version": "0.4"}
+MCP_CLIENT_INFO = {"name": "esp32-harness", "version": "0.5"}
 
 
 class MCPError(Exception):

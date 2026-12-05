@@ -1577,8 +1577,12 @@ class WebApp:
             if line.strip().lower() == "/compact":
                 # Compaction performs a model request. Run it on the serial
                 # main thread so the watchdog is fed and the shared HTTP
-                # client/session state is not used from the web thread.
-                self.app.run_on_main(lambda: self.app.command(line))
+                # client/session state is not used from the web thread. The
+                # sink must follow the work to the main thread; UIRouter is
+                # thread-local, so binding it only in the web thread would
+                # send the output to the serial console.
+                self.app.run_on_main(
+                    lambda: self.app.command(line), sink=sink)
             else:
                 self.app.command(line)
         except WebCommandConfirm as exc:

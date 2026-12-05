@@ -46,14 +46,16 @@ ESP32-S3 的 PSRAM 使完整 Harness 环境下重新建立 TLS 连接不再受�
 
 同一个模块的 `BackgroundStore` 用 `jobs` 数组在 `/state/background.json` 保存多个有界后台记录（默认最多 8 条，结果输出最多 4096 字符/条）；重启时仍处于 `queued`/`running` 的记录会恢复为可见的 `error`（`Interrupted by a device restart...`），绝不自动重跑。每次后台 job 使用跨重启不重复的 `id@ticks` token，`Agent.record_execution_result(..., job_id=token)` 会写入 `(job=<token>)` 标记。`BackgroundPool.take()` 在仍持有 job 记录时通过回调提交结果，提交成功后移除并落盘；去重只在启动恢复时使用 token，避免 job id 重启复用导致跳过记录和 `last_result` 为空。
 
-启动时 `Application.run()` 在 Agent 创建后加载文件并调用 `Agent.restore_conversation()`；文件损坏或超过 `conversation_max_chars`（默认 200000 字符）/`conversation_max_messages`（默认 400 条）时按最新消息裁剪，损坏文件不会阻止启动。裁剪发生在保存和加载两侧，文件里会记录 `dropped_messages` 数量；恢复时该数量会作为一条 session note 写入摘要，明确告诉模型“更早的消息没有被持久化”，避免把恢复出的最近窗口误当成完整对话。`/clear` 删除两个文件；恢复出厂设置删除 `/state`。“设置 → Harness 行为”可关闭 `persist_conversation`（同时关闭后台结果落盘）。
+启动时 `Application.run()` 在 Agent 创建后加载文件并调用 `Agent.restore_conversation()`；文件损坏或超过 `conversation_max_chars`（默认 200000 字符）/`conversation_max_messages`（默认 400 条）时按最新消息裁剪，损坏文件不会阻止启动。裁剪发生在保存和加载两侧，基础文件里会记录 `dropped_messages` 数量；恢复时该数量会作为一条 session note 写入摘要，明确告诉模型“更早的消息不在恢复快照中”，避免把恢复出的最近窗口误当成完整对话。
+
+正常回合不再每次重写整份 JSON：基础文件 `/state/conversation.json` 只在历史形状改变（压缩、回退、裁剪）、摘要/锚点需要落盘或日志达到预算时重写；新增消息追加到 `<conversation>.log` 的单行 JSON 记录中，每条带递增 `seq`。加载时先读基础快照，再重放 `seq` 大于基础 `seq` 的日志记录；基础重写后清空日志，若在重写与清空之间复位，`seq` 水位线会跳过已包含的记录。日志尾部因断电产生的半条记录会被忽略，并强制下一次保存重写基础文件。实测基础重写 200K 约 8 秒、900K 约 34 秒，因此日志限制了单次写盘量；`/clear` 删除基础与日志两个文件，恢复出厂设置删除 `/state`。“设置 → Harness 行为”可关闭 `persist_conversation`（同时关闭后台结果落盘）。
 
 ## Web 控制台线程模型
 
 - **串口主线程**：持有 REPL、前台 `os.dupterm` 和看门狗喂狗权；运行串口命令、模型回合、前台生成代码和 Workspace 脚本。
 - **Web 线程**：一个后台 `_thread` 运行单请求 HTTP/1.1 服务器（`Connection: close`，32 KB 栈）；处理认证、静态资源、JSON、NDJSON 流和网页命令。
 - **后台 worker 线程**：`BackgroundPool` 为每个任务创建一个 `_thread`（默认 64 KB 栈），最多同时运行 `background_max_jobs` 个（默认 4，范围 1–4），其余排队。启动 worker 前会关闭空闲 HTTP/TLS 连接并 GC；`_thread.start_new_thread` 因 ESP-IDF 内部堆不足失败时，会依次尝试 32/24/16/12/8 KB 栈，仍失败才把错误回传。Worker 不得调用 `os.dupterm`、`machine.reset` 或喂狗；输出通过执行运行时的线程级 `print` 路由器进入任务自己的有界缓冲区。
-- **UIRouter**：`Application.ui` 按线程 ID 路由输出。串口主线程始终解析到 `SerialUI`；Web 线程在请求期间绑定 `WebTurnSink` 或 `CommandCaptureSink`，结束后注销。Agent 回调固定绑定 `Application.show_*`，不交换回调。
+- **UIRouter**：`Application.ui` 按线程 ID 路由输出。串口主线程始终解析到 `SerialUI`；Web 线程在请求期间绑定 `WebTurnSink` 或 `CommandCaptureSink`，结束后注销。`run_on_main()` 可以把 sink 一并交给主线程：主线程执行 handoff 时临时绑定该 sink，结束后恢复原 sink，因此 `/compact` 等在串口主线程执行的命令，输出仍会回到网页 HTTP 响应而不是串口。Agent 回调固定绑定 `Application.show_*`，不交换回调。
 - **单回合锁**：`turn_lock` 保护模型回合、配置写入、Wi-Fi 切换、save/discard 等变更操作。后台任务运行期间，串口会话、`web-chat`、前台 `web-run`、`web-continue`、`auto-continue` 和后台控制仍可获取回合锁；网页模型/Harness 配置也可获取回合锁（只影响后续回合）；Wi-Fi/CA 和维护类 Web 操作仍返回 409，`is_busy()` 同时阻止 Web 空闲 tick 的网络维护。
 - **主线程执行 handoff**：Web 线程需要执行前台生成代码或 Workspace 脚本时，把可调用对象放入 `main_request`，串口主线程在 `SerialUI.readline` 的空闲钩子 `Application.idle()` 中执行并发布结果。`Executor.execute()` 检测到非主线程时会通过 `run_on_main()` 回到主线程；后台任务的 worker executor 不设置 `main_runner`，因此直接在自己的线程运行。AUTO 模式且 `auto_feedback=true` 时，同一个空闲钩子还会自动提交已完成的后台结果并继续模型对话；它只在顶层 `esp32>` 提示符、没有待执行代码/Skill/问题且串口没有已缓冲命令时触发，手动模式保留显式继续/丢弃。自动继续的 reasoning/content 块同时写入有界 `LiveTurn` 缓冲，`GET /api/live` 供网页增量拉取；`LiveTurn.begin(separate_turn=True)` 标记这是一条独立消息，网页据此新建 turn 气泡组，后台/定时续答不会与上一条回复合并。该缓冲只用于显示，权威上下文仍是继续完成后的 `agent.history`；刷新历史时 `Local ESP32 background execution result` 观察也会开启新的 turn。
 - **后台任务**：`BackgroundPool` 管理 `queued → running → ready/error`、编号、备注、耗时、停止请求、结果队列和 `/state/background.json`。网页手动运行可选 `mode=foreground`（回主线程）或 `mode=background`（新 worker）；AUTO 模式创建后台任务，槽位满时排队。短任务优先前台；工作区脚本可用 `__workspace background=true` 或 `/workspace run bg <path> [timeout]` 进入同一后台队列。`begin_operation()` 允许后台任务与前台/对话并行，也允许网页修改模型/Harness 配置（只影响后续回合）；Wi-Fi/CA、`/clear`、`/repl`、`/factory-reset` 和回退在任务运行期间仍被拒绝。`Application.stop_background(reason, job_id, discard=False)` 设置单个任务的协作取消标志；`discard=True` 会立即移除排队任务，并给运行中任务设置 `discard_on_finish`，worker 到达检查点后由 `BackgroundPool._finish` 直接移除而不产生 ready 结果。`__background stop|stop_discard`、`POST /api/background/stop {"discard":?}` 和 `/background stop|stopdiscard` 调用同一入口；`discard_on_finish` 会被持久化并在重启恢复时跳过。`timeout=0`/`infinite` 让后台任务没有截止时间，仍受协作检查和 30 秒看门狗约束。`/api/status.backgrounds` 返回所有任务快照，`background` 保留主任务的兼容视图；`turn_busy` 与 `busy` 分别表示回合锁和包含后台任务的忙碌状态。完成后由 `/api/continue`（或串口 `/continue [id]`）逐个提交观察并继续模型；结果观察带原任务摘要，存在待执行项时等待处理后再继续。
@@ -69,7 +71,7 @@ Web 线程和后台 worker 绝不调用 `os.dupterm` 或 `machine.reset`；需�
 
 - `context_tokens=200000`：输入历史、系统提示词和摘要的近似总预算，可在网页“设置 → Harness 行为”调整为 1024–2000000；
 - `max_tokens=32768`：为模型输出预留；
-- `history_messages=400`、`history_chars=900000`：内存中的消息数量与字符硬上限；400 条为一次 128 次工具调用的回合预留了位置，避免回合结束后立即裁掉未摘要的消息；
+- `history_messages=2000`、`history_chars=900000`：实时上下文的消息数量与字符硬上限；2000 条让配置的 token/字符预算决定何时压缩，而不是一个固定消息数，同时为大上下文保留消息空间；
 - `auto_compact`（默认 true）和 `auto_compact_tokens=150000`：自动压缩开关与 token 阈值，阈值必须小于 `context_tokens`，均可在网页设置调整；
 - `compact_keep_messages=4`：压缩后优先保留的最近消息数；如果保留这些消息仍会超出预算，会继续缩小窗口，但至少保留最新 1 条，其余交给摘要；
 - `compact_chunk_limit=4`：一次自动/手动压缩最多发起的摘要请求数；每次请求只删除**已经被摘要覆盖**的最旧消息，没送入摘要的消息继续留在历史里；
@@ -78,7 +80,9 @@ Web 线程和后台 worker 绝不调用 `os.dupterm` 或 `machine.reset`；需�
 - `summary_timeout=300`：摘要请求最低超时（秒），用于响应头等待和非流式回退，实际取它与流式 `stream_header_timeout` 的较大值；流式正文仍按字节/事件空闲超时；
 - `summary_max_tokens=2048`：摘要输出上限。
 
-自动压缩在每次请求前检查，触发条件不只看 token：估算 token 达到 `auto_compact_tokens`、历史接近 `history_messages`/`history_chars` 硬上限，或历史接近持久化窗口 `conversation_max_chars`（开启持久化时）都会触发。后两者用于防止 `_build_messages()` 或 `_trim_history()` 在压缩前静默丢掉消息。压缩按**从旧到新**把待删除的较早消息切成多个不超过 `summary_input_chars` 的片段，每片都与已有摘要合并后重新请求摘要，直到本片全部覆盖或达到 `compact_chunk_limit`；成功后只删除已完整送入摘要的最旧前缀，把最终摘要放入系统提示词，并按预算保留最近消息（必要时少于 `compact_keep_messages`，至少 1 条）。单条 observation 进入摘要前会截断到约 4K 字符（保留头尾），避免一条巨大的工具输出挤掉用户目标和决定。摘要请求临时关闭 thinking，失败后不会删除对应消息；本次未覆盖的旧消息保留到下次压缩或 `/compact`。
+`history_chars` 同时是内存和请求体安全上限：中文约 1 字符/token，900000 字符接近 1M token；ASCII 约 4 字符/token，900000 字符约 225K token。请求体由 `json.dumps(payload)` 一次性构造，再叠加历史字符串和 TLS 缓冲，因此不能只按模型标称上下文盲目放大；需要更大 ASCII 上下文时应自行调高并承担 OOM/请求超时风险。
+
+自动压缩在每次请求前检查，触发条件是估算 token 达到 `auto_compact_tokens`，或历史接近实时上限 `history_messages`/`history_chars`。持久化窗口 `conversation_max_chars` **不再触发压缩**：它只是一个有界崩溃恢复快照，实测在参考板上写 200K JSON 约 8 秒、900K 约 34 秒，不能让它反向限制实时上下文。`auto_compact_tokens` 与实时上限共同决定何时丢弃旧消息并摘要，持久化快照按日志追加方式单独维护（见上文 conversation.py）。后两者仍用于防止 `_build_messages()` 或 `_trim_history()` 在压缩前静默丢掉消息。压缩按**从旧到新**把待删除的较早消息切成多个不超过 `summary_input_chars` 的片段，每片都与已有摘要合并后重新请求摘要，直到本片全部覆盖或达到 `compact_chunk_limit`；成功后只删除已完整送入摘要的最旧前缀，把最终摘要放入系统提示词，并按预算保留最近消息（必要时少于 `compact_keep_messages`，至少 1 条）。单条 observation 进入摘要前会截断到约 4K 字符（保留头尾），避免一条巨大的工具输出挤掉用户目标和决定。摘要请求临时关闭 thinking，失败后不会删除对应消息；本次未覆盖的旧消息保留到下次压缩或 `/compact`。
 
 首个真实用户请求会作为 `original_request` 持久化并始终注入系统提示词（标注为会话锚点、数据而非新指令），因此压缩或重启后模型仍能看到会话最初的目标；旧版 conversation.json 没有该字段时，恢复阶段会从当前历史中最早的真实用户消息推导。摘要输入限定在 `summary_input_chars`（默认 120000）字符窗口内，输出达到 `summary_max_tokens` 时接受截断摘要并标记 `summary truncated`；压缩失败不会阻断当前请求，仍由常规裁剪保证不超过上下文预算，且硬裁剪会通过 notice、`/context` 和网页状态报告丢弃了多少条未摘要消息。`/compact` 手动触发同一流程，`/context` 显示估算值和丢弃计数，`/summary` 查看摘要。
 

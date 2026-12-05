@@ -570,6 +570,49 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual("Message summary", agent.summary)
         self.assertEqual(1, len(agent.history))
 
+    def test_auto_compaction_ignores_the_persistence_window(self):
+        llm = FakeLLM()
+        config = DummyConfig(
+            auto_compact=True,
+            auto_compact_tokens=1000000,
+            context_tokens=2000000,
+            history_messages=100000,
+            history_chars=900000,
+            conversation_max_chars=1000,
+            conversation_max_messages=4,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        agent.history = [
+            {"role": "user" if index % 2 == 0 else "assistant",
+             "content": "x" * 100}
+            for index in range(20)
+        ]
+        self.assertFalse(agent._maybe_auto_compact([]))
+        self.assertEqual([], llm.calls)
+
+    def test_auto_compaction_triggers_on_history_char_pressure(self):
+        llm = FakeLLM(
+            "Char summary", "Char summary", "Char summary", "Char summary")
+        config = DummyConfig(
+            auto_compact=True,
+            auto_compact_tokens=1000000,
+            context_tokens=1000000,
+            history_messages=2000,
+            history_chars=1000,
+            compact_keep_messages=1,
+            summary_input_chars=1000,
+            summary_char_limit=200,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        agent.history = [
+            {"role": "user" if index % 2 == 0 else "assistant",
+             "content": "y" * 300}
+            for index in range(4)
+        ]
+        self.assertTrue(agent._maybe_auto_compact([]))
+        self.assertEqual("Char summary", agent.summary)
+        self.assertEqual(1, len(agent.history))
+
     def test_compaction_chunks_all_old_messages_oldest_first(self):
         llm = ChunkSummaryLLM()
         config = DummyConfig(

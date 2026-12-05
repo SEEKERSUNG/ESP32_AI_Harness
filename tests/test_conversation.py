@@ -187,9 +187,188 @@ class ConversationStoreTests(unittest.TestCase):
         ], "older summary", "first task")
         agent = Agent(config, FakeLLM(), DummyBoard(), conversation=store)
         agent.restore_conversation(store.load())
-        self.assertIn("1 earlier message was not stored", agent.summary)
+        self.assertIn(
+            "1 earlier message is missing from the restored conversation "
+            "snapshot", agent.summary)
         self.assertIn("older summary", agent.summary)
         self.assertIn("Session note", agent._system_content())
+
+    def test_new_messages_append_to_a_journal_instead_of_rewriting_the_base(self):
+        store = ConversationStore(self.directory.name, self.config())
+        first = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "world"},
+        ]
+        store.save(first, "summary", "original")
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        log_path = base_path + ".log"
+        with open(base_path, "r") as handle:
+            base_before = handle.read()
+        self.assertFalse(os.path.exists(log_path))
+
+        second = first + [{"role": "user", "content": "next question"}]
+        self.assertTrue(store.save(second, "summary", "original"))
+        with open(base_path, "r") as handle:
+            self.assertEqual(base_before, handle.read())
+        with open(log_path, "r") as handle:
+            journal = handle.read()
+        self.assertIn("next question", journal)
+        self.assertEqual(["hello", "world", "next question"], [
+            message["content"] for message in store.load()["messages"]])
+        self.assertTrue(store.status()["journal_exists"])
+
+    def test_summary_only_change_is_journaled(self):
+        store = ConversationStore(self.directory.name, self.config())
+        messages = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "world"},
+        ]
+        store.save(messages, "old summary", "original")
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        with open(base_path, "r") as handle:
+            base_before = handle.read()
+        self.assertTrue(store.save(messages, "new summary", "original"))
+        with open(base_path, "r") as handle:
+            self.assertEqual(base_before, handle.read())
+        state = store.load()
+        self.assertEqual("new summary", state["summary"])
+        self.assertEqual("original", state["original_request"])
+
+    def test_history_shrink_rewrites_the_base_and_clears_the_journal(self):
+        store = ConversationStore(self.directory.name, self.config())
+        messages = [
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "user", "content": "three"},
+            {"role": "assistant", "content": "four"},
+        ]
+        store.save(messages)
+        store.save(messages[:3])
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        log_path = base_path + ".log"
+        self.assertFalse(os.path.exists(log_path))
+        state = store.load()
+        self.assertEqual(["one", "two", "three"], [
+            message["content"] for message in state["messages"]])
+
+    def test_journal_replay_skips_records_already_in_the_base(self):
+        store = ConversationStore(self.directory.name, self.config())
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        os.makedirs(os.path.dirname(base_path))
+        with open(base_path, "w") as handle:
+            json.dump({
+                "version": 2,
+                "seq": 5,
+                "summary": "base",
+                "messages": [{"role": "user", "content": "base"}],
+            }, handle)
+        with open(base_path + ".log", "w") as handle:
+            handle.write(json.dumps({
+                "seq": 5,
+                "messages": [{"role": "user", "content": "duplicate"}],
+            }) + "\n")
+            handle.write(json.dumps({
+                "seq": 6,
+                "messages": [{"role": "assistant", "content": "new"}],
+            }) + "\n")
+        state = store.load()
+        self.assertEqual(["base", "new"], [
+            message["content"] for message in state["messages"]])
+
+    def test_malformed_journal_forces_a_rewrite_and_keeps_valid_records(self):
+        store = ConversationStore(self.directory.name, self.config())
+        first = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "world"},
+        ]
+        store.save(first)
+        store.save(first + [{"role": "user", "content": "kept"}])
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        log_path = base_path + ".log"
+        with open(log_path, "a") as handle:
+            handle.write("{broken\n")
+        state = store.load()
+        self.assertEqual(["hello", "world", "kept"], [
+            message["content"] for message in state["messages"]])
+        self.assertTrue(store._journal_broken)
+        # The next save must not append after the broken record; it rewrites.
+        self.assertTrue(store.save(state["messages"]))
+        self.assertFalse(os.path.exists(log_path))
+
+    def test_journal_without_a_final_newline_is_loaded_then_rewritten(self):
+        store = ConversationStore(self.directory.name, self.config())
+        first = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "world"},
+        ]
+        store.save(first)
+        store.save(first + [{"role": "user", "content": "no newline"}])
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        log_path = base_path + ".log"
+        with open(log_path, "r") as handle:
+            journal = handle.read()
+        with open(log_path, "w") as handle:
+            handle.write(journal.rstrip("\n"))
+        state = store.load()
+        self.assertEqual(["hello", "world", "no newline"], [
+            message["content"] for message in state["messages"]])
+        self.assertTrue(store._journal_broken)
+        self.assertTrue(store.save(state["messages"]))
+        self.assertFalse(os.path.exists(log_path))
+
+    def test_journal_limit_triggers_a_base_rewrite(self):
+        store = ConversationStore(self.directory.name, self.config())
+        store.journal_chars_limit = 20
+        first = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "world"},
+        ]
+        store.save(first)
+        store.save(first + [{"role": "user", "content": "more"}])
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        self.assertFalse(os.path.exists(base_path + ".log"))
+        self.assertEqual(["hello", "world", "more"], [
+            message["content"] for message in store.load()["messages"]])
+
+    def test_journal_is_bounded_on_load(self):
+        store = ConversationStore(self.directory.name, self.config(
+            conversation_max_chars=4096, conversation_max_messages=4))
+        messages = [
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "user", "content": "three"},
+            {"role": "assistant", "content": "four"},
+        ]
+        store.save(messages)
+        store.save(messages + [
+            {"role": "user", "content": "five"},
+            {"role": "assistant", "content": "six"},
+            {"role": "user", "content": "seven"},
+            {"role": "assistant", "content": "eight"},
+        ])
+        state = store.load()
+        self.assertEqual(["five", "six", "seven", "eight"], [
+            message["content"] for message in state["messages"]])
+        self.assertEqual(4, state["dropped_messages"])
+
+    def test_clear_removes_the_journal(self):
+        store = ConversationStore(self.directory.name, self.config())
+        first = [{"role": "user", "content": "hello"}]
+        store.save(first)
+        store.save(first + [{"role": "assistant", "content": "world"}])
+        base_path = os.path.join(
+            self.directory.name, "state", "conversation.json")
+        self.assertTrue(os.path.exists(base_path + ".log"))
+        store.clear()
+        self.assertFalse(os.path.exists(base_path))
+        self.assertFalse(os.path.exists(base_path + ".log"))
 
     def test_disabled_store_does_not_write(self):
         store = ConversationStore(self.directory.name, self.config(

@@ -26,7 +26,7 @@ DEFAULTS = {
     "thinking_print_limit": 8192,
     "response_limit": 65536,
     "stream_response_limit": 16777216,
-    "history_messages": 400,
+    "history_messages": 2000,
     "history_chars": 900000,
     "persist_conversation": True,
     "conversation_file": "/state/conversation.json",
@@ -264,11 +264,14 @@ class Config:
             ("workspace_file_limit", 32768, 131072),
             ("workspace_total_limit", 262144, 2097152),
             ("workspace_read_limit", 16384, 131072),
-            # The old 200-message live window could be exhausted by a single
-            # 128-tool turn. 400 leaves room for the turn's own exchanges.
-            ("history_messages", 200, 400),
-            # Keep the persisted window aligned with the live window so a
-            # reboot does not silently discard history the model still had.
+            # The old 200/400-message live window could be exhausted long
+            # before a large token budget. 2000 lets the configured token and
+            # character budgets govern instead of an arbitrary message count.
+            ("history_messages", 200, 2000),
+            ("history_messages", 400, 2000),
+            # The persisted snapshot is a separate, bounded crash-recovery
+            # window; 400 messages leaves the journal small while keeping a
+            # useful restore tail.
             ("conversation_max_messages", 120, 400),
         ):
             if stored.get(key) == old:

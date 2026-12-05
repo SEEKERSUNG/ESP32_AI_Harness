@@ -1081,17 +1081,30 @@ class Application:
     def is_exclusive_command(self, line):
         return command_is_exclusive(line)
 
-    def run_on_main(self, func):
+    def _run_with_sink(self, func, sink):
+        """Run func with a UI sink bound on the current thread."""
+        if sink is None:
+            return func()
+        previous = self.ui.sink()
+        self.ui.bind(sink)
+        try:
+            return func()
+        finally:
+            self.ui.unbind()
+            if previous is not None:
+                self.ui.bind(previous)
+
+    def run_on_main(self, func, sink=None):
         if self.on_main_thread():
-            return func()
+            return self._run_with_sink(func, sink)
         if self.main_lock is None:
-            return func()
+            return self._run_with_sink(func, sink)
         self.main_lock.acquire()
         if self.main_request is not None:
             self.main_lock.release()
             raise RuntimeError("Another main-thread execution is already waiting")
         request = {
-            "func": func, "started": False, "done": False,
+            "func": func, "sink": sink, "started": False, "done": False,
             "result": None, "error": None,
         }
         self.main_request = request
@@ -1417,7 +1430,8 @@ class Application:
         error = None
         self.execution_active = True
         try:
-            result = request["func"]()
+            result = self._run_with_sink(
+                request["func"], request.get("sink"))
         except BaseException as exc:
             error = exc
         finally:
@@ -3242,9 +3256,13 @@ class Application:
         self.ui.line("Saved skills: %s; history messages: %s" % (
             len(self.skills.list()), len(self.agent.history)))
         persistence = self.conversation.status()
-        self.ui.line("Persistent context: %s; %s saved message(s) at %s" % (
+        journal = ""
+        if persistence.get("journal_exists"):
+            journal = " (journal %s chars)" % persistence.get(
+                "journal_chars", 0)
+        self.ui.line("Persistent context: %s; %s saved message(s) at %s%s" % (
             "on" if persistence["enabled"] else "off",
-            persistence["messages"], persistence["path"]))
+            persistence["messages"], persistence["path"], journal))
         self.ui.line("Auto mode: code=%s" % (
             self.config.get("auto_run", False),
         ))

@@ -313,6 +313,7 @@ class FakeApp:
         self.prepare_network_calls = 0
         self.prepare_error = None
         self.main_calls = 0
+        self.main_sinks = []
         self.stop_calls = []
         self.start_ap_calls = 0
         self.start_ap_error = None
@@ -626,8 +627,9 @@ class FakeApp:
         if self.prepare_error is not None:
             raise self.prepare_error
 
-    def run_on_main(self, func):
+    def run_on_main(self, func, sink=None):
         self.main_calls += 1
+        self.main_sinks.append(sink)
         return func()
 
     def factory_reset_data(self):
@@ -1980,6 +1982,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(200, writer.status)
         self.assertIn("output for /compact", writer.json["output"])
         self.assertEqual(main_calls + 1, self.app.main_calls)
+        self.assertIsNotNone(self.app.main_sinks[-1])
 
         for line in (
                 "/memory append note",

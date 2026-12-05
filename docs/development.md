@@ -36,7 +36,7 @@
 - 旧 `.py` 记录迁移为 Markdown Skill；
 - Anthropic Messages：system 拆分、adaptive thinking/effort、SSE content_block 事件、`stop_reason` 映射、401/529 分类、`temperature` 省略；
 - thinking：四档归一化（`default`/`medium`/`middle` → `high`）、`config.json` 持久化和旧值迁移、流式超时按原等级重试且不降级；
-- 对话持久化：原子写入、字符/消息裁剪、`kind` 保留、损坏 JSON、`/clear` 删除、启动恢复；
+- 对话持久化：基础快照 + 追加日志（`<conversation>.log`）、`seq` 水位线、正常追加/形状变化重写、日志大小与记录数预算、半条日志记录、加载裁剪、字符/消息裁剪、`kind` 保留、损坏 JSON、`/clear` 删除基础与日志、启动恢复；
 - 上下文回退：真实用户消息识别（旧历史 `Local ...` 观察不可回退）、`count`/绝对 `index` 校验、待执行/问题清空、持久化截断、后台任务运行期间拒绝；
 - 多后台任务：`BackgroundPool` 的 worker 线程、最多并发数/排队、`queued/running/ready/error`、单任务停止/全部停止、编号/备注/耗时/`summary_lines`、结果按 id 提交/丢弃、`background_max_records` 修剪且不丢 ready、多任务持久化与重启后 active→error、降低 `background_max_records` 时保留 ready/只裁剪非 ready、`id@ticks` token 去重、原任务摘要和 `turns` 恢复；前台运行与后台运行模式分离、运行期间允许对话/新代码/前台执行、维护操作 409、待执行项/问题阻止自动继续、`turn_busy` 与 `busy` 分离；AUTO 模式设备主线程自动继续、手动模式保留继续/丢弃、`auto_continue_seq` 网页历史同步、`__background list|status|stop|note|discard` 与 Web 端点；无限超时 `0`/`infinite` 仅后台允许；
 - 执行并发：共享 `ExecutionRuntime` 按线程路由 `time.sleep*`/`print`/嵌套 `__harness_check`，worker 输出隔离、不调用 `os.dupterm`、最后一个执行结束后恢复全局钩子；两个 worker 与前台同时运行；`__harness_check` 嵌套 `exec(..., 独立 globals)` 仍可协作停止；
@@ -194,7 +194,7 @@ api_retry_jitter_pct     默认 25，0–25% 随机抖动
 上下文压缩位于 `agent.py`：
 
 - `estimate_tokens()` 是近似值，不追求与供应商 tokenizer 一致；它使用 `len(text.encode("utf-8"))` 在 C 层估算，3 字节中文按 1 字符/token，2/4 字节字符做近似。不要退回逐字符 Python 循环：6 万字符历史会让状态轮询和请求准备各耗时数秒；
-- `_maybe_auto_compact()` 在请求前检查 `auto_compact_tokens`，同时检查 `history_messages`/`history_chars` 与持久化窗口 `conversation_max_chars` 的压力；消息触发器会为一次 `max_tool_calls` 回合预留消息数，避免回合提交后 `_trim_history()` 先裁掉未摘要历史；
+- `_maybe_auto_compact()` 在请求前检查 `auto_compact_tokens`，同时检查实时上限 `history_messages`/`history_chars` 的压力；消息触发器会为一次 `max_tool_calls` 回合预留消息数，避免回合提交后 `_trim_history()` 先裁掉未摘要历史。持久化窗口 `conversation_max_chars` 只决定崩溃恢复快照的大小，**不得**触发压缩；写盘成本实测 200K JSON 约 8 秒、900K 约 34 秒；
 - `_build_messages()` 因预算丢弃历史时只影响本次请求的本地副本，必须通过 `last_omitted_messages` 和 notice 报告；`_trim_history()` 是最后的安全网，丢消息时必须累加 `trimmed_messages` 并报告，不能静默；
 - `_compact_history()` 通过 `_summary_request()` 调用流式 `llm.complete_stream(..., thinking_level="disabled", allow_truncated=True, timeout=summary_timeout)`；`stream=false` 时回退到 `llm.complete`。它从最旧消息开始，按 `summary_input_chars`（默认 120000）切成最多 `compact_chunk_limit`（默认 4）个片段，每片与运行中的摘要合并；只删除已完整进入摘要的最旧前缀，未覆盖的消息保留，绝不先删后摘要；
 - `_summary_line()`/`_summary_chunk()` 把 observation 截断到约 4K 字符（保留头尾），避免单条巨大工具输出挤掉用户目标；普通消息过长时写明截断标记；

@@ -392,7 +392,7 @@ class HttpClient:
             "Accept": "text/event-stream",
             "Accept-Encoding": "identity",
             "Connection": "close",
-            "User-Agent": "esp32-harness/0.4",
+            "User-Agent": "esp32-harness/0.5",
         }
         request_headers.update(headers or {})
         lines = ["POST %s HTTP/1.1" % path]
@@ -474,7 +474,7 @@ class HttpClient:
             "Accept": "application/json",
             "Accept-Encoding": "identity",
             "Connection": "keep-alive",
-            "User-Agent": "esp32-harness/0.4",
+            "User-Agent": "esp32-harness/0.5",
         }
         if method == "POST":
             request_headers["Content-Type"] = "application/json"

@@ -37,7 +37,7 @@
 - 关闭验证会暴露 API Key、对话和代码给中间人；
 - API Key、Wi-Fi 密码和 MCP Header 值不会由 `/status`、`/api/status`、`/api/config` 或 `/api/mcp` 输出，也不进入 Git；
 - 设备上的 `/secrets.json` 和 `/mcp.json` 是明文文件，串口或物理访问可读取；`/mcp.json` 可能包含 GitHub PAT、MCP Token 等；
-- `/state/conversation.json` 保存已提交对话、摘要和消息类型标记，可能包含用户粘贴的敏感文本；`/state/background.json` 在后台结果继续前短暂保存有界执行输出。两者默认开启，可在“设置 → Harness 行为”关闭持久化，`/clear` 删除；
+- `/state/conversation.json` 及其 `.log` 追加日志保存已提交对话、摘要和消息类型标记，可能包含用户粘贴的敏感文本；`/state/background.json` 在后台结果继续前短暂保存有界执行输出。两者默认开启，可在“设置 → Harness 行为”关闭持久化，`/clear` 删除；
 - 用户粘贴到自然语言或 `/history` 的秘密不会被自动脱敏；
 - `show_thinking` 默认 `true`，reasoning 文本会输出到串口，其中可能包含用户信息或中间推理，注意串口日志的保存和分享；可用 `/thinking show off` 关闭；
 - thinking 级别越高，请求延迟和费用越高；流式响应头等待取 `stream_header_timeout`（默认 300 秒）与 thinking 预算的较大值；首段正文前另有 `stream_first_token_timeout`（默认 600 秒），正文开始后按字节空闲 `stream_idle_timeout`（默认 300 秒）和事件空闲 `stream_event_idle_timeout`（默认 300 秒）控制，持续 token 会刷新计时，但长请求期间串口和网页仍可能长时间等待；超时重试保持用户当前 thinking 等级，不会为了尽快成功而降级，因此仍可能多次以高等级重试并产生费用；已经输出正文后的超时不会自动重试。重试耗尽、工具/回合上限或用户取消导致回合停止时，Harness 会把本轮已有的用户消息、工具结果和一条“本轮未完成”说明写入持久对话；这些内容可能包含敏感信息。空正文、截断、超时和首字/最大间隔会作为模型结果元数据打印。
@@ -66,7 +66,7 @@
 
 ## 会话和连接
 
-- 会话历史默认持久化到 `/state/conversation.json`，每次请求仍完整重发消息；网页登录会话本身只保存在 RAM；
+- 会话历史默认持久化到 `/state/conversation.json` 快照及其 `.log` 追加日志，每次请求仍完整重发消息；网页登录会话本身只保存在 RAM；
 - 不依赖长连接；HTTP/TLS 连接可以按请求复用或重新建立；
 - 没有后台心跳、写前日志或云端 worker 自动重启；
 - 经典 ESP32 的 TLS 预热、session worker 和恢复重启逻辑已移除；

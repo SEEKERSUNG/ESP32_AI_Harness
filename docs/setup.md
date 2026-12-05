@@ -184,7 +184,7 @@ Model:    deepseek-v4.1-flash
 CA:       /ca.pem
 ```
 
-`/model` 中填写以上值即可（API format 保持 `openai`）。Harness 会为每个会话生成稳定的 `x-opencode-session: ses_...` 请求头，并发送 `esp32-harness/0.4` User-Agent；`/clear` 会轮换会话 ID。OpenCode 的免费模型仅限 OpenCode 客户端，其他客户端需使用付费模型或 Go 套餐。
+`/model` 中填写以上值即可（API format 保持 `openai`）。Harness 会为每个会话生成稳定的 `x-opencode-session: ses_...` 请求头，并发送 `esp32-harness/0.5` User-Agent；`/clear` 会轮换会话 ID。OpenCode 的免费模型仅限 OpenCode 客户端，其他客户端需使用付费模型或 Go 套餐。
 
 Anthropic Messages 配置：
 

@@ -5246,12 +5246,13 @@ class Agent:
             # the gap is real instead of letting it assume the restored window
             # is the whole conversation.
             label = "message" if dropped == 1 else "messages"
-            verb = "was" if dropped == 1 else "were"
+            verb = "is" if dropped == 1 else "are"
             note = (
-                "[Session note: %s earlier %s %s not stored in the "
-                "bounded conversation file before the last restart. Older "
-                "context may be incomplete; treat the summary and the session "
-                "anchor as the reliable background.]" % (dropped, label, verb)
+                "[Session note: %s earlier %s %s missing from the restored "
+                "conversation snapshot because the saved window is bounded. "
+                "Older context may be incomplete; treat the summary and the "
+                "session anchor as the reliable background.]"
+                % (dropped, label, verb)
             )
             self.summary = (note + "\n\n" + self.summary) if self.summary else note
         self.original_request = state.get("original_request") or ""
@@ -5428,7 +5429,7 @@ class Agent:
                 pass
 
     def _trim_history(self):
-        max_messages = self.config.get("history_messages", 400)
+        max_messages = self.config.get("history_messages", 2000)
         max_chars = self.config.get("history_chars", 900000)
         context_tokens = self.config.get("context_tokens", 200000)
         preserve = min(4, max_messages)
@@ -5518,20 +5519,15 @@ class Agent:
             threshold = 150000
         if threshold > context_limit:
             threshold = context_limit
-        max_messages = self._int_config("history_messages", 400)
+        max_messages = self._int_config("history_messages", 2000)
         max_chars = self._int_config("history_chars", 900000)
-        if self.config.get("persist_conversation", True):
-            # Keep the live, not-yet-summarized window inside the persisted
-            # snapshot. Otherwise a reboot silently loses the middle of a long
-            # conversation even though the model had it a moment earlier.
-            persisted_chars = self._int_config(
-                "conversation_max_chars", 200000)
-            if persisted_chars >= 4096:
-                max_chars = min(max_chars, persisted_chars)
-            persisted_messages = self._int_config(
-                "conversation_max_messages", 400)
-            if persisted_messages >= 8:
-                max_messages = min(max_messages, persisted_messages)
+        # The persisted conversation file is a bounded crash-recovery snapshot,
+        # not the live context. It must not trigger compaction: on this board a
+        # 200K JSON write takes several seconds and a 900K write tens of
+        # seconds, so mirroring the live window would stall every commit.
+        # Compaction is driven only by the token budget and the live hard
+        # limits below; a bounded snapshot records dropped_messages for the
+        # restore note.
         # Reserve room for one full tool-call turn. Native calls need about
         # one assistant + one tool message per call; the textual fallback
         # needs two. Without this reserve, a 128-call turn can push history

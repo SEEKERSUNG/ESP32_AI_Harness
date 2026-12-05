@@ -43,7 +43,7 @@
 - **双控制台**：串口 `esp32>` 自然语言任务和 `/` 命令；设备内置 Web 控制台，可登录对话（输入框直接执行 `/` 命令）、停止流式回答、查看历史和文件、浏览 Skill、修改 Wi-Fi/模型/API Key/CA/管理密码和恢复出厂设置。对话按事件拆成独立紧凑气泡，不再把所有内容塞进一个卡片。网页支持简中/English 切换并记住选择，顶部栏提供 GitHub 仓库入口。
 - **AP 配网**：首次使用或 Wi-Fi 连接失败时自动开启 WPA2 AP（`ESP32-Harness-XXXX` / `esp32setup`），手机或电脑连接后即可设置 Wi-Fi、模型和管理密码。
 - **流式响应**：默认 SSE 流式，reasoning 和正文实时输出；思考级别为关闭/Low/High/Max，默认 High 并持久化。`show_thinking` 默认开启，可用 `/thinking show off` 隐藏。
-- **上下文持久化与回退**：已提交对话、压缩摘要和首个用户请求锚点原子写入 `/state/conversation.json`，复位后自动恢复；压缩不会让模型忘记最初的任务目标，`/clear` 才会重置锚点。`/undo [N]`（别名 `/rewind`）和网页回退只删除对话上下文，不回滚设备副作用。
+- **上下文持久化与回退**：已提交对话、压缩摘要和首个用户请求锚点保存在 `/state/conversation.json` 基础快照中，新消息追加到同目录的 `.log` 日志，避免每个回合重写整份 JSON；复位后先读快照再重放日志。压缩不会让模型忘记最初的任务目标，`/clear` 才会重置锚点。`/undo [N]`（别名 `/rewind`）和网页回退只删除对话上下文，不回滚设备副作用。
 
 **模型与工具**
 
@@ -209,7 +209,7 @@ API key:    sk-ant-...
 CA:         /ca.pem
 ```
 
-OpenAI 兼容路径和 Anthropic 路径都会发送稳定的 `x-opencode-session: ses_...` 会话头（兼容 OpenCode Go 等网关），并发送 `esp32-harness/0.4` User-Agent；`/clear` 时轮换会话 ID。
+OpenAI 兼容路径和 Anthropic 路径都会发送稳定的 `x-opencode-session: ses_...` 会话头（兼容 OpenCode Go 等网关），并发送 `esp32-harness/0.5` User-Agent；`/clear` 时轮换会话 ID。
 
 部署器会自动安装 `certs/ca-bundle.pem`（Mozilla 全量公共根证书）到 `/ca.pem`，因此更换 API 地址或访问多个公共 HTTPS 服务时通常无需重新配置。**不想自定义 CA 时保持原样即可**：无需在 Web 或串口重复上传；保持当前路径和 TLS 验证开启。Web 将自定义 CA 放在默认收起的“高级”区域，检测不到 CA 文件时才自动展开提醒。私有 CA、企业内网或自建 API 仍需按 [CA 证书说明](certs/README.md) 替换；完整部署会用公共 bundle 覆盖 `/ca.pem`，私有 CA 请在部署后重新安装。
 
@@ -276,7 +276,7 @@ URL:  http://192.168.4.1/
 /summary    # 查看当前摘要
 ```
 
-默认在约 150000 token 时自动压缩，`context_tokens` 为 200000；两者都可以在网页“设置 → Harness 行为”调整（压缩阈值必须小于上下文长度）。历史接近消息/字符硬上限或持久化窗口时也会提前触发压缩。压缩从最旧消息开始分片合并摘要，只删除已经进入摘要的消息，没覆盖到的旧消息继续保留；`/context` 会报告硬裁剪丢弃的条数。这些是设备端的近似预算，不是供应商 tokenizer 的精确计数。
+默认在约 150000 token 时自动压缩，`context_tokens` 为 200000；两者都可以在网页“设置 → Harness 行为”调整（压缩阈值必须小于上下文长度）。历史接近实时消息/字符上限时也会提前触发压缩；持久化快照大小不会反向触发压缩。压缩从最旧消息开始分片合并摘要，只删除已经进入摘要的消息，没覆盖到的旧消息继续保留；`/context` 会报告硬裁剪丢弃的条数。这些是设备端的近似预算，不是供应商 tokenizer 的精确计数。
 
 ## 常用命令
 
@@ -387,7 +387,7 @@ python tools/console_smoke.py --port COMx
 - **动态代码不是沙箱**：`/run` 和网页执行的代码拥有当前 MicroPython 进程权限，确认机制只用于避免误操作。
 - **Web 控制台是纯 HTTP**：只用于可信局域网，绝不端口映射到公网。管理密码、Cookie、对话和配置在局域网内可被嗅探。
 - **秘密保存在设备上**：`/secrets.json` 和 `/mcp.json` 是明文文件（MCP 的 Header 可能含 Token），串口或物理访问可读取；`/status`、`/api/status`、`/api/config` 和 `/api/mcp` 只返回 `_set` 布尔或 Header 名称。
-- **对话会落盘**：`/state/conversation.json` 保存已提交的对话和摘要，可能包含用户粘贴的敏感文本；`/state/background.json` 会保存最多 `background_max_records`（默认 8）条有界后台记录和输出，直到继续/丢弃。可在“设置 → Harness 行为”关闭持久化，`/clear` 和恢复出厂设置会删除。
+- **对话会落盘**：`/state/conversation.json` 及其 `.log` 追加快照保存已提交的对话和摘要，可能包含用户粘贴的敏感文本；`/state/background.json` 会保存最多 `background_max_records`（默认 8）条有界后台记录和输出，直到继续/丢弃。可在“设置 → Harness 行为”关闭持久化，`/clear` 和恢复出厂设置会删除。
 - **原生硬件直接可访问**：生成代码可以使用 `machine`/`neopixel` 操作真实引脚，错误接线、错误电压或误用 Flash/PSRAM、USB、控制台 UART、strapping 引脚可能损坏外设或导致设备无法正常启动；确认执行前请核对接线。
 - **自动模式默认关闭**：`auto_run` 需要显式开启和二次确认，会产生多次计费请求；MCP 的 `auto` 同样需要确认。
 - **超时不是硬沙箱**：`range()`、所有 `while` 条件、`time.sleep()` 和 `__harness_check()` 可协作停止；不调用任何钩子的 C/SPI 级阻塞、超长 `for` 迭代或单次迭代内的长时间阻塞仍可能由 30 秒看门狗复位。停止按钮只停止接收和后续回合，不能强制终止已经开始的 Python 执行。

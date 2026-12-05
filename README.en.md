@@ -43,7 +43,7 @@ A local MicroPython agent harness that runs entirely on an **ESP32-S3 N16R8 (16 
 - **Two consoles** — the serial `esp32>` prompt handles natural-language tasks and `/` commands. The built-in web console supports login, streaming chat, stop, `/` commands from the command page, history, Wi-Fi/model/API key/CA/admin-password changes and factory reset.
 - **AP provisioning** — on first use or Wi-Fi failure the board starts a WPA2 AP (`ESP32-Harness-XXXX` / `esp32setup`). Connect a phone or laptop to configure Wi-Fi, the model and the admin password.
 - **Streaming responses** — SSE streaming by default with live reasoning and content. Thinking levels are off/Low/High/Max; High is the default and is persisted. `show_thinking` is on by default and can be hidden with `/thinking show off`.
-- **Persistent context and rewind** — committed messages, compaction summaries and the first user request anchor are written atomically to `/state/conversation.json` and restored after reboot. Compaction does not make the model forget the original task goal; `/clear` resets the anchor. `/undo [N]` (alias `/rewind`) and the web rewind buttons remove conversation context only; they do not undo device side effects.
+- **Persistent context and rewind** — committed messages, compaction summaries and the first user request anchor live in the `/state/conversation.json` base snapshot; new messages are appended to a `.log` journal instead of rewriting the whole file every turn. On boot the snapshot and journal are replayed together. Compaction does not make the model forget the original task goal; `/clear` resets the anchor. `/undo [N]` (alias `/rewind`) and the web rewind buttons remove conversation context only; they do not undo device side effects.
 
 **Models and tools**
 
@@ -208,7 +208,7 @@ API key:    sk-ant-...
 CA:         /ca.pem
 ```
 
-Both OpenAI-compatible and Anthropic paths send a stable `x-opencode-session: ses_...` header (required by gateways such as OpenCode Go) and an `esp32-harness/0.4` User-Agent. `/clear` rotates the session ID.
+Both OpenAI-compatible and Anthropic paths send a stable `x-opencode-session: ses_...` header (required by gateways such as OpenCode Go) and an `esp32-harness/0.5` User-Agent. `/clear` rotates the session ID.
 
 The deployer automatically installs `certs/ca-bundle.pem` (the full Mozilla public root bundle) at `/ca.pem`, so changing API endpoints or using multiple public HTTPS services usually requires no CA changes. **If you do not need a custom CA, leave it as is**: there is no need to upload it again in the web UI or serial console. Keep the current path and TLS verification enabled. The web UI places custom CA settings in a collapsed “Advanced” section and only expands a warning when no CA file is present. Private CAs, enterprise networks and self-hosted APIs still require replacing it as described in [CA certificates](certs/README.md); a full deploy overwrites `/ca.pem` with the public bundle, so reinstall a private CA after deployment.
 
@@ -275,7 +275,7 @@ Context monitoring and compaction:
 /summary    # show the current summary
 ```
 
-Automatic compaction starts at about 150000 tokens; `context_tokens` is 200000. Both are configurable in Settings → Harness behavior (the threshold must stay below the context length). These are approximate on-device budgets, not a provider tokenizer's exact count.
+Automatic compaction starts at about 150000 tokens; `context_tokens` is 200000. Both are configurable in Settings → Harness behavior (the threshold must stay below the context length). Live message/character hard limits can also trigger compaction, but the bounded persistence snapshot never does; it only bounds crash recovery. Compaction summarizes the oldest messages in chunks and deletes only the prefix that was fully summarized. These are approximate on-device budgets, not a provider tokenizer's exact count.
 
 ## Common commands
 
@@ -388,7 +388,7 @@ See [Development, testing and debugging](docs/development.md) for the test matri
 - **Dynamic code is not a sandbox** — `/run` and web-triggered code have the full privileges of the MicroPython process. Confirmation reduces accidental execution; it is not a security boundary.
 - **The web console is plain HTTP** — use it only on a trusted LAN and never port-forward it to the public Internet. Admin passwords, cookies, conversations and configuration can be sniffed on the LAN.
 - **Secrets live on the device** — `/secrets.json` and `/mcp.json` are plaintext files (MCP headers may contain tokens) and can be read over serial or with physical access. `/status`, `/api/status`, `/api/config` and `/api/mcp` return only `_set` booleans or header names.
-- **Conversations are persisted** — `/state/conversation.json` stores committed messages and summaries that may contain sensitive user text. `/state/background.json` stores up to `background_max_records` (default 8) bounded background records and output until continued or discarded. Persistence can be disabled in the web settings; `/clear` and factory reset delete them.
+- **Conversations are persisted** — `/state/conversation.json` and its `.log` journal store committed messages and summaries that may contain sensitive user text. `/state/background.json` stores up to `background_max_records` (default 8) bounded background records and output until continued or discarded. Persistence can be disabled in the web settings; `/clear` and factory reset delete the snapshot and journal.
 - **Native hardware is directly accessible** — generated code can drive real pins with `machine`/`neopixel`. Wrong wiring, voltage or use of flash/PSRAM, USB, console UART or strapping pins can damage peripherals or prevent the board from booting normally; verify the wiring before confirming execution.
 - **Auto-run is off by default** — `auto_run` requires an explicit opt-in and confirmation and can cause multiple billed requests; MCP `auto` requires confirmation as well.
 - **Timeouts are not a hard sandbox** — `range()`, every `while` condition, `time.sleep()` and `__harness_check()` can stop cooperatively. C/SPI-level blocking calls, very long `for` iterations, or one iteration that blocks for many seconds may still be reset by the 30-second watchdog. The Stop button stops receiving and subsequent turns; it cannot force-kill Python code that has already started.

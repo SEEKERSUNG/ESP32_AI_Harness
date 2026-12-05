@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-12-05
 
 ### Added
 
+- 上下文持久化改为“基础快照 + 追加日志”：正常回合只把新增消息追加到 `<conversation>.log`，不再每次重写整份 JSON；基础文件只在压缩、回退、裁剪、摘要/锚点变化或日志达到 64K/64 条预算时重写。每条日志带递增 `seq`，加载时先读基础快照再重放新记录，基础重写后的 `seq` 水位线避免重复；断电留下的半条记录会被忽略并强制下一次重写。实测基础重写 200K 约 8 秒、900K 约 34 秒，追加小记录只需毫秒级；
+- 自动压缩触发条件扩展：除 `auto_compact_tokens` 外，历史接近实时 `history_messages`（默认 2000）/`history_chars`（默认 900000）时也会触发；持久化快照大小不再参与触发，避免 200K 的恢复窗口把 1M 上下文/768K 压缩阈值变得没有意义；
+- 分片合并摘要：从最旧消息开始按 `summary_input_chars` 切片（最多 `compact_chunk_limit` 片），每片与已有摘要合并，只删除已完整进入摘要的最旧前缀；分片失败或取消时未摘要消息继续保留，observation 在摘要输入中截断到约 4K 字符；
+- 硬裁剪可见性：`_build_messages`/`_trim_history` 丢弃未摘要消息时通过 notice、`/context`、串口 `/status` 和网页状态报告数量；持久化基础文件记录 `dropped_messages`，恢复时作为 session note 注入摘要，明确说明快照不完整；
 - 网页对话 Markdown 渲染：assistant 正文现在支持标题、粗体/斜体、删除线、行内代码、无序/有序列表、引用、分隔线、链接和管道表格，代码围栏仍渲染为可折叠代码卡，并嵌入同一条 assistant 气泡内部，不会把前后正文拆成多个气泡。模型文本先做 HTML 转义再解析 Markdown，链接只允许 `http(s)`、`mailto` 和站内路径；流式增量按约 24ms 合并重绘，避免每个 token 重建 DOM；
 - Anthropic Messages 协议加固：`AnthropicClient` 现在始终走 SSE（`complete()` 也内部流式），避免长回答期间阻塞 TLS 读取触发看门狗；`tool_use` 的 `input_json_delta` 只在 `content_block_stop` 后解析，零参数工具按 `{}` 处理；`stop_reason=max_tokens` 时不再返回/执行半截工具调用；同批工具结果合并为一条 user 消息、`tool_result` 排在文本前、失败/超时带 `is_error`、空输出写成 `(no output)`，工具调用与结果之间的事件文本并入同一消息；扩展思考的 text/`thinking`/`redacted_thinking`/`tool_use` 块按原始顺序随原生工具调用原样回传（thinking 带 `signature`）；新增 `prompt_cache`（默认开启）在 system 末尾和最近 `tool_result` 末尾打两个 `ephemeral` 断点，DeepSeek Anthropic 端点自动跳过；`usage` 的输入/输出/缓存读写 token 会显示在串口模型结果、网页模型事件和 `/api/status.model.usage`；未闭合代码围栏的错误现在带围栏序号、起始行号、语言、扫描字符数和 `max_tokens` 截断提示；上下文达到 `context_tokens` 的 90% 且未开启自动压缩时会提前提示开新会话或 `/clear`；
 - 可自定义上下文长度与自动压缩阈值：网页“设置 → Harness 行为”新增 `context_tokens`（1024–2000000，默认 200000）、`auto_compact` 开关和 `auto_compact_tokens`（默认 150000，必须小于上下文长度）。`/api/config` 返回并校验这三个值，`/context` 和状态页继续使用新的上限/阈值；自动压缩仍然在每次请求前按 `auto_compact_tokens` 估算触发；
@@ -39,6 +43,11 @@
 
 ### Fixed
 
+- 长对话早期上下文会先被硬裁剪而不是先压缩：旧逻辑只在 token 达到 `auto_compact_tokens` 时压缩，但 `history_messages`（原 200）或持久化窗口会先静默 `pop(0)` 旧消息。现在消息触发为一次最大工具调用回合预留条数，且持久化快照不再触发压缩；`_build_messages`/`_trim_history` 丢消息时必须报告数量；
+- 压缩会删除没有进入摘要的消息：旧 `_summary_transcript` 从最新消息反向填充 120K 字符窗口，窗口外的旧消息被直接删除。现在从最旧消息开始分片摘要、每片合并旧摘要，只删除已完整覆盖的前缀；分片失败/取消保留未覆盖消息；
+- 旧持久化只保存 120 条/200K 字符且静默丢弃：现在基础快照默认 400 条，记录 `dropped_messages` 并在恢复时告知模型；正常回合改用追加日志，避免每次提交重写整份 JSON；
+- 网页 `/compact` 的摘要/进度输出被送到串口而不是 HTTP 响应：`run_on_main` 现在接受并传递 UI sink，主线程执行 `Application.command()` 时把 web 的 `CommandCaptureSink` 绑定到主线程，返回后恢复原 sink；`/api/command {"line":"/compact"}` 现在返回完整的压缩摘要文本；
+- 追加日志尾部若缺少换行，下一次追加会与上一条记录粘连：加载时保留可解析的最后一条记录但标记日志损坏，强制下一次基础重写；追加改为一次写入 `line + "\n"`；
 - 后台任务运行时网页设置被错误地拒绝：`begin_operation("web-config")` 与后台任务互斥，导致对话空闲但后台代码仍运行时，修改模型、thinking、上下文等设置返回 `Device is busy`。现在允许 `web-config` 与后台任务并行（只影响后续模型回合），模型配置变更会重建模型客户端；Wi-Fi、CA、回退、`/clear`、`/repl` 和恢复出厂设置仍被拒绝；
 - 会话锚点可能被上下文测试问题污染：如果锚点为空时第一条用户消息是“压缩后还记不记得我一开始让你干什么”这类元问题，它会被当成原始任务，后续压缩继续保留错误锚点。现在 `ask()` 不把这类问题设为锚点，恢复/压缩时优先从历史中最早的真实用户消息或摘要的“用户目标”重建；新增 `/anchor`、`/anchor reset` 和 `/anchor set TEXT`，`/summary` 同时显示当前锚点，便于人工修正；
 - 网页“压缩上下文”缺少反馈且会阻塞网页线程：按钮在摘要请求期间现在显示“压缩中…”，禁用输入框、发送按钮和相关操作按钮，状态栏和聊天气泡提示“正在压缩上下文”；完成后刷新历史并回到正常状态。网页 `/compact` 改由主线程执行，避免在 web 线程做模型请求时不喂看门狗、也避免与共享 HTTP/TLS 状态竞争；
@@ -104,6 +113,9 @@
 
 ### Changed
 
+- 版本升至 `0.5.0`，User-Agent/MCP 客户端版本更新为 `esp32-harness/0.5`；
+- `history_messages` 默认 200/400 → 2000，`conversation_max_messages` 默认 120 → 400；旧配置中的 200/400 和 120 会自动迁移，显式自定义值保留；
+- 持久化基础快照仍是 200K 字符/400 条的有界崩溃恢复窗口，不限制实时上下文；需要更大恢复窗口时可自行调高 `conversation_max_chars`，但写盘时间会线性增加；
 - 网页后台任务不再插入聊天气泡，统一放入新的底部“任务”标签页；该页同时提供定时任务管理，后台任务的结构化输出抽屉和继续/停止/丢弃操作保持不变；
 - 文档索引、README、命令、架构、Web、安全、开发和 AGENTS 说明补充定时任务、`__schedule`、`__time` 写时间/时区和任务页；主机测试增加到 586 项；
 - `__ask` 选项上限从 4 提高到 8，问题总文本上限从 1600 提高到 2400；

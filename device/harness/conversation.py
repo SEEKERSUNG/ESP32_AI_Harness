@@ -5,6 +5,7 @@ request anchor are stored. Pending generated code is handled separately by
 recovery.py and is never auto-run.
 """
 
+import json
 import os
 
 from .config import ConfigError, join_path, read_json, remove_file, write_json
@@ -15,6 +16,23 @@ DEFAULT_BACKGROUND_PATH = "/state/background.json"
 
 
 class ConversationStore:
+    """Bounded base snapshot plus an append-only journal.
+
+    Rewriting the whole JSON after every model response is expensive on this
+    board (about 8 s for 200K characters and 34 s for 900K). Normal turns
+    append only the new suffix to ``<conversation>.log``; the base JSON is
+    rewritten only when the history changes shape (compaction, rewind or a
+    trim), when the journal reaches its size/record budget, or when the
+    previous append failed. On load the base is parsed first, then journal
+    records newer than the base sequence are replayed. The snapshot is a
+    crash-recovery window, not the live context, so it never drives
+    compaction.
+    """
+
+    JOURNAL_CHARS = 65536
+    JOURNAL_RECORDS = 64
+    JOURNAL_SUFFIX = ".log"
+
     def __init__(self, root="/", config=None):
         self.config = config
         self.enabled = True
@@ -37,10 +55,23 @@ class ConversationStore:
         self.max_chars = max(4096, min(self.max_chars, 900000))
         self.max_messages = max(4, min(self.max_messages, 1000))
         self.path = join_path(root, path.lstrip("/"))
+        self.log_path = self.path + self.JOURNAL_SUFFIX
+        self.journal_chars_limit = self.JOURNAL_CHARS
+        self.journal_records_limit = self.JOURNAL_RECORDS
         self.last_error = ""
         self.last_messages = 0
         self.last_chars = 0
         self.last_dropped_messages = 0
+        self._seq = 0
+        self._saved_live_end = None
+        self._saved_first = None
+        self._saved_middle = None
+        self._saved_last = None
+        self._saved_summary = None
+        self._saved_anchor = None
+        self._journal_chars = 0
+        self._journal_records = 0
+        self._journal_broken = False
 
     def load(self):
         if not self.enabled:
@@ -57,22 +88,9 @@ class ConversationStore:
             return None
         messages = []
         for item in raw_messages:
-            if not isinstance(item, dict):
-                continue
-            role = item.get("role")
-            content = item.get("content")
-            if role not in ("user", "assistant") or not isinstance(content, str):
-                continue
-            if not content:
-                continue
-            message = {"role": role, "content": content}
-            kind = item.get("kind")
-            if kind in ("user", "assistant", "observation"):
-                message["kind"] = kind
-            reasoning = item.get("reasoning")
-            if role == "assistant" and isinstance(reasoning, str) and reasoning:
-                message["reasoning"] = reasoning[:4096]
-            messages.append(message)
+            stored = self._stored(item)
+            if stored is not None:
+                messages.append(stored)
         summary = data.get("summary", "")
         if not isinstance(summary, str):
             summary = ""
@@ -84,11 +102,75 @@ class ConversationStore:
             recorded_dropped = int(data.get("dropped_messages", 0) or 0)
         except (TypeError, ValueError):
             recorded_dropped = 0
+        try:
+            base_seq = int(data.get("seq", 0) or 0)
+        except (TypeError, ValueError):
+            base_seq = 0
+        seq = base_seq
+        journal_records = 0
+        journal_broken = False
+        try:
+            with open(self.log_path, "r") as handle:
+                journal_text = handle.read()
+        except OSError:
+            journal_text = ""
+        if journal_text and not journal_text.endswith("\n"):
+            # A valid last record without a newline would be concatenated with
+            # the next append. Keep it for this load, but force a base rewrite.
+            journal_broken = True
+        for line in journal_text.split("\n"):
+            text = line.strip()
+            if not text:
+                continue
+            journal_records += 1
+            try:
+                record = json.loads(text)
+            except Exception:
+                journal_broken = True
+                continue
+            if not isinstance(record, dict):
+                journal_broken = True
+                continue
+            try:
+                record_seq = int(record.get("seq", 0) or 0)
+            except (TypeError, ValueError):
+                record_seq = 0
+            if record_seq <= base_seq:
+                continue
+            raw = record.get("messages")
+            if isinstance(raw, list):
+                for item in raw:
+                    stored = self._stored(item)
+                    if stored is not None:
+                        messages.append(stored)
+            record_summary = record.get("summary")
+            if isinstance(record_summary, str):
+                summary = record_summary
+            record_anchor = record.get("original_request")
+            if isinstance(record_anchor, str):
+                original_request = record_anchor[:4096]
+            if record_seq > seq:
+                seq = record_seq
+        try:
+            journal_chars = os.stat(self.log_path)[6]
+        except OSError:
+            journal_chars = 0
         messages = self._bounded(messages)
         dropped = max(0, recorded_dropped) + self.last_dropped_messages
         self.last_dropped_messages = dropped
         self.last_messages = len(messages)
         self.last_chars = self._chars(messages)
+        self._seq = seq
+        self._saved_live_end = len(messages)
+        self._saved_first = self._identity(messages[0]) if messages else None
+        self._saved_middle = (
+            self._identity(messages[len(messages) // 2]) if messages else None)
+        self._saved_last = self._identity(messages[-1]) if messages else None
+        self._saved_summary = summary
+        self._saved_anchor = original_request
+        self._journal_chars = journal_chars
+        self._journal_records = journal_records
+        self._journal_broken = journal_broken
         return {
             "messages": messages,
             "summary": summary,
@@ -100,13 +182,164 @@ class ConversationStore:
     def save(self, messages, summary="", original_request=""):
         if not self.enabled:
             return False
-        bounded = self._bounded(messages)
         if not isinstance(summary, str):
             summary = ""
         if not isinstance(original_request, str):
             original_request = ""
+        original_request = original_request[:4096]
+        if self._can_append(messages):
+            return self._append(messages, summary, original_request)
+        return self._rewrite(messages, summary, original_request)
+
+    def clear(self):
+        remove_file(self.path)
+        remove_file(self.log_path)
+        self.last_messages = 0
+        self.last_chars = 0
+        self.last_dropped_messages = 0
+        self.last_error = ""
+        self._seq = 0
+        self._saved_live_end = None
+        self._saved_first = None
+        self._saved_middle = None
+        self._saved_last = None
+        self._saved_summary = None
+        self._saved_anchor = None
+        self._journal_chars = 0
+        self._journal_records = 0
+        self._journal_broken = False
+
+    def exists(self):
+        try:
+            os.stat(self.path)
+            return True
+        except OSError:
+            return False
+
+    def status(self):
+        journal_exists = False
+        try:
+            os.stat(self.log_path)
+            journal_exists = True
+        except OSError:
+            pass
+        return {
+            "enabled": self.enabled,
+            "path": self.path,
+            "exists": self.exists(),
+            "messages": self.last_messages,
+            "chars": self.last_chars,
+            "dropped_messages": self.last_dropped_messages,
+            "journal_exists": journal_exists,
+            "journal_chars": self._journal_chars,
+            "journal_records": self._journal_records,
+        }
+
+    @staticmethod
+    def _identity(message):
+        if not isinstance(message, dict):
+            return None
+        role = message.get("role")
+        content = message.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            return None
+        return (role, content)
+
+    @staticmethod
+    def _stored(message):
+        if not isinstance(message, dict):
+            return None
+        role = message.get("role")
+        content = message.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            return None
+        if not content:
+            return None
+        stored = {"role": role, "content": content}
+        kind = message.get("kind")
+        if kind in ("user", "assistant", "observation"):
+            stored["kind"] = kind
+        reasoning = message.get("reasoning")
+        if role == "assistant" and isinstance(reasoning, str) and reasoning:
+            stored["reasoning"] = reasoning[:4096]
+        return stored
+
+    def _can_append(self, messages):
+        if self._journal_broken:
+            return False
+        end = self._saved_live_end
+        if end is None or end <= 0 or len(messages) < end:
+            return False
+        if self._saved_first != self._identity(messages[0]):
+            return False
+        if end >= 3 and self._saved_middle != self._identity(messages[end // 2]):
+            return False
+        return self._saved_last == self._identity(messages[end - 1])
+
+    def _append(self, messages, summary, original_request):
+        end = self._saved_live_end
+        new_messages = []
+        new_chars = 0
+        for message in messages[end:]:
+            stored = self._stored(message)
+            if stored is None:
+                continue
+            new_messages.append(stored)
+            new_chars += len(stored.get("content", ""))
+            new_chars += len(stored.get("reasoning", ""))
+        summary_changed = summary != self._saved_summary
+        anchor_changed = original_request != self._saved_anchor
+        if not new_messages and not summary_changed and not anchor_changed:
+            return True
+        seq = self._seq + 1
+        record = {"seq": seq}
+        if new_messages:
+            record["messages"] = new_messages
+        if summary_changed:
+            record["summary"] = summary
+        if anchor_changed:
+            record["original_request"] = original_request
+        try:
+            line = json.dumps(record)
+            line_size = len(line.encode("utf-8")) + 1
+        except Exception as exc:
+            self.last_error = str(exc)
+            raise
+        if (self._journal_chars + line_size > self.journal_chars_limit
+                or self._journal_records >= self.journal_records_limit):
+            return self._rewrite(messages, summary, original_request)
+        self._ensure_directory()
+        try:
+            with open(self.log_path, "a") as handle:
+                handle.write(line + "\n")
+        except Exception:
+            # The on-disk journal may now end in a partial record. Force the
+            # next save to rewrite the base instead of appending after it.
+            self._journal_broken = True
+            raise
+        self._seq = seq
+        self._saved_live_end = len(messages)
+        self._saved_first = self._identity(messages[0])
+        self._saved_middle = self._identity(messages[len(messages) // 2])
+        self._saved_last = self._identity(messages[-1])
+        self._saved_summary = summary
+        self._saved_anchor = original_request
+        try:
+            self._journal_chars = os.stat(self.log_path)[6]
+        except OSError:
+            self._journal_chars += line_size
+        self._journal_records += 1
+        self.last_messages += len(new_messages)
+        self.last_chars += new_chars
+        self.last_error = ""
+        return True
+
+    def _rewrite(self, messages, summary, original_request):
+        previous_dropped = self.last_dropped_messages
+        bounded = self._bounded(messages)
         payload = {
-            "version": 1,
+            "version": 2,
+            "seq": self._seq,
             "saved_at": self._now(),
             "summary": summary,
             "original_request": original_request[:4096],
@@ -117,35 +350,29 @@ class ConversationStore:
         try:
             write_json(self.path, payload)
         except Exception:
+            self.last_dropped_messages = previous_dropped
             raise
+        remove_file(self.log_path)
+        self._saved_live_end = len(messages)
+        self._saved_first = self._identity(messages[0]) if messages else None
+        self._saved_middle = (
+            self._identity(messages[len(messages) // 2]) if messages else None)
+        self._saved_last = self._identity(messages[-1]) if messages else None
+        self._saved_summary = summary
+        self._saved_anchor = original_request[:4096]
+        self._journal_chars = 0
+        self._journal_records = 0
+        self._journal_broken = False
+        # remove_file ignores errors; the sequence watermark still makes any
+        # leftover journal records harmless.
+        try:
+            self._journal_chars = os.stat(self.log_path)[6]
+        except OSError:
+            pass
         self.last_error = ""
         self.last_messages = len(bounded)
         self.last_chars = self._chars(bounded)
         return True
-
-    def clear(self):
-        remove_file(self.path)
-        self.last_messages = 0
-        self.last_chars = 0
-        self.last_dropped_messages = 0
-        self.last_error = ""
-
-    def exists(self):
-        try:
-            os.stat(self.path)
-            return True
-        except OSError:
-            return False
-
-    def status(self):
-        return {
-            "enabled": self.enabled,
-            "path": self.path,
-            "exists": self.exists(),
-            "messages": self.last_messages,
-            "chars": self.last_chars,
-            "dropped_messages": self.last_dropped_messages,
-        }
 
     def _bounded(self, messages):
         selected = []
@@ -158,6 +385,8 @@ class ConversationStore:
             role = message.get("role")
             content = message.get("content")
             if role not in ("user", "assistant") or not isinstance(content, str):
+                continue
+            if not content:
                 continue
             if budget_full or len(selected) >= self.max_messages:
                 dropped += 1
