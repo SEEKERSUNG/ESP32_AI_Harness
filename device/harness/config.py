@@ -57,8 +57,6 @@ DEFAULTS = {
     "skill_list_limit": 50,
     "workspace_read_limit": 131072,
     "workspace_list_limit": 100,
-    "memory_char_limit": 8192,
-    "memory_append_limit": 2048,
     "search_enabled": True,
     "search_provider": "auto",
     "http_tool_enabled": True,
@@ -258,7 +256,6 @@ class Config:
             ("max_turns", 32, 64),
             ("max_tool_calls", 16, 128),
             ("max_tool_calls", 64, 128),
-            ("memory_append_limit", 512, 2048),
             ("workspace_read_limit", 16384, 131072),
             # The old 200/400-message live window could be exhausted long
             # before a large token budget. 2000 lets the configured token and
@@ -281,7 +278,8 @@ class Config:
         # Workspace storage quotas were removed. Keep only workspace_read_limit
         # (one response/page) and workspace_list_limit (one directory view).
         for key in ("workspace_file_limit", "workspace_total_limit",
-                    "workspace_files_limit"):
+                    "workspace_files_limit", "memory_char_limit",
+                    "memory_append_limit"):
             if self.values.pop(key, None) is not None:
                 legacy_config = True
         for key in ("auto_save_tools", "tools_in_prompt",

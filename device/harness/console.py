@@ -3443,7 +3443,7 @@ class Application:
             self.config.get("auto_run", False),
         ))
         memory = self.memory.bundle()
-        self.ui.line("Memory: %s/%s chars" % (memory["chars"], memory["limit"]))
+        self.ui.line("Memory: %s chars" % memory["chars"])
         search = self.agent.search_status()
         provider = search["configured"]
         if search["effective"] != provider:
@@ -3652,9 +3652,7 @@ class Application:
     def memory_command(self, args):
         if not args:
             bundle = self.memory.bundle()
-            self.ui.line("MEMORY.md: %s/%s chars%s" % (
-                bundle["chars"], bundle["limit"],
-                " (truncated)" if bundle["truncated"] else ""))
+            self.ui.line("MEMORY.md: %s chars" % bundle["chars"])
             self.ui.line(bundle["content"])
             return
         action = args[0].lower()

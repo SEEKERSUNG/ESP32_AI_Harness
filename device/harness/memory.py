@@ -20,20 +20,6 @@ class MemoryStore:
         except OSError:
             write_text(self.path, TEMPLATE)
 
-    def limit(self):
-        value = self.config.get("memory_char_limit", 8192) if self.config is not None else 8192
-        try:
-            return max(256, int(value))
-        except (TypeError, ValueError):
-            return 8192
-
-    def append_limit(self):
-        value = self.config.get("memory_append_limit", 2048) if self.config is not None else 2048
-        try:
-            return max(32, int(value))
-        except (TypeError, ValueError):
-            return 2048
-
     def load(self):
         try:
             text = read_text(self.path)
@@ -43,25 +29,17 @@ class MemoryStore:
 
     def bundle(self):
         text = self.load()
-        limit = self.limit()
-        truncated = len(text) > limit
         return {
-            "content": text[:limit],
+            "content": text,
             "chars": len(text),
-            "truncated": truncated,
-            "limit": limit,
         }
 
     def append(self, text):
         text = str(text or "").strip()
         if not text:
             raise MemoryError("Memory append is empty")
-        if len(text) > self.append_limit():
-            raise MemoryError("Memory append exceeds %s characters" % self.append_limit())
         current = self.load()
         original_len = len(current)
-        if len(current) + len(text) + 1 > self.limit():
-            raise MemoryError("Memory exceeds %s characters" % self.limit())
         if not current.endswith("\n"):
             current += "\n"
         updated = current + text + "\n"
@@ -115,8 +93,6 @@ class MemoryStore:
                 % count
             )
         updated = current.replace(match, replacement, 1)
-        if len(updated) > self.limit():
-            raise MemoryError("Memory exceeds %s characters" % self.limit())
         write_text(self.path, updated)
         return {
             "before": match,
@@ -135,23 +111,16 @@ class MemoryStore:
             raise MemoryError("%s is empty" % name)
         if "\n" in text or "\r" in text:
             raise MemoryError("%s must be one line" % name)
-        if len(text) > self.append_limit():
-            raise MemoryError("%s exceeds %s characters" % (name, self.append_limit()))
         return text
 
     def _match_text(self, value, name):
         text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
         if not text.strip():
             raise MemoryError("%s is empty" % name)
-        if len(text) > self.limit():
-            raise MemoryError("%s exceeds %s characters" % (name, self.limit()))
         return text
 
     def _replacement_text(self, value, name):
-        text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
-        if len(text) > self.limit():
-            raise MemoryError("%s exceeds %s characters" % (name, self.limit()))
-        return text
+        return str(value or "").replace("\r\n", "\n").replace("\r", "\n")
 
     @staticmethod
     def _join_lines(lines, original):

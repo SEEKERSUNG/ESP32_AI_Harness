@@ -80,7 +80,7 @@ URL:  http://192.168.4.1/
 | `/memory replace <text> [=> <new>]` | 替换唯一匹配的文本；省略 `=> <new>` 时提示输入新内容 |
 | `/memory clear` | 恢复模板（确认） |
 
-`/MEMORY.md` 会在每次请求时自动加入系统提示词，适合代码约定、构建命令、引脚和长期偏好。模型也可以通过内置 `__memory` 工具读取、追加、删除或替换；`read` 可带 `match` 只返回匹配行，`delete` 删除所有匹配行，`replace` 要求唯一匹配、只替换匹配到的文本（可跨多行）并保留行内其余内容。详见 [MEMORY.md](memory.md)。
+`/MEMORY.md` 会在每次请求时自动加入系统提示词，适合代码约定、构建命令、引脚和长期偏好。它没有总大小或单次 append/replace 上限；因为每次都会完整发送，仍应保持简洁。模型可以通过内置 `__memory` 工具读取、追加、删除或替换；`read` 可带 `match` 只返回匹配行（工具输出仍受 `tool_output_limit` 限制），`delete` 删除所有匹配行，`replace` 要求唯一匹配、只替换匹配到的文本（可跨多行）并保留行内其余内容。详见 [MEMORY.md](memory.md)。
 
 ## Web Search
 

@@ -21,7 +21,7 @@
 - 内置工具协议容错：`tool_call`/`arguments` 别名、字符串 `args`、未知工具提示、动作与代码块混用/空代码块/超长代码的 `max_format_retries` 修复循环；Skill 头或描述校验错误带针对性提示，并至少重试 2 次；
 - 原生硬件：生成代码可直接 `import machine`，使用 `Pin`/`SPI`/`I2C`/`UART`/`PWM`/`ADC`/`TouchPad`/`RTC`/`time_pulse_us` 和 `neopixel`；执行器不再注入 `api`；
 - `skill` 提案解析、保存确认和本地事件；
-- `MEMORY.md` 创建、追加、删除、替换、清空和始终加载；
+- `MEMORY.md` 创建、追加（含大段文本）、删除、替换、清空和始终加载；无总大小/单次大小限制，`bundle` 返回完整文件，工具 read 输出受 `tool_output_limit` 限制；
 - 自动模式：`auto_run` 只执行新生成代码，自动反馈循环受 `max_turns` 限制（默认 64）；`/auto turns N` 和网页“设置 → Harness 行为”可调整；`max_tool_calls`（默认 128，范围 1–128）同样可在该页调整；
 - `__skill` 内置工具：`list`/`read` 按需读取 Skill 目录和正文，`delete` 在用户明确要求时删除 Skill 目录；
 - `__workspace` 内置工具：路径穿越、无存储配额（单文件/总量/文件数均不再限制）、`read` 的 `offset`/`limit`/`next_offset`/`truncated` 分页、`read match`、`find` 的行号去重/总命中/上下文/字面与正则搜索（含 MicroPython 无 `IGNORECASE` 时的大小写处理、1 MB 字面/512 KB 正则字节读取预算、`scan_truncated` 和 `max_hits=0`），以及批量 `remove` 和 `clean`；`summary` 必须用 `ilistdir`/`stat` 汇总而不能逐文件读取；
@@ -82,7 +82,7 @@ python tools/check.py --quick
 python tools/check.py --tests tests.test_agent tests.test_conversation -k ask
 ```
 
-`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 737 项主机测试。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
+`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 736 项主机测试。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
 
 ```powershell
 python -m venv .venv

@@ -13,19 +13,17 @@ class MemoryTests(unittest.TestCase):
             memory.append("Use 115200 baud.")
             self.assertIn("Use 115200 baud.", memory.load())
 
-    def test_memory_append_is_bounded(self):
-        with tempfile.TemporaryDirectory() as root:
-            memory = MemoryStore(root, DummyConfig(memory_append_limit=32))
-            with self.assertRaises(Exception):
-                memory.append("x" * 40)
-
-    def test_memory_append_default_allows_a_normal_note(self):
+    def test_memory_append_allows_large_text_and_bundle_is_complete(self):
         with tempfile.TemporaryDirectory() as root:
             memory = MemoryStore(root, DummyConfig())
-            text = "Anthropic tool_result 必须紧跟 tool_use；" + ("x" * 500)
+            text = "Anthropic tool_result 必须紧跟 tool_use；" + ("x" * 5000)
             result = memory.append(text)
             self.assertEqual(len(text), result["chars"])
             self.assertIn(text, memory.load())
+            bundle = memory.bundle()
+            self.assertEqual(len(memory.load()), bundle["chars"])
+            self.assertIn(text, bundle["content"])
+            self.assertNotIn("truncated", bundle)
 
     def test_memory_clear(self):
         with tempfile.TemporaryDirectory() as root:
@@ -79,14 +77,13 @@ class MemoryTests(unittest.TestCase):
             memory.replace("keep me", "")
             self.assertNotIn("keep me", memory.load())
 
-    def test_memory_replace_is_bounded_by_total_limit(self):
+    def test_memory_replace_allows_large_content(self):
         with tempfile.TemporaryDirectory() as root:
-            memory = MemoryStore(
-                root, DummyConfig(memory_append_limit=32,
-                                  memory_char_limit=256))
+            memory = MemoryStore(root, DummyConfig())
             memory.append("short note")
-            with self.assertRaises(Exception):
-                memory.replace("short", "x" * 300)
+            replacement = "x" * 5000
+            memory.replace("short", replacement)
+            self.assertIn(replacement, memory.load())
 
     def test_memory_matching_filters_lines(self):
         with tempfile.TemporaryDirectory() as root:

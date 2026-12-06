@@ -209,7 +209,7 @@ thinking 级别只有四档：`disabled`（关闭）、`low`、`high`、`max`；
 | `schedule.py` | 定时任务校验/状态机、UTC epoch 与本地时间换算、一次性/间隔/每日排期、失败重试、`/state/schedules.json` 持久化和有界视图 |
 | `http_client.py` | HTTP/1.1、TLS、超时、Content-Length、Chunked、增量正文读取、大小限制 |
 | `skills.py` | `/skills/<name>/SKILL.md` 存储、frontmatter、读取和删除 |
-| `memory.py` | `/MEMORY.md` 创建、读取、追加、删除、替换、清空和长度限制 |
+| `memory.py` | `/MEMORY.md` 创建、读取、追加、删除、替换和清空（无存储配额；工具 read 输出受 `tool_output_limit` 限制） |
 | `workspace.py` | `/workspace` 路径约束、读写、tmp 清理和大小限制 |
 | `executor.py` | 本地编译执行、源码插桩、线程级执行运行时、协作式超时/停止、隔离输出和异常捕获、结果对象 |
 | `migration.py` | 旧 `.py` 记录迁移为 Markdown Skill |

@@ -15,7 +15,7 @@
 /MEMORY.md
 ```
 
-首次启动自动创建模板。内容有 `memory_char_limit`（默认 8192 字符）限制。
+首次启动自动创建模板。`MEMORY.md` 不再有总大小或单次 `append` 限制；因为它每次请求都会完整注入系统提示词，仍应保持简洁。`__memory read` 的**工具输出**受 `tool_output_limit`（默认 4096 字符）限制并带截断标记，但完整文件已经在系统提示词中。
 
 ## 用户命令
 
@@ -53,7 +53,7 @@
 ```
 ````
 
-追加内容受 `memory_append_limit`（默认 2048 字符）和总长度限制；`replace` 的匹配和替换文本可以跨多行，受 `memory_char_limit`（默认 8192 字符）和总长度限制。`read` 带 `match` 时只返回包含它的行（多行 `match` 返回对应整段）；`delete` 删除所有包含单行 `match` 的行；`replace` 要求 `match` 在 MEMORY.md 中恰好出现一次，只把该子串替换为 `content`，行内其余内容保留，`content` 为空时删除该子串。模型修改记忆前应先 `read`。回合异常结束时，副作用清单会显示 `MEMORY.md (replace ×N, ±字符数)`，便于判断修改是否落地。不要把 API Key、Wi-Fi 密码写进 MEMORY.md。
+追加内容不再受总长度或单次大小限制；`replace` 的匹配和替换文本可以跨多行，同样不再受长度限制。`read` 带 `match` 时只返回包含它的行（多行 `match` 返回对应整段）；`delete` 删除所有包含单行 `match` 的行；`replace` 要求 `match` 在 MEMORY.md 中恰好出现一次，只把该子串替换为 `content`，行内其余内容保留，`content` 为空时删除该子串。模型修改记忆前应先 `read`。`__memory read` 的返回文本仍受工具输出预算限制，完整 MEMORY.md 已在系统提示词中。回合异常结束时，副作用清单会显示 `MEMORY.md (replace ×N, ±字符数)`，便于判断修改是否落地。不要把 API Key、Wi-Fi 密码写进 MEMORY.md；没有大小限制后尤其要控制增长，因为每一轮都会发送整份文件。
 
 ## 建议内容
 

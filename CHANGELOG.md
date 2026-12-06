@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.4 - 2026-12-06
+
+### Changed
+
+- 取消 MEMORY.md 的总大小限制（原 `memory_char_limit=8192`）和单次 append/replace/match 限制（原 `memory_append_limit=2048`）。完整 MEMORY.md 现在每轮注入系统提示词；因为每个字符都会发送，仍建议保持简洁；
+- `__memory read` 的工具输出仍受 `tool_output_limit`（默认 4096 字符）限制并带截断提示，完整内容已经在系统提示词中；`/memory`、`/status` 和 `__memory action=summary` 不再显示 memory 配额；
+- 旧配置中的 `memory_char_limit`/`memory_append_limit` 键会在加载时移除并重新保存；
+- 版本升至 `0.6.4`；User-Agent 仍为 `esp32-harness/0.6`。
+
 ## 0.6.3 - 2026-12-06
 
 ### Added
