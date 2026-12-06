@@ -1164,7 +1164,8 @@ class Executor:
         if (self.main_runner is not None
                 and not self.main_runner.on_main_thread()):
             return self.main_runner.run_on_main(
-                lambda: self._execute_local(source, filename, timeout_s)
+                lambda: self._execute_local(source, filename, timeout_s),
+                hold_feed=True,
             )
         return self._execute_local(source, filename, timeout_s)
 

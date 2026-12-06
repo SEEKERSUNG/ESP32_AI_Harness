@@ -18,6 +18,7 @@ except ImportError:
     _thread = None
 
 from .executor import ExecutionResult
+from .threads import THREAD_LOCK
 
 ACTIVE_PHASES = ("queued", "running")
 FINISHED_PHASES = ("ready", "error")
@@ -363,23 +364,31 @@ class BackgroundPool:
             raise RuntimeError("_thread is unavailable")
         last_error = None
         for stack_kb in self._candidate_stacks():
+            # stack_size is process-wide; keep the set+start pair atomic so a
+            # concurrent web turn worker cannot start with this job's size.
+            if THREAD_LOCK is not None:
+                THREAD_LOCK.acquire()
             try:
-                if hasattr(_thread, "stack_size"):
-                    _thread.stack_size(stack_kb * 1024)
-            except Exception:
-                pass
-            try:
-                _thread.start_new_thread(func, ())
-                return
-            except Exception as exc:
-                last_error = exc
                 try:
-                    if hasattr(time, "sleep_ms"):
-                        time.sleep_ms(50)
-                    else:
-                        time.sleep(0.05)
+                    if hasattr(_thread, "stack_size"):
+                        _thread.stack_size(stack_kb * 1024)
                 except Exception:
                     pass
+                try:
+                    _thread.start_new_thread(func, ())
+                    return
+                except Exception as exc:
+                    last_error = exc
+            finally:
+                if THREAD_LOCK is not None:
+                    THREAD_LOCK.release()
+            try:
+                if hasattr(time, "sleep_ms"):
+                    time.sleep_ms(50)
+                else:
+                    time.sleep(0.05)
+            except Exception:
+                pass
         raise RuntimeError(
             "can't create thread after retries; lower "
             "background_thread_stack_kb or background_max_jobs (%s)"

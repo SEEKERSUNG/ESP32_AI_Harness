@@ -40,10 +40,10 @@ A local MicroPython agent harness that runs entirely on an **ESP32-S3 N16R8 (16 
 
 **Interaction and control**
 
-- **Two consoles** — the serial `esp32>` prompt handles natural-language tasks and `/` commands. The built-in web console supports login, streaming chat, stop, `/` commands from the command page, history, Wi-Fi/model/API key/CA/admin-password changes and factory reset.
+- **Two consoles** — the serial `esp32>` prompt handles natural-language tasks and `/` commands. The built-in web console supports login, streaming chat, stop, `/` commands from the command page, history, Wi-Fi/model/API key/CA/admin-password changes and factory reset. Model turns run on a detached worker, so status, settings, tasks and files stay reachable during a long reply; settings saved mid-turn are staged until the turn ends, while the composer and AUTO/Thinking controls stay disabled.
 - **AP provisioning** — on first use or Wi-Fi failure the board starts a WPA2 AP (`ESP32-Harness-XXXX` / `esp32setup`). Connect a phone or laptop to configure Wi-Fi, the model and the admin password.
 - **Streaming responses** — SSE streaming by default with live reasoning and content. Thinking levels are off/Low/High/Max; High is the default and is persisted. `show_thinking` is on by default and can be hidden with `/thinking show off`.
-- **Persistent context and rewind** — committed messages, compaction summaries and the first user request anchor live in the `/state/conversation.json` base snapshot; new messages are appended to a `.log` journal instead of rewriting the whole file every turn. On boot the snapshot and journal are replayed together. Compaction does not make the model forget the original task goal; `/clear` resets the anchor. `/undo [N]` (alias `/rewind`) and the web rewind buttons remove conversation context only; they do not undo device side effects.
+- **Persistent context and rewind** — committed messages, compaction summaries and the first user request anchor live in the `/state/conversation.json` base snapshot; new messages are appended to a `.log` journal instead of rewriting the whole file every turn. On boot the snapshot and journal are replayed together. Compaction does not make the model forget the original task goal; `/clear` resets the anchor. `/undo [N]` (alias `/rewind`) and the web rewind buttons remove conversation context only; they do not undo device side effects. A running background job blocks rewind until it is stopped and discarded; a ready result may be discarded by a rewind only after explicit confirmation.
 
 **Models and tools**
 
@@ -59,7 +59,7 @@ A local MicroPython agent harness that runs entirely on an **ESP32-S3 N16R8 (16 
 
 - **Confirmation-gated execution** — generated Python is compiled and executed on the device after confirmation. Optional auto-run and auto-feedback are bounded by `max_turns` (default 32).
 - **Cooperative timeouts** — the default execution timeout is 20 seconds. `range()`, every `while` condition, `time.sleep()` and explicit `__harness_check()` stop at the deadline or a stop request and return `status=timeout`/`cancelled`; an ordinary timeout does not reboot the board.
-- **Multiple background jobs** — prefer foreground execution for short programs. Long-running work can use dedicated worker threads (four by default) while the serial main thread keeps handling chat and web requests. Stop is cooperative; blocking C/SPI calls still wait for the watchdog. Background jobs are rendered on the web Tasks page instead of being inserted into the chat log.
+- **Multiple background jobs** — prefer foreground execution for short programs. Long-running work can use dedicated worker threads (four by default) while the serial main thread keeps handling chat and web requests. While a job runs you can still chat, run foreground code, change settings for the next turn, and compact the context; rewinding requires stopping and discarding a running job first, and only a ready result needs explicit confirmation to discard. Stop is cooperative; blocking C/SPI calls still wait for the watchdog. Background jobs are rendered on the web Tasks page instead of being inserted into the chat log.
 - **Scheduled tasks** — one-time, fixed-interval or daily local-time execution. A prompt task starts an agent turn when due; a code task starts a background job. The model manages them with `__schedule` (create, edit, delete, enable/disable, run now). AI creation, editing, enabling or immediate running of a code task requires AUTO; the web form is confirmed by the administrator. Tasks persist in `/state/schedules.json`, run from the main-thread idle hook when the RTC is valid, and retry failures three times.
 - **Native hardware access** — generated code uses MicroPython's `machine` (`Pin`, `SPI`, `I2C`, `UART`, `PWM`, `ADC`, `TouchPad`, `RTC`, `time_pulse_us`), `neopixel`, `framebuf`, `esp` and `esp32` directly. There is no `api` object, pin allowlist or `/peripherals` command. Reserved pins (flash/PSRAM, USB, console UART, strapping) must still be avoided according to the wiring instructions.
 
@@ -208,7 +208,7 @@ API key:    sk-ant-...
 CA:         /ca.pem
 ```
 
-Both OpenAI-compatible and Anthropic paths send a stable `x-opencode-session: ses_...` header (required by gateways such as OpenCode Go) and an `esp32-harness/0.5` User-Agent. `/clear` rotates the session ID.
+Both OpenAI-compatible and Anthropic paths send a stable `x-opencode-session: ses_...` header (required by gateways such as OpenCode Go) and an `esp32-harness/0.6` User-Agent. `/clear` rotates the session ID.
 
 The deployer automatically installs `certs/ca-bundle.pem` (the full Mozilla public root bundle) at `/ca.pem`, so changing API endpoints or using multiple public HTTPS services usually requires no CA changes. **If you do not need a custom CA, leave it as is**: there is no need to upload it again in the web UI or serial console. Keep the current path and TLS verification enabled. The web UI places custom CA settings in a collapsed “Advanced” section and only expands a warning when no CA file is present. Private CAs, enterprise networks and self-hosted APIs still require replacing it as described in [CA certificates](certs/README.md); a full deploy overwrites `/ca.pem` with the public bundle, so reinstall a private CA after deployment.
 
@@ -265,7 +265,7 @@ Background jobs run on their own worker threads, suitable for long-running work 
 
 Scheduled tasks are managed by the `__schedule` tool or the web Tasks page. A prompt task runs a normal agent turn on the main thread when due, and generated code still follows AUTO/confirmation; a code task starts a background job. AI-created or edited code tasks require AUTO, while the web form is confirmed by the administrator. One-time tasks survive reboot, recurring tasks missed over downtime run once, and nothing runs while the RTC is invalid. See [Command reference](docs/commands.md) for details.
 
-To rewind context, `/undo` removes the most recent user message and everything after it; `/undo 2` removes the second-most-recent user message and everything after it. The web button next to each real user message does the same; the top bar no longer duplicates it. Rewind only changes conversation context; it does not revert files, GPIO, network or other device side effects.
+To rewind context, `/undo` removes the most recent user message and everything after it; `/undo 2` removes the second-most-recent user message and everything after it. The web button next to each real user message does the same; the top bar no longer duplicates it. A running background job blocks rewind until it is stopped and discarded; a ready result is discarded only after explicit confirmation. Rewind only changes conversation context; it does not revert files, GPIO, network or other device side effects.
 
 Context monitoring and compaction:
 

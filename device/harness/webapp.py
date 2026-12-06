@@ -11,7 +11,7 @@ from .agent import (
     auto_source_is_safe,
     message_kind,
 )
-from .config import read_text, write_text
+from .config import ConfigDraft, read_text, write_text
 from .llm import (
     LLMStreamCancelled,
     default_base_url,
@@ -35,7 +35,11 @@ FILE_SENSITIVE_PATHS = ("/secrets.json", "/mcp.json")
 FILE_PROTECTED_PATHS = ("/workspace", "/workspace/tmp")
 FILE_LIST_LIMIT = 200
 # One whole workspace file in UTF-8 can be up to four bytes per character.
+# This is an HTTP/editor transport bound, not a workspace storage quota.
 FILE_MAX_BYTES = 524288
+# Request bodies are read into RAM; keep a transport bound independent of
+# workspace storage.
+FILE_BODY_LIMIT = 1048576
 
 
 def _error(message, status=400, code="invalid"):
@@ -389,17 +393,9 @@ class WebApp:
         self.auth = auth
 
     def body_limit(self):
-        # A text upload is JSON-escaped, so allow roughly twice the workspace
-        # per-file character limit. The device has enough heap for this and the
-        # actual file limit is enforced again by Workspace.write().
-        try:
-            file_limit = int(self.app.config.get(
-                "workspace_file_limit", 131072))
-        except (TypeError, ValueError):
-            file_limit = 131072
-        # JSON.stringify leaves non-ASCII characters as UTF-8 (up to four
-        # bytes each), so budget four bytes per character plus escaping.
-        return max(65536, min(file_limit * 4 + 8192, 600000))
+        # File writes are JSON-escaped and read into RAM. Workspace storage
+        # itself has no quota; this is only a per-request transport bound.
+        return FILE_BODY_LIMIT
 
     def request_timeout(self):
         try:
@@ -581,6 +577,17 @@ class WebApp:
             heap = gc.mem_free()
         except AttributeError:
             heap = None
+        flash_free = None
+        flash_total = None
+        statvfs = getattr(os, "statvfs", None)
+        if statvfs is not None:
+            try:
+                stats = statvfs("/")
+                block = stats[0]
+                flash_total = block * stats[2]
+                flash_free = block * stats[3]
+            except (OSError, IndexError, TypeError):
+                pass
         return {
             "ok": True,
             "setup_required": not self.auth.configured(),
@@ -596,6 +603,8 @@ class WebApp:
             "wifi_error": status.get("last_error", ""),
             "wifi_configured": bool(self.app.config.secret("wifi_ssid")),
             "heap_free": heap,
+            "flash_free": flash_free,
+            "flash_total": flash_total,
             "history": {
                 "messages": usage.get("messages", 0),
                 "chars": usage.get("chars", 0),
@@ -677,11 +686,14 @@ class WebApp:
                 else self.app.is_busy()
             ),
             "busy_source": self.app.busy_source,
+            "config_pending": bool(
+                getattr(self.app, "pending_config", None) is not None),
         }
 
-    def _config_view(self):
+    def _config_view(self, config=None):
+        config = config or self.app.config
         status = self._status()
-        ca_file = self.app.config.get("ca_file") or ""
+        ca_file = config.get("ca_file") or ""
         try:
             os.stat(ca_file)
             ca_present = True
@@ -693,84 +705,86 @@ class WebApp:
             usage = {"messages": 0, "chars": 0}
         return {
             "ok": True,
-            "wifi_ssid": self.app.config.secret("wifi_ssid"),
-            "wifi_password_set": bool(self.app.config.secret("wifi_password")),
+            "config_pending": bool(
+                getattr(self.app, "pending_config", None) is not None),
+            "wifi_ssid": config.secret("wifi_ssid"),
+            "wifi_password_set": bool(config.secret("wifi_password")),
             "api_provider": normalize_api_provider(
-                self.app.config.get("api_provider", "openai")
+                config.get("api_provider", "openai")
             ),
-            "base_url": self.app.config.get("base_url", ""),
-            "model": self.app.config.get("model", ""),
-            "api_key_set": bool(self.app.config.secret("api_key")),
-            "search_enabled": bool(self.app.config.get("search_enabled", True)),
-            "search_provider": self.app.config.get("search_provider", "auto"),
+            "base_url": config.get("base_url", ""),
+            "model": config.get("model", ""),
+            "api_key_set": bool(config.secret("api_key")),
+            "search_enabled": bool(config.get("search_enabled", True)),
+            "search_provider": config.get("search_provider", "auto"),
             "search_provider_effective": _search_status(
                 self.app, "effective", "bing"),
             "search_provider_fallback": _search_status(
                 self.app, "fallback", False),
-            "search_bing_url": self.app.config.get("search_bing_url", ""),
-            "ntp_server": self.app.config.get("ntp_server", "pool.ntp.org"),
-            "ntp_sync_interval_s": self.app.config.get(
+            "search_bing_url": config.get("search_bing_url", ""),
+            "ntp_server": config.get("ntp_server", "pool.ntp.org"),
+            "ntp_sync_interval_s": config.get(
                 "ntp_sync_interval_s", 21600),
-            "timezone_offset_minutes": self.app.config.get(
+            "timezone_offset_minutes": config.get(
                 "timezone_offset_minutes", 480),
             "http_tool_enabled": bool(
-                self.app.config.get("http_tool_enabled", True)),
+                config.get("http_tool_enabled", True)),
             "http_tool_allow_http": bool(
-                self.app.config.get("http_tool_allow_http", False)),
-            "mcp_enabled": bool(self.app.config.get("mcp_enabled", True)),
+                config.get("http_tool_allow_http", False)),
+            "mcp_enabled": bool(config.get("mcp_enabled", True)),
             "persist_conversation": bool(
-                self.app.config.get("persist_conversation", True)),
-            "ca_file": self.app.config.get("ca_file", "/ca.pem"),
+                config.get("persist_conversation", True)),
+            "ca_file": config.get("ca_file", "/ca.pem"),
             "ca_present": ca_present,
-            "tls_verify": bool(self.app.config.get("tls_verify", True)),
-            "thinking_level": self.app.config.get("thinking_level", "high"),
-            "show_thinking": bool(self.app.config.get("show_thinking", False)),
-            "auto_run": bool(self.app.config.get("auto_run", False)),
-            "auto_feedback": bool(self.app.config.get("auto_feedback", True)),
-            "native_tools": bool(self.app.config.get("native_tools", True)),
-            "prompt_cache": bool(self.app.config.get("prompt_cache", True)),
+            "tls_verify": bool(config.get("tls_verify", True)),
+            "thinking_level": config.get("thinking_level", "high"),
+            "show_thinking": bool(config.get("show_thinking", False)),
+            "auto_run": bool(config.get("auto_run", False)),
+            "auto_feedback": bool(config.get("auto_feedback", True)),
+            "native_tools": bool(config.get("native_tools", True)),
+            "prompt_cache": bool(config.get("prompt_cache", True)),
             "background_execution": bool(
-                self.app.config.get("background_execution", True)),
+                config.get("background_execution", True)),
             "background_max_jobs": int(
-                self.app.config.get("background_max_jobs", 4)),
+                config.get("background_max_jobs", 4)),
             "schedule_max_tasks": int(
-                self.app.config.get("schedule_max_tasks", 8)),
+                config.get("schedule_max_tasks", 8)),
             "schedule_min_interval_s": int(
-                self.app.config.get("schedule_min_interval_s", 30)),
-            "web_port": self.app.config.get("web_port", 80),
-            "web_enabled": bool(self.app.config.get("web_enabled", True)),
+                config.get("schedule_min_interval_s", 30)),
+            "web_port": config.get("web_port", 80),
+            "web_enabled": bool(config.get("web_enabled", True)),
             "web_password_set": self.auth.configured(),
             "ap_ssid": status.get("ap_ssid", ""),
-            "ap_password_set": bool(self.app.config.secret("ap_password")),
+            "ap_password_set": bool(config.secret("ap_password")),
             "mode": status.get("mode", "off"),
             "sta_ip": status.get("sta_ip", ""),
             "ap_ip": status.get("ap_ip", ""),
             "ap_active": bool(status.get("ap_active")),
             "history": {"messages": usage.get("messages", 0), "chars": usage.get("chars", 0)},
-            "max_tokens": self.app.config.get("max_tokens", 32768),
-            "context_tokens": self.app.config.get("context_tokens", 200000),
-            "auto_compact": bool(self.app.config.get("auto_compact", True)),
-            "auto_compact_tokens": self.app.config.get(
+            "max_tokens": config.get("max_tokens", 32768),
+            "context_tokens": config.get("context_tokens", 200000),
+            "auto_compact": bool(config.get("auto_compact", True)),
+            "auto_compact_tokens": config.get(
                 "auto_compact_tokens", 150000),
-            "max_turns": self.app.config.get("max_turns", 64),
-            "max_tool_calls": self.app.config.get("max_tool_calls", 128),
-            "input_limit": self.app.config.get("input_limit", 2000),
-            "stream_header_timeout": self.app.config.get("stream_header_timeout", 300),
-            "stream_idle_timeout": self.app.config.get("stream_idle_timeout", 300),
-            "stream_event_idle_timeout": self.app.config.get(
+            "max_turns": config.get("max_turns", 64),
+            "max_tool_calls": config.get("max_tool_calls", 128),
+            "input_limit": config.get("input_limit", 2000),
+            "stream_header_timeout": config.get("stream_header_timeout", 300),
+            "stream_idle_timeout": config.get("stream_idle_timeout", 300),
+            "stream_event_idle_timeout": config.get(
                 "stream_event_idle_timeout", 300
             ),
-            "stream_first_token_timeout": self.app.config.get(
+            "stream_first_token_timeout": config.get(
                 "stream_first_token_timeout", 600
             ),
-            "request_timeout": self.app.config.get("request_timeout", 120),
-            "api_retries": self.app.config.get("api_retries", 3),
-            "api_retry_base_ms": self.app.config.get("api_retry_base_ms", 1000),
-            "api_retry_max_ms": self.app.config.get("api_retry_max_ms", 30000),
-            "api_retry_after_max_ms": self.app.config.get(
+            "request_timeout": config.get("request_timeout", 120),
+            "api_retries": config.get("api_retries", 3),
+            "api_retry_base_ms": config.get("api_retry_base_ms", 1000),
+            "api_retry_max_ms": config.get("api_retry_max_ms", 30000),
+            "api_retry_after_max_ms": config.get(
                 "api_retry_after_max_ms", 300000
             ),
-            "api_retry_jitter_pct": self.app.config.get("api_retry_jitter_pct", 25),
+            "api_retry_jitter_pct": config.get("api_retry_jitter_pct", 25),
         }
 
     def _history_view(self, limit):
@@ -881,7 +895,9 @@ class WebApp:
                 return
             if path == "/api/config":
                 if req.method == "GET":
-                    writer.send_json(200, self._config_view())
+                    writer.send_json(200, self._config_view(
+                        getattr(self.app, "pending_config", None)
+                        or self.app.config))
                 else:
                     self._update_config(req, writer, token)
                 return
@@ -1065,25 +1081,39 @@ class WebApp:
         body = self._json(req)
         if "wifi_ssid" in body or "wifi_password" in body:
             raise _error("Use /api/wifi/connect for Wi-Fi changes", 400, "invalid")
-        values = dict(self.app.config.values)
-        secrets = dict(self.app.config.secrets)
-        if not self.app.begin_operation("web-config"):
+        busy = bool(getattr(self.app, "turn_active", False))
+        if self.app.is_turn_busy() and not busy:
+            # Another exclusive operation (compaction, /test, a serial config
+            # command, ...) owns the shared HTTP client/session. Do not apply
+            # settings live or start a draft under it.
             raise _error("Device is busy", 409, "busy")
-        relogin = False
+        new_password = body.get("web_password")
+        if busy and new_password:
+            raise _error(
+                "The web password can only be changed when the device is idle",
+                409, "busy")
+        acquired = False
+        if not busy:
+            if not self.app.begin_operation("web-config"):
+                raise _error("Device is busy", 409, "busy")
+            acquired = True
         token_out = token
-        saved = False
-        model_changed = False
         try:
+            pending = getattr(self.app, "pending_config", None)
+            if busy and pending is not None:
+                draft = pending.clone()
+            else:
+                draft = ConfigDraft.from_config(self.app.config)
             if "api_provider" in body:
                 provider = normalize_api_provider(body["api_provider"], "")
                 if not provider:
                     raise _error("API provider must be openai or anthropic", 400, "invalid")
                 previous = normalize_api_provider(
-                    self.app.config.get("api_provider", "openai")
+                    draft.get("api_provider", "openai")
                 )
-                self.app.config.set("api_provider", provider, save=False)
+                draft.set("api_provider", provider, save=False)
                 if provider != previous:
-                    model_changed = True
+                    draft.model_changed = True
                     known = (
                         default_base_url("openai"),
                         default_base_url("anthropic"),
@@ -1094,10 +1124,10 @@ class WebApp:
                     )
                     known = tuple(item.rstrip("/") for item in known)
                     current_base = str(
-                        self.app.config.get("base_url") or ""
+                        draft.get("base_url") or ""
                     ).rstrip("/")
                     if "base_url" not in body and current_base in known:
-                        self.app.config.set(
+                        draft.set(
                             "base_url", default_base_url(provider), save=False
                         )
             for key in ("base_url", "model", "ca_file", "ntp_server",
@@ -1113,8 +1143,8 @@ class WebApp:
                         if not value.startswith("/") or not value.endswith(".pem") or ".." in value:
                             raise _error("CA path must be an absolute .pem path", 400, "invalid")
                     if key in ("base_url", "model", "ca_file"):
-                        model_changed = True
-                    self.app.config.set(key, value, save=False)
+                        draft.model_changed = True
+                    draft.set(key, value, save=False)
             if "search_provider" in body:
                 provider = str(body["search_provider"] or "auto").strip().lower()
                 if provider not in SEARCH_PROVIDERS:
@@ -1122,19 +1152,19 @@ class WebApp:
                         "search_provider must be auto or bing",
                         400, "invalid",
                     )
-                self.app.config.set("search_provider", provider, save=False)
+                draft.set("search_provider", provider, save=False)
             if "tls_verify" in body:
-                self.app.config.set(
+                draft.set(
                     "tls_verify", _boolean(body, "tls_verify"), save=False
                 )
-                model_changed = True
+                draft.model_changed = True
             if "thinking_level" in body:
                 level = normalize_thinking_level(body["thinking_level"])
                 if level is None:
                     raise _error("Invalid thinking level", 400, "invalid")
-                self.app.config.set("thinking_level", level, save=False)
+                draft.set("thinking_level", level, save=False)
             if "show_thinking" in body:
-                self.app.config.set(
+                draft.set(
                     "show_thinking", _boolean(body, "show_thinking"), save=False
                 )
             for key in ("temperature", "max_tokens"):
@@ -1145,15 +1175,15 @@ class WebApp:
                         raise _error("Invalid %s" % key, 400, "invalid")
                     if value < 0 or (key == "max_tokens" and value < 1):
                         raise _error("Invalid %s" % key, 400, "invalid")
-                    self.app.config.set(key, value, save=False)
+                    draft.set(key, value, save=False)
             if "context_tokens" in body or "auto_compact_tokens" in body:
                 try:
                     context_limit = int(body.get(
                         "context_tokens",
-                        self.app.config.get("context_tokens", 200000)))
+                        draft.get("context_tokens", 200000)))
                     compact_limit = int(body.get(
                         "auto_compact_tokens",
-                        self.app.config.get("auto_compact_tokens", 150000)))
+                        draft.get("auto_compact_tokens", 150000)))
                 except (TypeError, ValueError):
                     raise _error(
                         "Invalid context token setting", 400, "invalid")
@@ -1166,13 +1196,13 @@ class WebApp:
                         "auto_compact_tokens must be at least 1024 and below "
                         "context_tokens", 400, "invalid")
                 if "context_tokens" in body:
-                    self.app.config.set(
+                    draft.set(
                         "context_tokens", context_limit, save=False)
                 if "auto_compact_tokens" in body:
-                    self.app.config.set(
+                    draft.set(
                         "auto_compact_tokens", compact_limit, save=False)
             if "auto_compact" in body:
-                self.app.config.set(
+                draft.set(
                     "auto_compact", _boolean(body, "auto_compact"), save=False)
             timeout_fields = (
                 ("max_turns", 1, 128),
@@ -1200,39 +1230,40 @@ class WebApp:
                         raise _error("Invalid %s" % key, 400, "invalid")
                     if value < minimum or value > maximum:
                         raise _error("Invalid %s" % key, 400, "invalid")
-                    self.app.config.set(key, value, save=False)
+                    if (key == "timezone_offset_minutes"
+                            and value != draft.get(key, 480)):
+                        draft.timezone_changed = True
+                    draft.set(key, value, save=False)
             if "native_tools" in body:
-                self.app.config.set(
+                draft.set(
                     "native_tools", _boolean(body, "native_tools"), save=False
                 )
-                self.app.agent._native_tools_failed = False
-                self.app.agent._system_tokens = None
-                self.app.agent._system_tokens_at = None
+                draft.agent_cache_reset = True
             if "prompt_cache" in body:
-                self.app.config.set(
+                draft.set(
                     "prompt_cache", _boolean(body, "prompt_cache"), save=False
                 )
             if "search_enabled" in body:
-                self.app.config.set(
+                draft.set(
                     "search_enabled", _boolean(body, "search_enabled"), save=False
                 )
             if "http_tool_enabled" in body:
-                self.app.config.set(
+                draft.set(
                     "http_tool_enabled",
                     _boolean(body, "http_tool_enabled"), save=False,
                 )
             if "http_tool_allow_http" in body:
-                self.app.config.set(
+                draft.set(
                     "http_tool_allow_http",
                     _boolean(body, "http_tool_allow_http"), save=False,
                 )
             if "persist_conversation" in body:
-                self.app.config.set(
+                draft.set(
                     "persist_conversation",
                     _boolean(body, "persist_conversation"), save=False,
                 )
             if "background_execution" in body:
-                self.app.config.set(
+                draft.set(
                     "background_execution",
                     _boolean(body, "background_execution"), save=False,
                 )
@@ -1244,13 +1275,13 @@ class WebApp:
                 if count < 1 or count > 4:
                     raise _error("background_max_jobs must be 1-4",
                                  400, "invalid")
-                self.app.config.set(
+                draft.set(
                     "background_max_jobs", count, save=False)
-            mcp_changed = False
             if "mcp_enabled" in body:
                 enabled = _boolean(body, "mcp_enabled")
-                mcp_changed = enabled != bool(self.app.config.get("mcp_enabled", True))
-                self.app.config.set("mcp_enabled", enabled, save=False)
+                if enabled != bool(draft.get("mcp_enabled", True)):
+                    draft.mcp_changed = True
+                draft.set("mcp_enabled", enabled, save=False)
             if "web_port" in body:
                 try:
                     port = int(body["web_port"])
@@ -1258,23 +1289,24 @@ class WebApp:
                     raise _error("Invalid web port", 400, "invalid")
                 if port < 1 or port > 65535:
                     raise _error("Invalid web port", 400, "invalid")
-                self.app.config.set("web_port", port, save=False)
+                draft.set("web_port", port, save=False)
+                draft.restart_required = True
             if "web_enabled" in body:
-                self.app.config.set(
+                draft.set(
                     "web_enabled", _boolean(body, "web_enabled"), save=False
                 )
+                draft.restart_required = True
             if _boolean(body, "api_key_clear", False):
-                self.app.config.set_secret("api_key", "", save=False)
-                model_changed = True
+                draft.set_secret("api_key", "", save=False)
+                draft.model_changed = True
             elif body.get("api_key"):
-                self.app.config.set_secret("api_key", str(body["api_key"]), save=False)
-                model_changed = True
+                draft.set_secret("api_key", str(body["api_key"]), save=False)
+                draft.model_changed = True
             if body.get("ap_password"):
                 ap_password = str(body["ap_password"])
                 if len(ap_password) < 8 or len(ap_password) > 63:
                     raise _error("AP password must be 8-63 characters", 400, "invalid")
-                self.app.config.set_secret("ap_password", ap_password, save=False)
-            new_password = body.get("web_password")
+                draft.set_secret("ap_password", ap_password, save=False)
             if new_password:
                 if not isinstance(new_password, str):
                     raise _error("New password must be text", 400, "invalid")
@@ -1284,35 +1316,26 @@ class WebApp:
                 if new_password != body.get("confirm_password"):
                     raise _error("New passwords do not match", 400, "invalid")
                 salt, digest = self.auth.password_credentials(new_password)
-                self.app.config.set_secret("web_password_salt", salt, save=False)
-                self.app.config.set_secret("web_password_hash", digest, save=False)
-            self.app.config.save_all()
-            saved = True
-            self.app.refresh_background_limits()
-            if ("timezone_offset_minutes" in body
-                    and getattr(self.app, "rebase_schedules", None) is not None):
-                self.app.rebase_schedules()
-            if model_changed:
-                self.app.reload_llm()
+                draft.set_secret("web_password_salt", salt, save=False)
+                draft.set_secret("web_password_hash", digest, save=False)
+            if busy:
+                deferred = self.app.stage_config(draft)
             else:
-                self.app.http.close()
-            if mcp_changed and getattr(self.app, "mcp", None) is not None:
-                self.app.mcp.reload()
+                self.app.apply_config_draft(draft)
+                deferred = False
             if new_password:
                 token_out = self.auth.password_saved()
-                relogin = False
             writer.send_json(200, {
-                "ok": True, "relogin_required": relogin,
-                "restart_required": "web_port" in body or "web_enabled" in body,
-                "config": self._config_view(),
+                "ok": True, "deferred": bool(deferred),
+                "relogin_required": False,
+                "restart_required": bool(draft.restart_required),
+                "config": self._config_view(
+                    getattr(self.app, "pending_config", None)
+                    if deferred else self.app.config),
             }, extra=[("Set-Cookie", self._cookie(token_out))])
-        except Exception:
-            if not saved:
-                self.app.config.values = values
-                self.app.config.secrets = secrets
-            raise
         finally:
-            self.app.end_operation()
+            if acquired:
+                self.app.end_operation()
 
     def _update_ca(self, req, writer):
         body = self._json(req, limit=65536)
@@ -1542,6 +1565,10 @@ class WebApp:
             return "web-run"
         if command == "/continue":
             return "web-continue"
+        if command == "/compact":
+            # Compaction only summarizes the oldest messages and is safe while
+            # a background job runs; rewind/clear are guarded separately.
+            return "web-compact"
         if command == "/workspace" and args and args[0] == "run":
             return "web-run"
         return "web-command"
@@ -1561,6 +1588,17 @@ class WebApp:
             raise _error(
                 "This command changes a risky setting; confirm it in the web UI",
                 400, "confirm")
+        if line.strip().lower() == "/compact":
+            # Compaction performs one or more model requests and can take
+            # tens of seconds. Detach it so status/settings reads keep being
+            # served; the worker still hands the actual work to the serial
+            # main thread, which owns the shared HTTP client and watchdog.
+            self._detach(
+                writer,
+                lambda: self._compact_worker(
+                    line, writer, confirm,
+                    int(self.app.config.get("web_output_limit", 16384))))
+            return
         sink = CommandCaptureSink(
             int(self.app.config.get("web_output_limit", 16384)),
             confirmed=confirm,
@@ -1574,17 +1612,7 @@ class WebApp:
                 raise _error("Device is busy", 409, "busy")
         self.app.ui.bind(sink)
         try:
-            if line.strip().lower() == "/compact":
-                # Compaction performs a model request. Run it on the serial
-                # main thread so the watchdog is fed and the shared HTTP
-                # client/session state is not used from the web thread. The
-                # sink must follow the work to the main thread; UIRouter is
-                # thread-local, so binding it only in the web thread would
-                # send the output to the serial console.
-                self.app.run_on_main(
-                    lambda: self.app.command(line), sink=sink)
-            else:
-                self.app.command(line)
+            self.app.command(line)
         except WebCommandConfirm as exc:
             writer.send_json(400, {"ok": False, "error": str(exc),
                                    "code": "confirm",
@@ -1605,6 +1633,46 @@ class WebApp:
                 self.app.end_operation()
         writer.send_json(200, {"ok": True, "output": sink.getvalue(),
                                "truncated": sink.closed})
+
+    def _compact_worker(self, line, writer, confirm, output_limit):
+        sink = CommandCaptureSink(output_limit, confirmed=confirm)
+        acquired = False
+        try:
+            if not self.app.begin_operation("web-compact"):
+                self._send_turn_error(
+                    writer, WebError("Device is busy", 409, "busy"))
+                return
+            acquired = True
+            self.app.ui.bind(sink)
+            try:
+                try:
+                    # The main thread owns the shared HTTP client/session and
+                    # keeps the watchdog fed during the summary requests.
+                    self.app.run_on_main(
+                        lambda: self.app.command(line), sink=sink)
+                except WebCommandConfirm as exc:
+                    writer.send_json(400, {
+                        "ok": False, "error": str(exc), "code": "confirm",
+                        "output": sink.getvalue()})
+                    return
+                except WebCommandInteractive as exc:
+                    writer.send_json(400, {
+                        "ok": False, "error": str(exc), "code": "interactive",
+                        "output": sink.getvalue()})
+                    return
+                except Exception as exc:
+                    writer.send_json(200, {
+                        "ok": False, "error": str(exc),
+                        "output": sink.getvalue()})
+                    return
+                writer.send_json(200, {
+                    "ok": True, "output": sink.getvalue(),
+                    "truncated": sink.closed})
+            finally:
+                self.app.ui.unbind()
+        finally:
+            if acquired:
+                self.app.end_operation()
 
     def _wifi(self, req, writer):
         body = self._json(req)
@@ -1684,11 +1752,31 @@ class WebApp:
         body = self._json(req)
         agent = self.app.agent
         if self.app.background_active():
-            raise _error("Background execution is still running",
-                         409, "background")
+            job = self.app.background_view()
+            raise _error(
+                "Background job #%s is still running; stop and discard it "
+                "before rewinding" % job.get("id", "?"),
+                409, "background")
+        ready = self.app.background_ready_jobs()
+        if ready and body.get("confirm_background") is not True:
+            ids = ", ".join("#%s" % job.get("id", "?") for job in ready)
+            raise _error(
+                "Rewind will discard finished background result(s) %s; "
+                "confirm to continue" % ids,
+                409, "background_confirm")
         if not self.app.begin_operation("web-rewind"):
             raise _error("Device is busy", 409, "busy")
         try:
+            # A job may have finished between the check above and acquiring
+            # the operation. Re-check so a ready result is never discarded
+            # without the explicit confirmation.
+            ready = self.app.background_ready_jobs()
+            if ready and body.get("confirm_background") is not True:
+                ids = ", ".join("#%s" % job.get("id", "?") for job in ready)
+                raise _error(
+                    "Rewind will discard finished background result(s) %s; "
+                    "confirm to continue" % ids,
+                    409, "background_confirm")
             try:
                 self.app.discard_all_backgrounds(record=False)
                 if "index" in body:
@@ -1997,12 +2085,11 @@ class WebApp:
             return False
         return path.startswith("/workspace/")
 
-    def _file_limit(self):
-        try:
-            value = int(self.app.config.get("workspace_file_limit", 131072))
-        except (TypeError, ValueError):
-            value = 131072
-        return max(1, value)
+    @staticmethod
+    def _file_edit_limit():
+        # The browser textarea and one JSON response are bounded by RAM, not
+        # by a workspace storage quota.
+        return FILE_MAX_BYTES
 
     def _file_entry(self, path, name):
         try:
@@ -2013,7 +2100,6 @@ class WebApp:
         if is_dir:
             size = 0
         mutable = self._file_mutable(path)
-        limit = self._file_limit()
         return {
             "name": name,
             "path": path,
@@ -2021,7 +2107,7 @@ class WebApp:
             "size": size,
             "writable": mutable,
             "editable": bool(
-                mutable and not is_dir and size <= limit * 4),
+                mutable and not is_dir and size <= FILE_MAX_BYTES),
             "sensitive": self._file_secret(path),
             # /workspace and /workspace/tmp are containers rather than system
             # files; they cannot be renamed or deleted, but should not be
@@ -2070,7 +2156,6 @@ class WebApp:
             "entries": entries,
             "writable": bool(
                 path == "/workspace" or path.startswith("/workspace/")),
-            "file_limit": self._file_limit(),
             "truncated": len(names) > FILE_LIST_LIMIT,
         }
 
@@ -2096,7 +2181,7 @@ class WebApp:
         if state["kind"] == "dir":
             raise _error("Cannot read a directory", 400, "files")
         text = self._read_file_text(path)
-        limit = self._file_limit()
+        limit = self._file_edit_limit()
         truncated = len(text) > limit
         writer.send_json(200, {
             "ok": True,
@@ -2284,6 +2369,92 @@ class WebApp:
         finally:
             self.app.end_operation()
 
+    def _detach(self, writer, work):
+        """Run a long turn outside the accept loop.
+
+        The web server thread must return to accept() while a model turn is
+        streaming. Ownership of the socket moves to the worker, which closes
+        it when the turn ends.
+        """
+        writer.detached = True
+        starter = getattr(self.app, "start_web_turn", None)
+        if starter is None:
+            try:
+                work()
+            except BaseException:
+                raise
+            finally:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+            return
+        try:
+            starter(work, writer)
+        except Exception:
+            writer.detached = False
+            raise
+
+    @staticmethod
+    def _send_turn_error(writer, exc):
+        status = getattr(exc, "status", 503)
+        code = getattr(exc, "code", "internal")
+        message = str(exc) or "Internal error"
+        try:
+            writer.send_json(status, {
+                "ok": False, "error": message, "code": code,
+            })
+        except Exception:
+            pass
+
+    def _turn_worker(self, writer, sink, source, prepare, body, error_code):
+        acquired = False
+        started = False
+        try:
+            if not self.app.begin_operation(source, turn=True):
+                self._send_turn_error(
+                    writer, WebError("Device is busy", 409, "busy"))
+                return
+            acquired = True
+            try:
+                prepare()
+            except BaseException as exc:
+                self._send_turn_error(writer, exc)
+                return
+            if not writer.start_stream():
+                return
+            started = True
+            self.app.ui.bind(sink)
+            try:
+                sink.start()
+                if sink.closed:
+                    return
+                body()
+            finally:
+                self.app.ui.unbind()
+        except LLMStreamCancelled:
+            pass
+        except BaseException as exc:
+            try:
+                if started:
+                    sink.error(self.app.agent.error_report(exc), error_code)
+                else:
+                    self._send_turn_error(writer, exc)
+            except LLMStreamCancelled:
+                pass
+            except Exception:
+                pass
+        finally:
+            try:
+                sink.stop()
+            except Exception:
+                pass
+            if acquired:
+                try:
+                    self.app.end_operation()
+                except Exception:
+                    pass
+
     def _continue(self, req, writer):
         body = self._json(req)
         agent = self.app.agent
@@ -2312,17 +2483,36 @@ class WebApp:
             raise _error("Background job #%s is not finished (phase=%s)" % (
                 job.get("id", "?"), job.get("phase", "?")),
                          409, "background")
-        sink = WebTurnSink(writer, self.app)
-        if not self.app.begin_operation("web-continue"):
+        if self.app.is_turn_busy():
             raise _error("Device is busy", 409, "busy")
-        if not self._start_stream(writer):
-            self.app.end_operation()
-            return
-        self.app.ui.bind(sink)
-        try:
-            sink.start()
+        sink = WebTurnSink(writer, self.app)
+        selected = {"job": job}
+
+        def prepare():
+            current = (
+                self.app.background_get(job_id) if job_id is not None
+                else (self.app.background_ready_jobs() or [None])[0])
+            if current is None:
+                raise WebError("No background result to continue",
+                               409, "background")
+            if current.get("phase") != "ready":
+                raise WebError(
+                    "Background job #%s is not finished (phase=%s)" % (
+                        current.get("id", "?"), current.get("phase", "?")),
+                    409, "background")
+            if agent.has_pending():
+                raise WebError(
+                    "Resolve the pending code or skill before continuing the "
+                    "background task", 409, "pending")
+            if getattr(agent, "pending_question", None) is not None:
+                raise WebError(
+                    "Answer or discard the pending question before continuing "
+                    "the background task", 409, "pending")
+            selected["job"] = current
+
+        def body():
             try:
-                job = self.app.take_background_result(job.get("id"))
+                job = self.app.take_background_result(selected["job"].get("id"))
             except Exception as exc:
                 sink.error(str(exc), "background")
                 return
@@ -2371,18 +2561,11 @@ class WebApp:
             if self._respond(sink, explanation, has_code, auto) is True:
                 self._execute_loop(sink, auto)
             sink.done(agent.pending_kind(), agent.turns)
-        except LLMStreamCancelled:
-            pass
-        except BaseException as exc:
-            try:
-                sink.error(agent.error_report(exc), "internal")
-            except LLMStreamCancelled:
-                pass
-        finally:
-            self.app.ui.unbind()
-            self.app.end_operation()
-            sink.stop()
-            writer.close()
+
+        self._detach(
+            writer,
+            lambda: self._turn_worker(
+                writer, sink, "web-continue", prepare, body, "internal"))
 
     def _chat(self, req, writer):
         body = self._json(req)
@@ -2395,29 +2578,26 @@ class WebApp:
         if agent.has_pending():
             raise _error("Pending item must be run, saved or discarded first",
                          409, "pending")
-        sink = WebTurnSink(writer, self.app)
-        if not self.app.begin_operation("web-chat"):
+        if self.app.is_turn_busy():
             raise _error("Device is busy", 409, "busy")
-        try:
+        sink = WebTurnSink(writer, self.app)
+
+        def prepare():
+            if agent.has_pending():
+                raise WebError(
+                    "Pending item must be run, saved or discarded first",
+                    409, "pending")
             try:
                 self.app.prepare_for_new_turn()
             except Exception as exc:
-                raise _error(str(exc), 409, "background")
-            self.app.prepare_cloud()
-        except WebError:
-            self.app.end_operation()
-            raise
-        except Exception as exc:
-            self.app.end_operation()
-            raise _error("Preparation failed: %s" % exc, 503, "internal")
-        if not self._start_stream(writer):
-            self.app.end_operation()
-            return
-        self.app.ui.bind(sink)
-        try:
-            sink.start()
-            if sink.closed:
-                return
+                raise WebError(str(exc), 409, "background")
+            try:
+                self.app.prepare_cloud()
+            except Exception as exc:
+                raise WebError(
+                    "Preparation failed: %s" % exc, 503, "internal")
+
+        def body():
             explanation, has_code = agent.ask(text)
             auto = bool(self.app.config.get("auto_run", False))
             if self._respond(sink, explanation, has_code, auto) is True:
@@ -2425,18 +2605,11 @@ class WebApp:
             sink.done(
                 agent.pending_kind(), agent.turns,
                 getattr(agent, "last_user_index", None))
-        except LLMStreamCancelled:
-            pass
-        except BaseException as exc:
-            try:
-                sink.error(agent.error_report(exc), "model")
-            except LLMStreamCancelled:
-                pass
-        finally:
-            self.app.ui.unbind()
-            self.app.end_operation()
-            sink.stop()
-            writer.close()
+
+        self._detach(
+            writer,
+            lambda: self._turn_worker(
+                writer, sink, "web-chat", prepare, body, "model"))
 
     def _run(self, req, writer):
         body = self._json(req)
@@ -2455,15 +2628,11 @@ class WebApp:
             raise _error("Background execution is disabled",
                          409, "background")
         note = str(body.get("note", "") or "")[:200]
-        sink = WebTurnSink(writer, self.app)
-        if not self.app.begin_operation("web-run"):
+        if mode == "foreground" and self.app.is_turn_busy():
             raise _error("Device is busy", 409, "busy")
-        if not self._start_stream(writer):
-            self.app.end_operation()
-            return
-        self.app.ui.bind(sink)
-        try:
-            sink.start()
+        sink = WebTurnSink(writer, self.app)
+
+        def body():
             if mode == "background":
                 try:
                     job = self.app.start_background(
@@ -2478,18 +2647,37 @@ class WebApp:
             else:
                 self._execute_loop(sink, False)
             sink.done(agent.pending_kind(), agent.turns)
-        except LLMStreamCancelled:
-            pass
-        except BaseException as exc:
+
+        if mode == "background":
+            # Starting a detached job returns immediately; no worker thread is
+            # needed and the connection can stay on the accept thread.
+            if not self.app.begin_operation("web-run"):
+                raise _error("Device is busy", 409, "busy")
+            if not self._start_stream(writer):
+                self.app.end_operation()
+                return
+            self.app.ui.bind(sink)
             try:
-                sink.error(agent.error_report(exc), "internal")
+                sink.start()
+                body()
             except LLMStreamCancelled:
                 pass
-        finally:
-            self.app.ui.unbind()
-            self.app.end_operation()
-            sink.stop()
-            writer.close()
+            except BaseException as exc:
+                try:
+                    sink.error(agent.error_report(exc), "internal")
+                except LLMStreamCancelled:
+                    pass
+            finally:
+                self.app.ui.unbind()
+                self.app.end_operation()
+                sink.stop()
+                writer.close()
+            return
+
+        self._detach(
+            writer,
+            lambda: self._turn_worker(
+                writer, sink, "web-run", lambda: None, body, "internal"))
 
     def _respond(self, sink, explanation, has_code, auto):
         sink.response(explanation, has_code, bool(self.app.agent.last_streamed))
@@ -2544,7 +2732,8 @@ class WebApp:
                 return
             try:
                 result = self.app.run_on_main(
-                    lambda: agent.execute_pending(self.app.executor)
+                    lambda: agent.execute_pending(self.app.executor),
+                    hold_feed=True,
                 )
             except BaseException as exc:
                 sink.error(

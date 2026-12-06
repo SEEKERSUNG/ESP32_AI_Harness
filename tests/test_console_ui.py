@@ -237,7 +237,7 @@ class MainRunner:
     def on_main_thread(self):
         return self.main_thread
 
-    def run_on_main(self, func):
+    def run_on_main(self, func, hold_feed=False):
         self.calls += 1
         return func()
 
@@ -322,9 +322,13 @@ class ApplicationStopTests(unittest.TestCase):
         app = Application.__new__(Application)
         app.main_thread_id = threading.get_ident()
         app.turn_lock = _thread.allocate_lock()
+        app.config_lock = _thread.allocate_lock()
+        app.pending_config = None
+        app.turn_active = False
         app.busy_source = source
         app.stop_requested = False
         app.backgrounds = None
+        app._notices = []
 
         class CancelUI:
             def __init__(self):
@@ -347,12 +351,37 @@ class ApplicationStopTests(unittest.TestCase):
         app.check_cancel()
         self.assertEqual(1, app._serial_ui.calls)
 
-    def test_web_owned_or_idle_turn_is_not_cancelled(self):
+    def test_web_owned_or_idle_turn_is_stoppable_when_busy(self):
         app = self.make_app("web-chat")
-        self.assertFalse(app.request_turn_stop())
-        self.assertFalse(app.stop_requested)
+        self.assertTrue(app.request_turn_stop())
+        self.assertTrue(app.stop_requested)
+        app.stop_requested = False
         app.busy_source = ""
         self.assertFalse(app.request_turn_stop())
+
+    def test_stop_flag_is_consumed_on_a_worker_thread(self):
+        app = self.make_app("web-chat")
+
+        class Router:
+            def sink(self):
+                return None
+
+        app.ui = Router()
+        app.stop_requested = True
+        cancelled = []
+
+        def run():
+            try:
+                app.check_cancel()
+            except LLMStreamCancelled:
+                cancelled.append(True)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual([True], cancelled)
+        self.assertFalse(app.stop_requested)
 
     def test_begin_operation_discards_a_stale_stop_flag(self):
         app = self.make_app("")
@@ -410,6 +439,30 @@ class ApplicationHandoffTests(unittest.TestCase):
         app.main_thread_id = threading.get_ident() + 1
         app.feed()
         self.assertEqual(1, app.supervisor.count)
+
+    def test_handoff_hold_feed_flag_controls_execution_active(self):
+        app = self.make_app()
+        seen = []
+
+        request = {
+            "func": lambda: seen.append(app.execution_active),
+            "hold_feed": False,
+            "started": False, "done": False, "result": None, "error": None,
+        }
+        app.main_request = request
+        app.pump_main_request()
+        self.assertEqual([False], seen)
+        self.assertFalse(app.execution_active)
+
+        request = {
+            "func": lambda: seen.append(app.execution_active),
+            "hold_feed": True,
+            "started": False, "done": False, "result": None, "error": None,
+        }
+        app.main_request = request
+        app.pump_main_request()
+        self.assertEqual([False, True], seen)
+        self.assertFalse(app.execution_active)
 
     def test_pump_publishes_errors(self):
         app = self.make_app()
@@ -538,8 +591,7 @@ class ApplicationConstructionTests(unittest.TestCase):
                 app = Application(
                     root=root,
                     config=MutableConfig(
-                        web_enabled=False, auto_run=True, code_limit=32,
-                        workspace_file_limit=4096),
+                        web_enabled=False, auto_run=True, code_limit=32),
                     supervisor=QuietSupervisor(),
                 )
             source = "value = 1\n" * 40 + "print('console-big-ok')\n"

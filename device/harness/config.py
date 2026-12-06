@@ -55,9 +55,6 @@ DEFAULTS = {
     "skills_in_prompt": 20,
     "skill_char_limit": 16384,
     "skill_list_limit": 50,
-    "workspace_file_limit": 131072,
-    "workspace_total_limit": 2097152,
-    "workspace_files_limit": 64,
     "workspace_read_limit": 131072,
     "workspace_list_limit": 100,
     "memory_char_limit": 8192,
@@ -116,6 +113,7 @@ DEFAULTS = {
     "background_max_jobs": 4,
     "background_max_records": 8,
     "background_thread_stack_kb": 32,
+    "web_turn_thread_stack_kb": 32,
     "schedule_file": "/state/schedules.json",
     "schedule_max_tasks": 8,
     "schedule_min_interval_s": 30,
@@ -261,8 +259,6 @@ class Config:
             ("max_tool_calls", 16, 128),
             ("max_tool_calls", 64, 128),
             ("memory_append_limit", 512, 2048),
-            ("workspace_file_limit", 32768, 131072),
-            ("workspace_total_limit", 262144, 2097152),
             ("workspace_read_limit", 16384, 131072),
             # The old 200/400-message live window could be exhausted long
             # before a large token budget. 2000 lets the configured token and
@@ -282,6 +278,12 @@ class Config:
         # and its dedicated key were removed; AUTO now uses provider-native
         # search or keyless Bing.
         legacy_config = legacy_limit
+        # Workspace storage quotas were removed. Keep only workspace_read_limit
+        # (one response/page) and workspace_list_limit (one directory view).
+        for key in ("workspace_file_limit", "workspace_total_limit",
+                    "workspace_files_limit"):
+            if self.values.pop(key, None) is not None:
+                legacy_config = True
         for key in ("auto_save_tools", "tools_in_prompt",
                     "tool_data_file_limit", "tool_data_total_limit",
                     "tool_data_files", "search_url", "search_content_limit",
@@ -313,6 +315,7 @@ class Config:
             ("background_max_jobs", 4, 1, 4),
             ("background_max_records", 8, 2, 16),
             ("background_thread_stack_kb", 32, 8, 64),
+            ("web_turn_thread_stack_kb", 32, 8, 64),
             # ESP-IDF accepts 2-21 dBm; keep one step below its maximum.
             ("wifi_txpower_dbm", 10, 2, 20),
         ):
@@ -420,3 +423,48 @@ class Config:
     def validate_wifi(self):
         if not self.secret("wifi_ssid"):
             raise ConfigError("Wi-Fi is not configured (use /wifi)")
+
+
+class ConfigDraft:
+    """Copy-on-write settings used while a model turn is running.
+
+    A staged draft never mutates the live config. It is applied atomically at
+    the end of the turn so an in-flight request cannot observe a half-updated
+    base_url/model/credential pair.
+    """
+
+    def __init__(self, values, secrets):
+        self.values = dict(values)
+        self.secrets = dict(secrets)
+        self.model_changed = False
+        self.mcp_changed = False
+        self.timezone_changed = False
+        self.agent_cache_reset = False
+        self.restart_required = False
+
+    @classmethod
+    def from_config(cls, config):
+        return cls(config.values, config.secrets)
+
+    def clone(self):
+        draft = ConfigDraft(self.values, self.secrets)
+        draft.model_changed = self.model_changed
+        draft.mcp_changed = self.mcp_changed
+        draft.timezone_changed = self.timezone_changed
+        draft.agent_cache_reset = self.agent_cache_reset
+        draft.restart_required = self.restart_required
+        return draft
+
+    def get(self, name, default=None):
+        return self.values.get(name, default)
+
+    def set(self, name, value, save=True):
+        self.values[name] = value
+
+    def secret(self, name, default=""):
+        return self.secrets.get(name, default)
+
+    def set_secret(self, name, value, save=True):
+        if name not in SECRET_DEFAULTS:
+            raise ConfigError("Unknown secret: %s" % name)
+        self.secrets[name] = value

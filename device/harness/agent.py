@@ -617,13 +617,9 @@ def _format_workspace_find(result):
 
 def _workspace_limits_text(config):
     return (
-        "Workspace limits: %s chars per file, %s chars total, %s files; "
-        "action=summary reports current usage."
-        % (
-            config.get("workspace_file_limit", 131072),
-            config.get("workspace_total_limit", 2097152),
-            config.get("workspace_files_limit", 64),
-        )
+        "Workspace storage has no per-file, total-size or file-count quota; "
+        "action=summary reports current usage and read uses offset/limit "
+        "paging."
     )
 
 
@@ -765,13 +761,12 @@ def system_prompt(config, board, workspace=False):
         "If you need a decision or information that only the user can provide, use the __ask "
         "built-in tool instead of asking in plain text; the turn ends and the user's next message "
         "is the answer. Never use __ask to request execution output. "
-        "The configured code-block size limit is %s characters; a stored "
-        "workspace script may be up to %s characters. Device: %s"
+        "The configured code-block size limit is %s characters; stored "
+        "workspace scripts have no workspace size quota. Device: %s"
         % (
             config.get("code_timeout_s", 20),
             config.get("code_timeout_max_s", 300),
             config.get("code_limit"),
-            config.get("workspace_file_limit", 131072),
             board.capabilities(),
         )
     )
@@ -2053,6 +2048,10 @@ class Agent:
         self._trim_warned = False
         self._context_fit_warned = False
         self._system_tokens_at = None
+        # Web status polls estimate the same history every few seconds. Cache
+        # the token/char totals until the history list or summary changes.
+        self._usage_cache = None
+        self._usage_cache_key = None
         self._native_tools_failed = False
         self._last_reasoning = ""
         self._context_warned = False
@@ -2363,7 +2362,11 @@ class Agent:
                 explanation, tool_call = parse_tool_call(
                     response,
                     self.config.get("tool_args_limit", 2048),
-                    self.config.get("workspace_file_limit", 131072) * 2 + 4096,
+                    # __workspace write carries file text; the model response
+                    # itself is the real bound now that workspace quotas are
+                    # gone. Allow worst-case JSON escaping overhead.
+                    max(4096, int(self.config.get(
+                        "response_limit", 65536)) * 2 + 4096),
                     self.config.get("mcp_args_limit", 8192),
                     # __background start carries source code, not a short
                     # command. Allow worst-case JSON escaping overhead
@@ -4769,11 +4772,10 @@ class Agent:
                 summary = self.workspace.summary()
                 return ToolResult(
                     True,
-                    "workspace: %s\nfiles: %s/%s\nchars: %s/%s\n"
-                    "file limit: %s chars\ntmp: %s files, %s chars" % (
-                        summary["root"], summary["files"], summary["files_limit"],
-                        summary["chars"], summary["total_limit"],
-                        summary["file_limit"],
+                    "workspace: %s\nfiles: %s\nchars: %s\n"
+                    "tmp: %s files, %s chars" % (
+                        summary["root"], summary["files"],
+                        summary["chars"],
                         summary["tmp_files"], summary["tmp_chars"],
                     ),
                     "", 0,
@@ -4943,10 +4945,9 @@ class Agent:
                 summary = self.workspace.clean_tmp()
                 return ToolResult(
                     True,
-                    "Cleaned /workspace/tmp; workspace has %s/%s files and "
-                    "%s/%s chars." % (
-                        summary["files"], summary["files_limit"],
-                        summary["chars"], summary["total_limit"]),
+                    "Cleaned /workspace/tmp; workspace has %s files and "
+                    "%s chars." % (
+                        summary["files"], summary["chars"]),
                     "", 0,
                     meta={"delta": summary.get("delta", 0)},
                 )
@@ -4962,13 +4963,7 @@ class Agent:
                     raise WorkspaceError("Workspace execution requires a .py file")
                 if self.executor is None:
                     return ToolResult(False, "", "Execution is unavailable", 0)
-                run_limit = self.workspace.source_limit()
-                bundle = self.workspace.read_source(path, limit=run_limit + 1)
-                if bundle["truncated"] or len(bundle["text"]) > run_limit:
-                    raise WorkspaceError(
-                        "Workspace script exceeds workspace_file_limit=%s"
-                        % run_limit
-                    )
+                bundle = self.workspace.read_source(path)
                 source = bundle["text"]
                 background = args.get("background", False)
                 if isinstance(background, str):
@@ -5328,7 +5323,7 @@ class Agent:
         self._persist()
         return self.original_request
 
-    def compact(self):
+    def compact(self, feed=None):
         if self._compacting:
             raise AgentError("Compaction is already running")
         if not self.history:
@@ -5341,7 +5336,7 @@ class Agent:
             - self._summary_budget_tokens())
         if target_tokens < 1024:
             target_tokens = 1024
-        result = self._compact_history(target_tokens)
+        result = self._compact_history(target_tokens, feed=feed)
         self._context_warned = False
         return result
 
@@ -5369,10 +5364,37 @@ class Agent:
                 return self._system_tokens
         return self._system_tokens_now()
 
+    def _cached_history_usage(self):
+        history = self.history
+        # The first/last message ids distinguish a replaced or rewritten
+        # window without retaining a reference to the old list (which could
+        # keep a compacted-away history alive in RAM). Appends change len.
+        key = (
+            len(history),
+            len(self.summary),
+            id(history[0]) if history else 0,
+            id(history[-1]) if history else 0,
+        )
+        if self._usage_cache_key == key:
+            return self._usage_cache
+        usage = {
+            "tokens": self._messages_tokens(history),
+            "chars": self._message_chars(history),
+        }
+        self._usage_cache = usage
+        self._usage_cache_key = key
+        return usage
+
     def context_usage(self, fresh=False):
         system_tokens = (
             self._system_tokens_now() if fresh else self._cached_system_tokens())
-        history_tokens = self._messages_tokens(self.history)
+        if fresh:
+            history_tokens = self._messages_tokens(self.history)
+            history_chars = self._history_chars()
+        else:
+            cached = self._cached_history_usage()
+            history_tokens = cached["tokens"]
+            history_chars = cached["chars"]
         estimated = system_tokens + history_tokens
         limit = self.config.get("context_tokens", 200000)
         return {
@@ -5381,7 +5403,7 @@ class Agent:
             "system_tokens": system_tokens,
             "history_tokens": history_tokens,
             "messages": len(self.history),
-            "chars": self._history_chars(),
+            "chars": history_chars,
             "summary_chars": len(self.summary),
             "auto_compact": bool(self.config.get("auto_compact", True)),
             "auto_compact_tokens": self.config.get("auto_compact_tokens", 150000),
@@ -5623,7 +5645,7 @@ class Agent:
             timeout=timeout,
         )
 
-    def _compact_history(self, target_tokens=None):
+    def _compact_history(self, target_tokens=None, feed=None):
         keep = self._int_config("compact_keep_messages", 4)
         if keep < 1:
             keep = 1
@@ -5716,6 +5738,11 @@ class Agent:
         self._compacting = True
         try:
             while covered < len(old_messages) and chunks < chunk_limit:
+                # Manual compaction runs on the serial main thread. Feed
+                # between chunks so prompt construction and summary merging do
+                # not rely only on the HTTP receive loop for the watchdog.
+                if feed is not None:
+                    feed()
                 existing_prefix = ""
                 if self.summary:
                     existing_prefix = (
@@ -5730,6 +5757,8 @@ class Agent:
                 chunk, count = self._summary_chunk(
                     old_messages, covered, transcript_limit,
                     SUMMARY_OBSERVATION_CHARS)
+                if feed is not None:
+                    feed()
                 if count <= 0:
                     stopped = "no message fit the summary window"
                     break
@@ -5746,6 +5775,8 @@ class Agent:
                             self.config.get("summary_max_tokens", 2048),
                         ),
                     )
+                    if feed is not None:
+                        feed()
                 except LLMStreamCancelled:
                     # Nothing has been removed yet; discard partial summary
                     # merges so the next run starts from the committed state.

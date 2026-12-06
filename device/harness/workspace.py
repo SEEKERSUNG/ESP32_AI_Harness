@@ -197,27 +197,10 @@ class Workspace:
                 raise WorkspaceError("Workspace files must be UTF-8 text")
         return str(value)
 
-    def file_limit(self):
-        return self._limit("workspace_file_limit", 131072)
-
-    def total_limit(self):
-        return self._limit(
-            "workspace_total_limit", 2097152,
-            maximum=4 * 1024 * 1024)
-
-    def files_limit(self):
-        return self._limit("workspace_files_limit", 64)
-
     def read_limit(self):
-        # A read call can never return more than one whole workspace file.
-        # Keeping the defaults equal makes a single read cover the full file.
-        return min(
-            self._limit("workspace_read_limit", 131072),
-            self.file_limit(),
-        )
-
-    def source_limit(self):
-        return self.file_limit()
+        # A single read response is bounded by RAM/browser needs, not by a
+        # storage quota; callers can page with offset/limit.
+        return self._limit("workspace_read_limit", 131072)
 
     def list_limit(self):
         return self._limit("workspace_list_limit", 100)
@@ -363,7 +346,7 @@ class Workspace:
             })
         return sorted(entries, key=lambda item: item["path"])
 
-    def _read_capped(self, relative, limit, offset=0):
+    def _read_capped(self, relative, limit=None, offset=0):
         path, clean = self.path(relative, allow_empty=False)
         if self._is_dir(path):
             raise WorkspaceError("Cannot read a directory: %s" % self.display(clean))
@@ -377,8 +360,11 @@ class Workspace:
         except (TypeError, ValueError):
             offset = 0
         offset = max(0, min(offset, total))
-        limit = max(1, int(limit))
-        chunk = text[offset:offset + limit]
+        if limit is None:
+            chunk = text[offset:]
+        else:
+            limit = max(1, int(limit))
+            chunk = text[offset:offset + limit]
         next_offset = offset + len(chunk)
         return {
             "path": self.display(clean),
@@ -397,10 +383,12 @@ class Workspace:
         return self._read_capped(relative, cap, offset)
 
     def read_source(self, relative, limit=None):
-        """Read a complete script for execution, not a display-truncated view."""
-        cap = self.source_limit()
-        if limit is not None:
-            cap = min(int(limit), cap)
+        """Read a complete script for execution, not a display-truncated view.
+
+        No storage quota applies; callers that need a defensive cap can pass
+        ``limit`` explicitly.
+        """
+        cap = None if limit is None else max(1, int(limit))
         return self._read_capped(relative, cap)
 
     def _find_targets(self, relative, max_files):
@@ -498,8 +486,10 @@ class Workspace:
                 raise WorkspaceError("Invalid regex: %s" % exc)
         elif icase:
             needle = pattern.lower()
+        # File-count quotas no longer exist, but a search still needs a
+        # bounded traversal so one huge tree cannot stall the device.
         targets, files_truncated = self._find_targets(
-            path, max(64, self.files_limit()))
+            path, max(64, self.list_limit() * 4))
         entries = []
         total = 0
         shown = 0
@@ -515,9 +505,8 @@ class Workspace:
                 scan_truncated = True
                 break
             try:
-                if size > self.file_limit() * 4:
-                    skipped += 1
-                    continue
+                # The scan byte budget below bounds how much of the workspace
+                # is read; there is no per-file storage quota to skip.
                 text = read_text(full)
             except Exception:
                 skipped += 1
@@ -675,8 +664,6 @@ class Workspace:
         if self._is_dir(path):
             raise WorkspaceError("Cannot write a directory: %s" % self.display(clean))
         value = self._text_value(value)
-        if len(value) > self.file_limit():
-            raise WorkspaceError("Workspace file exceeds %s characters" % self.file_limit())
         exists = os.path.exists(path) if hasattr(os, "exists") else self._file_exists(path)
         if exists and not overwrite:
             raise WorkspaceError("Workspace file exists: %s" % self.display(clean))
@@ -685,11 +672,6 @@ class Workspace:
             current = os.stat(path)[6]
         except OSError:
             pass
-        count, total = self.totals()
-        if not exists and count >= self.files_limit():
-            raise WorkspaceError("Workspace exceeds %s files" % self.files_limit())
-        if total - current + len(value) > self.total_limit():
-            raise WorkspaceError("Workspace exceeds %s characters" % self.total_limit())
         self._ensure_parent(self._parts(clean, allow_empty=False))
         write_text(path, value)
         forget_workspace_module(path)
@@ -709,12 +691,7 @@ class Workspace:
                   else self._file_exists(path))
         existing = ""
         if exists:
-            bundle = self.read_source(relative)
-            if bundle["truncated"]:
-                raise WorkspaceError(
-                    "Workspace file exceeds %s characters"
-                    % self.source_limit())
-            existing = bundle["text"]
+            existing = self.read_source(relative)["text"]
         return self.write(relative, existing + value, overwrite=True)
 
     def replace(self, relative, match, value, all=False):
@@ -725,11 +702,7 @@ class Workspace:
         if self._is_dir(path):
             raise WorkspaceError(
                 "Cannot replace in a directory: %s" % self.display(clean))
-        bundle = self.read_source(relative)
-        if bundle["truncated"]:
-            raise WorkspaceError(
-                "Workspace file exceeds %s characters" % self.source_limit())
-        text = bundle["text"]
+        text = self.read_source(relative)["text"]
         count = text.count(match)
         if count == 0:
             message = "match not found in %s" % self.display(clean)
@@ -758,16 +731,18 @@ class Workspace:
     def write_bytes(self, relative, value, overwrite=True, limit=None):
         """Write raw bytes, used by the HTTP download tool.
 
-        The default per-file limit is the workspace text limit; callers may
-        pass a larger limit (still bounded by the workspace total).
+        No workspace storage quota applies. ``limit`` is an optional caller
+        policy (for example the bounded ``__http`` download size); when omitted
+        the whole payload is written.
         """
         path, clean = self.path(relative, allow_empty=False)
         if self._is_dir(path):
             raise WorkspaceError("Cannot write a directory: %s" % self.display(clean))
         data = bytes(value)
-        maximum = max(1, int(limit or self.file_limit()))
-        if len(data) > maximum:
-            raise WorkspaceError("File exceeds %s bytes" % maximum)
+        if limit is not None:
+            maximum = max(1, int(limit))
+            if len(data) > maximum:
+                raise WorkspaceError("File exceeds %s bytes" % maximum)
         exists = os.path.exists(path) if hasattr(os, "exists") else self._file_exists(path)
         if exists and not overwrite:
             raise WorkspaceError("Workspace file exists: %s" % self.display(clean))
@@ -776,11 +751,6 @@ class Workspace:
             current = os.stat(path)[6]
         except OSError:
             pass
-        count, total = self.totals()
-        if not exists and count >= self.files_limit():
-            raise WorkspaceError("Workspace exceeds %s files" % self.files_limit())
-        if total - current + len(data) > self.total_limit():
-            raise WorkspaceError("Workspace exceeds %s bytes" % self.total_limit())
         self._ensure_parent(self._parts(clean, allow_empty=False))
         temporary = path + ".tmp"
         with open(temporary, "wb") as handle:
@@ -913,7 +883,4 @@ class Workspace:
             "chars": total,
             "tmp_files": tmp_count,
             "tmp_chars": tmp_total,
-            "file_limit": self.file_limit(),
-            "total_limit": self.total_limit(),
-            "files_limit": self.files_limit(),
         }

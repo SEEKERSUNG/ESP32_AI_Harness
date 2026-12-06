@@ -64,9 +64,11 @@ URL:  http://192.168.4.1/
 
 默认 `persist_conversation=true`，已提交的历史、摘要和首个用户请求锚点保存在 `/state/conversation.json` 基础快照中；正常回合只把新消息追加到 `<conversation>.log`，压缩、回退、裁剪或日志达到预算时才重写基础文件。设备复位/重启后先读快照再重放日志；`/clear` 删除基础与日志两个文件，恢复出厂设置也会删除。“设置 → Harness 行为”可关闭持久化。对话可能包含用户粘贴的敏感文本，文件位于设备明文文件系统。上下文预算按近似 token 计算：ASCII 约 4 字符/token，非 ASCII 约 1 字符/token；默认 `context_tokens=200000`，可在网页“设置 → Harness 行为”调整（1024–2000000）。达到实时消息数、字符数或 token 限制时，最旧消息会先被移除，但当前任务、源码和执行观察会被保留。持久化快照的 200K/400 条上限是崩溃恢复窗口，不限制实时上下文。单次任务超过 `input_limit`（默认 2000 字符）会被拒绝。
 
-`/undo` 只回退对话上下文，不恢复工作区文件、Skill、Memory 或执行造成的设备状态；它会同时清除待执行代码、Skill 提案、待回答问题和最近执行结果。网页不再提供顶栏回退按钮；每条真实用户消息旁显示“回退到这里”，实时消息在正常完成或手动停止后设备回合结束时补上按钮，刷新历史后同样显示。压缩摘要不会被重建；历史索引以当前 `agent.history` 为准。
+`/undo` 只回退对话上下文，不恢复工作区文件、Skill、Memory 或执行造成的设备状态；它会同时清除待执行代码、Skill 提案、待回答问题和最近执行结果。网页不再提供顶栏回退按钮；每条真实用户消息旁显示“回退到这里”，实时消息在正常完成或手动停止后设备回合结束时补上按钮，刷新历史后同样显示。后台任务 `queued/running` 时拒绝回退并提示先 `/background stopdiscard`；只有 `ready` 结果时网页会列出将丢弃的任务编号，确认后发送 `confirm_background:true`，串口要求 y/N 确认，不会再静默丢结果。压缩摘要不会被重建；历史索引以当前 `agent.history` 为准。
 
 自动压缩默认开启：估算上下文达到 `auto_compact_tokens`（默认 150000，可在网页设置调整，必须小于 `context_tokens`），或者历史接近实时消息/字符上限（`history_messages`/`history_chars`）时，Harness 会从最旧消息开始分片（每片不超过 `summary_input_chars`，最多 `compact_chunk_limit` 片）用流式请求合并摘要，按预算保留最近消息（优先 `compact_keep_messages` 条；单条过大时会缩小窗口，至少保留最新 1 条），并把摘要放入系统提示词。只有已经送入摘要的最旧消息才会被删除；本次没覆盖到的旧消息会保留到下次压缩，不会先删后摘要。首个用户请求会作为会话锚点单独保存并始终注入系统提示词，因此压缩后仍能回答“最初问的是什么”；`/clear` 才会重置锚点。摘要请求至少使用 `summary_timeout`（默认 300 秒），并复用 API 重试策略。`/compact` 可随时手动执行；`/context` 会报告硬裁剪丢弃的消息数。
+
+模型回合进行中，网页设置保存不会立刻写入 `config.json`，而是暂存到 `ConfigDraft` 并在回合结束时原子应用；网页密码修改仍要求空闲。网页回合现在运行在独立 worker 上，回合期间 `/api/status`、`/api/history`、设置读取、任务/文件读取和 `/api/stop` 都可正常访问；第二次对话、回退、AUTO 切换和写入类维护操作仍返回 409。
 
 ## MEMORY.md
 
@@ -217,7 +219,7 @@ Harness 不再支持模型自定义可执行 Tool。模型通过原生 function 
 
 短程序应优先在前台执行；只有长时间运行、需要与用户继续交互并行，或用户明确要求时才使用后台，并应说明原因。`background_execution=true`（默认）时，网页 AUTO 运行和手动“后台运行”会创建后台任务；每个任务在自己的 worker 线程执行。`__workspace action=run` 支持 `background=true`，串口可用 `/workspace run bg <path>` 直接把工作区脚本放入后台。`/api/chat` 或 `/api/run` 的 NDJSON 流在任务入队后结束，浏览器通过 `/api/status.backgrounds` 轮询所有任务。AUTO 模式（`auto_run=true`）且 `auto_feedback=true` 时，设备主线程在 `esp32>` 空闲时会自动把已完成结果写入上下文并继续模型对话；网页只显示状态，不再要求手动选择“继续/丢弃”，即使浏览器标签页关闭或隐藏也能继续。自动继续期间网页轮询 `GET /api/live` 增量显示回复，完成后以 `/api/history` 为准。AUTO 关闭或 `auto_feedback=false` 时保留手动“继续/丢弃”按钮和串口 `/continue`。最多同时运行 `background_max_jobs` 个（默认 4，可在“设置 → Harness 行为”改为 1–4），超出的任务保持 `queued`，槽位空出后自动启动。结果观察会带上原任务摘要，并提示“其他后台任务可能仍在运行、后续用户消息可能无关”，避免把另外插入的问题混进原任务。任务记录保存在 `/state/background.json`（受 `persist_conversation` 控制，默认最多 8 条）；达到 `background_max_records` 后创建新任务会被拒绝，错误会给出 `retained N/M` 和至少需要继续/丢弃的条数，`/background list` 头部也显示该配额。设备重启后已完成结果可恢复，未完成记录显示为 `error` 且不会自动重跑。降低 `background_max_records` 只会裁剪失败/非 ready 记录，不会静默丢弃可继续的 ready 结果。
 
-后台运行期间**仍可发送新对话、前台运行代码或再创建后台任务**。AUTO 开启时，新生成的代码会创建新的后台任务；槽位满则排队。手动待执行卡片提供“前台运行”和“后台运行”两个按钮；前台运行回到串口主线程，与后台任务并行。`__workspace run` 也回到主线程，可以运行。网页模型/Harness 配置在任务运行期间可以修改（只影响后续回合）；Wi-Fi/CA、回退、`/clear`、`/repl` 和恢复出厂设置等维护操作仍被拒绝。AUTO 模式下新的对话结束后，如果某个后台结果已就绪，设备主线程会按 `auto_feedback` 自动继续该任务（手动模式由网页轮询继续）；若存在待执行代码、Skill 提案或问题，则先等待处理，之后再自动继续。`/api/status` 的 `turn_busy` 只表示模型回合锁，`busy` 还包含后台任务。
+后台运行期间**仍可发送新对话、前台运行代码或再创建后台任务**。AUTO 开启时，新生成的代码会创建新的后台任务；槽位满则排队。手动待执行卡片提供“前台运行”和“后台运行”两个按钮；前台运行回到串口主线程，与后台任务并行。`__workspace run` 也回到主线程，可以运行。网页模型/Harness 配置在任务运行期间可以修改（只影响后续回合），`/compact` 也允许（只摘要、不删除未摘要消息）；回退在任务 `queued/running` 时被拒绝，只有 `ready` 结果时需显式确认；Wi-Fi/CA、`/clear`、`/repl` 和恢复出厂设置等维护操作仍被拒绝。AUTO 模式下新的对话结束后，如果某个后台结果已就绪，设备主线程会按 `auto_feedback` 自动继续该任务（手动模式由网页轮询继续）；若存在待执行代码、Skill 提案或问题，则先等待处理，之后再自动继续。`/api/status` 的 `turn_busy` 只表示模型回合锁，`busy` 还包含后台任务。
 
 AI 可通过内置 `__background` 工具管理多个任务：
 
@@ -319,7 +321,7 @@ GPIO 26–37（Flash/PSRAM）、43/44（控制台 UART）、19/20（原生 USB�
 | `/workspace remove <path>` | 删除文件/空目录（确认） |
 | `/workspace clean` | 清空 `/workspace/tmp`（确认） |
 
-模型通过 `__workspace` 工具读写；`write`/`append`/`replace` 修改文件，`replace` 使用唯一 `match`（`all=true` 可全部替换，空 `content` 删除匹配）。`remove` 支持单个 `path`，也支持 `paths` 数组一次删除多个文件；`clean` 清空 `/workspace/tmp`（等价于 `/workspace clean`）。`read` 支持 `offset`/`limit` 分页和 `match` 过滤；`find` 按字面子串（`regex=true` 为正则）跨文件搜索，按行号去重并明确报告“N of M”命中数，`max_hits=0` 只给总数；字面搜索有 1 MB 字节读取预算，正则默认忽略大小写通过小写化 pattern（保留 `\S` 等转义）和文本实现，并有 512 KB 字节 / 4096 次匹配预算；超出时都返回 `scan_truncated`，防止看门狗复位。默认 `workspace_file_limit=131072`（128 KB）、`workspace_total_limit=2097152`（2 MB）、`workspace_read_limit=131072`，`read` 默认一次可读满单文件。需要多轮调试的长程序应首次写入 `/workspace/tmp`，之后只发送改动片段并 `run`，避免每轮重发完整程序。`/workspace` 持久保存用户资料，`/workspace/tmp` 重启和更新后也保留，需要时用 `__workspace action=clean` 或 `/workspace clean` 清空。工作区脚本不会自动执行；开启 `/auto run on` 后，模型可用 `__workspace run` 直接执行 `.py` 并拿到输出，否则 Harness 会显示源码并要求串口确认。短脚本用前台 `run`；长时间运行的脚本可传 `background=true`（或串口 `/workspace run bg <path>`）创建后台任务。详见 [Workspace](workspace.md)。
+模型通过 `__workspace` 工具读写；`write`/`append`/`replace` 修改文件，`replace` 使用唯一 `match`（`all=true` 可全部替换，空 `content` 删除匹配）。`remove` 支持单个 `path`，也支持 `paths` 数组一次删除多个文件；`clean` 清空 `/workspace/tmp`（等价于 `/workspace clean`）。`read` 支持 `offset`/`limit` 分页和 `match` 过滤；`find` 按字面子串（`regex=true` 为正则）跨文件搜索，按行号去重并明确报告“N of M”命中数，`max_hits=0` 只给总数；字面搜索有 1 MB 字节读取预算，正则默认忽略大小写通过小写化 pattern（保留 `\S` 等转义）和文本实现，并有 512 KB 字节 / 4096 次匹配预算；超出时都返回 `scan_truncated`，防止看门狗复位。工作区存储没有单文件、总空间或文件数量配额；`workspace_read_limit=131072` 只限制单次读取，`read` 可用 `offset`/`next_offset` 分页。需要多轮调试的长程序应首次写入 `/workspace/tmp`，之后只发送改动片段并 `run`，避免每轮重发完整程序。`/workspace` 持久保存用户资料，`/workspace/tmp` 重启和更新后也保留，需要时用 `__workspace action=clean` 或 `/workspace clean` 清空。工作区脚本不会自动执行；开启 `/auto run on` 后，模型可用 `__workspace run` 直接执行 `.py` 并拿到输出，否则 Harness 会显示源码并要求串口确认。短脚本用前台 `run`；长时间运行的脚本可传 `background=true`（或串口 `/workspace run bg <path>`）创建后台任务。详见 [Workspace](workspace.md)。
 
 ## 典型流程
 

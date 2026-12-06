@@ -377,6 +377,26 @@ class CompactionTests(unittest.TestCase):
         self.assertIn("Original user request", agent._system_content())
         self.assertIn("first task", agent._system_content())
 
+    def test_manual_compaction_feeds_between_summary_steps(self):
+        llm = FakeLLM("Summary")
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=2,
+            summary_char_limit=200,
+            history_messages=20,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        agent.history = [
+            {"role": "user", "content": "first task"},
+            {"role": "assistant", "content": "first answer"},
+            {"role": "user", "content": "second task"},
+            {"role": "assistant", "content": "second answer"},
+        ]
+        feeds = []
+        self.assertTrue(agent.compact(feed=lambda: feeds.append(1)))
+        # Before the chunk, after building it, and after the summary request.
+        self.assertGreaterEqual(len(feeds), 3)
+
     def test_compaction_uses_streaming_with_long_timeout(self):
         llm = FakeLLM("Streamed summary")
         config = DummyConfig(
@@ -796,6 +816,35 @@ class CompactionTests(unittest.TestCase):
             agent.clear()
             agent.context_usage()
             self.assertEqual(4, len(calls))
+
+    def test_context_usage_caches_history_totals_until_history_changes(self):
+        agent = Agent(DummyConfig(), FakeLLM(), DummyBoard())
+        agent.history = [
+            {"role": "user", "content": "abcd"},
+            {"role": "assistant", "content": "efgh"},
+        ]
+        calls = []
+        original = agent._messages_tokens
+
+        def counted(messages):
+            calls.append(1)
+            return original(messages)
+
+        agent._messages_tokens = counted
+        first = agent.context_usage()
+        second = agent.context_usage()
+        self.assertEqual(1, len(calls))
+        self.assertEqual(first["history_tokens"], second["history_tokens"])
+        agent.history.append({"role": "user", "content": "more"})
+        third = agent.context_usage()
+        self.assertEqual(2, len(calls))
+        self.assertGreater(third["history_tokens"], second["history_tokens"])
+        agent.summary = "summary"
+        agent.context_usage()
+        self.assertEqual(3, len(calls))
+        agent.clear()
+        agent.context_usage()
+        self.assertEqual(4, len(calls))
 
     def test_clear_resets_summary(self):
         agent = Agent(DummyConfig(), FakeLLM(), DummyBoard())
@@ -2235,8 +2284,8 @@ class AgentTests(unittest.TestCase):
             DummyConfig(auto_run=True), DummyBoard(), workspace=True)
         self.assertIn("__workspace", prompt)
         self.assertIn("listdir/open/stat", prompt)
-        self.assertIn("131072 chars per file", prompt)
-        self.assertIn("2097152 chars total", prompt)
+        self.assertIn("no per-file, total-size or file-count quota", prompt)
+        self.assertIn("no per-file, total-size or file-count quota", prompt)
         self.assertIn("do not ask the user whether to continue or discard",
                       prompt.lower())
         without_workspace = system_prompt(
@@ -2288,7 +2337,7 @@ class AgentTests(unittest.TestCase):
         self.assertIn("replace", actions)
         self.assertIn("clean", actions)
         self.assertIn("several debug cycles", prompt)
-        self.assertIn("2097152 chars total", prompt)
+        self.assertIn("no per-file, total-size or file-count quota", prompt)
         self.assertIn("/workspace/tmp", prompt)
 
         textual = Agent(
@@ -2306,7 +2355,7 @@ class AgentTests(unittest.TestCase):
         self.assertIn('"action":"replace"', prompt)
         self.assertIn('"action":"clean"', prompt)
         self.assertIn('"paths"', prompt)
-        self.assertIn("2097152 chars total", prompt)
+        self.assertIn("no per-file, total-size or file-count quota", prompt)
         self.assertIn("write it once to /workspace/tmp", prompt)
 
     def test_native_tool_calls_execute_and_feed_tool_messages(self):
@@ -2607,7 +2656,6 @@ class AgentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             config = DummyConfig(
                 stream=False, auto_run=True, code_limit=32,
-                workspace_file_limit=4096,
             )
             workspace = Workspace(root, config, clean_tmp=False)
             source = "value = 1\n" * 40 + "print('above-code-limit')\n"

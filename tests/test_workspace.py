@@ -100,12 +100,9 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(
                 "print(1)\n", workspace.read("tmp/new.py")["text"])
 
-    def test_write_bytes_and_limit(self):
+    def test_write_bytes_and_optional_caller_limit(self):
         with tempfile.TemporaryDirectory() as root:
-            config = DummyConfig(
-                workspace_file_limit=4, workspace_total_limit=8,
-            )
-            workspace = Workspace(root, config, clean_tmp=False)
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
             result = workspace.write_bytes(
                 "downloads/a.bin", b"\x00\x01\x02", limit=4
             )
@@ -149,41 +146,28 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(
                 "print('again')\n", reloaded.read("tmp/reused.py")["text"])
 
-    def test_file_and_total_limits(self):
+    def test_no_storage_quotas(self):
         with tempfile.TemporaryDirectory() as root:
-            config = DummyConfig(
-                workspace_file_limit=10,
-                workspace_total_limit=15,
-                workspace_files_limit=2,
-            )
-            workspace = Workspace(root, config, clean_tmp=False)
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
             workspace.write("a.txt", "12345")
-            with self.assertRaises(WorkspaceError):
-                workspace.write("b.txt", "12345678901")
-            workspace.write("b.txt", "12345")
-            with self.assertRaises(WorkspaceError):
-                workspace.write("c.txt", "1")
+            workspace.write("b.txt", "x" * 200000)
+            for index in range(70):
+                workspace.write("many/%s.txt" % index, "1")
+            summary = workspace.summary()
+            self.assertEqual(72, summary["files"])
+            self.assertGreater(summary["chars"], 200000)
+            self.assertNotIn("file_limit", summary)
+            self.assertNotIn("total_limit", summary)
+            self.assertNotIn("files_limit", summary)
 
-    def test_write_and_append_enforce_the_same_limits(self):
+    def test_large_write_and_append_are_allowed(self):
         with tempfile.TemporaryDirectory() as root:
-            config = DummyConfig(
-                workspace_file_limit=10, workspace_total_limit=15)
-            workspace = Workspace(root, config, clean_tmp=False)
-            workspace.write("a.txt", "12345")
-            workspace.append("a.txt", "67890")
-            with self.assertRaises(WorkspaceError) as raised:
-                workspace.append("a.txt", "1")
-            self.assertIn("exceeds 10 characters", str(raised.exception))
-            with self.assertRaises(WorkspaceError) as raised:
-                workspace.write("a.txt", "12345678901")
-            self.assertIn("exceeds 10 characters", str(raised.exception))
-            workspace.write("b.txt", "12345")
-            with self.assertRaises(WorkspaceError) as raised:
-                workspace.append("b.txt", "1")
-            self.assertIn("exceeds 15 characters", str(raised.exception))
-            with self.assertRaises(WorkspaceError) as raised:
-                workspace.write("c.txt", "1")
-            self.assertIn("exceeds 15 characters", str(raised.exception))
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("a.txt", "x" * 100000)
+            workspace.append("a.txt", "y" * 100000)
+            self.assertEqual(200000, workspace.read("a.txt")["chars"])
+            workspace.write("b.txt", "z" * 300000)
+            self.assertEqual(300000, workspace.read("b.txt")["chars"])
 
     def test_remove_and_clean_tmp(self):
         with tempfile.TemporaryDirectory() as root:
@@ -199,12 +183,11 @@ class WorkspaceTests(unittest.TestCase):
             workspace.clean_tmp()
             self.assertEqual([], workspace.list("tmp"))
 
-    def test_default_limits_are_128k_and_2m(self):
+    def test_default_read_and_list_limits_remain_transport_bounds(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Workspace(root, DummyConfig(), clean_tmp=False)
-            self.assertEqual(131072, workspace.file_limit())
-            self.assertEqual(2097152, workspace.total_limit())
             self.assertEqual(131072, workspace.read_limit())
+            self.assertEqual(100, workspace.list_limit())
 
     def test_read_supports_offset_and_limit(self):
         with tempfile.TemporaryDirectory() as root:
@@ -227,19 +210,17 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(10, page["next_offset"])
             self.assertFalse(page["truncated"])
 
-    def test_read_limit_follows_file_limit(self):
+    def test_read_limit_is_independent_of_storage(self):
         with tempfile.TemporaryDirectory() as root:
-            config = DummyConfig(
-                workspace_file_limit=10, workspace_read_limit=100)
+            config = DummyConfig(workspace_read_limit=100)
             workspace = Workspace(root, config, clean_tmp=False)
             workspace.write("a.txt", "0123456789")
-            self.assertEqual(10, workspace.read_limit())
+            self.assertEqual(100, workspace.read_limit())
             page = workspace.read("a.txt")
             self.assertEqual("0123456789", page["text"])
             self.assertFalse(page["truncated"])
 
-            config = DummyConfig(
-                workspace_file_limit=10, workspace_read_limit=4)
+            config = DummyConfig(workspace_read_limit=4)
             workspace = Workspace(root, config, clean_tmp=False)
             page = workspace.read("a.txt")
             self.assertEqual("0123", page["text"])
@@ -285,11 +266,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_find_large_literal_uses_fast_total(self):
         with tempfile.TemporaryDirectory() as root:
-            config = DummyConfig(
-                workspace_file_limit=1024 * 1024,
-                workspace_total_limit=2 * 1024 * 1024,
-            )
-            workspace = Workspace(root, config, clean_tmp=False)
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
             workspace.write("big.txt", "x" * 600000)
             result = workspace.find("x", max_hits=5)
             self.assertEqual(600000, result["matches"])
@@ -298,11 +275,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_find_literal_scan_is_bounded(self):
         with tempfile.TemporaryDirectory() as root:
-            config = DummyConfig(
-                workspace_file_limit=131072,
-                workspace_total_limit=2 * 1024 * 1024,
-            )
-            workspace = Workspace(root, config, clean_tmp=False)
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
             for index in range(9):
                 workspace.write("f%d.txt" % index, "x" * 131072)
             result = workspace.find("zzz_not_there")
@@ -315,11 +288,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_find_regex_scan_is_bounded(self):
         with tempfile.TemporaryDirectory() as root:
-            config = DummyConfig(
-                workspace_file_limit=1024 * 1024,
-                workspace_total_limit=2 * 1024 * 1024,
-            )
-            workspace = Workspace(root, config, clean_tmp=False)
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
             workspace.write("big.txt", "x" * 600000)
             result = workspace.find("x", regex=True, max_hits=5)
             self.assertTrue(result["scan_truncated"])

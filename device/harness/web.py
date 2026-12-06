@@ -123,6 +123,9 @@ class WebWriter:
         self.conn = conn
         self.closed = False
         self.headers_sent = False
+        # A long turn transfers ownership of this socket to a worker thread.
+        # The accept loop must not close a detached writer.
+        self.detached = False
 
     def send_all(self, data):
         if self.closed:
@@ -476,7 +479,8 @@ class WebServer:
                     except Exception:
                         pass
                 finally:
-                    writer.close()
+                    if not writer.detached:
+                        writer.close()
                 self._tick()
         except BaseException as exc:
             self.error = str(exc)

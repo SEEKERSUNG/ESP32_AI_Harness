@@ -1,6 +1,7 @@
 import http.client
 import json
 import socket
+import threading
 import time
 import unittest
 from unittest import mock
@@ -241,6 +242,21 @@ class EchoApp:
             writer.send_response(200, "hello")
 
 
+class DetachedApp(EchoApp):
+    def handle(self, request, writer):
+        if request.path != "/detached":
+            return EchoApp.handle(self, request, writer)
+        writer.start_stream()
+        writer.detached = True
+
+        def work():
+            time.sleep(0.2)
+            writer.event({"t": "late"})
+            writer.close()
+
+        threading.Thread(target=work).start()
+
+
 class ServerIntegrationTests(unittest.TestCase):
     def test_localhost_requests_and_streaming(self):
         app = EchoApp()
@@ -273,6 +289,41 @@ class ServerIntegrationTests(unittest.TestCase):
             server.stop()
         self.assertFalse(server.alive)
         self.assertFalse(server.running)
+
+    def test_detached_stream_keeps_accept_loop_responsive(self):
+        server = WebServer(DetachedApp(), host="127.0.0.1", port=0)
+        self.assertTrue(server.start(), server.error)
+        stream = None
+        other = None
+        try:
+            stream = http.client.HTTPConnection(
+                "127.0.0.1", server.port, timeout=5)
+            stream.request("GET", "/detached")
+            response = stream.getresponse()
+            self.assertEqual(200, response.status)
+
+            # The first handler detached its writer and returned. A second
+            # request must be served before the detached worker finishes.
+            started = time.time()
+            other = http.client.HTTPConnection(
+                "127.0.0.1", server.port, timeout=5)
+            other.request("GET", "/json")
+            second = other.getresponse()
+            self.assertEqual(200, second.status)
+            self.assertEqual({"ok": True, "path": "/json"},
+                             json.loads(second.read()))
+            self.assertLess(time.time() - started, 1.5)
+
+            body = response.read().decode()
+            self.assertEqual(
+                [{"t": "late"}],
+                [json.loads(line) for line in body.splitlines()])
+        finally:
+            if other is not None:
+                other.close()
+            if stream is not None:
+                stream.close()
+            server.stop()
 
     def test_start_rejects_stale_alive_state_until_old_thread_exits(self):
         server = WebServer(EchoApp(), host="127.0.0.1", port=0)

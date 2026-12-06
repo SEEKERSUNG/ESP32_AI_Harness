@@ -184,7 +184,7 @@ Model:    deepseek-v4.1-flash
 CA:       /ca.pem
 ```
 
-`/model` 中填写以上值即可（API format 保持 `openai`）。Harness 会为每个会话生成稳定的 `x-opencode-session: ses_...` 请求头，并发送 `esp32-harness/0.5` User-Agent；`/clear` 会轮换会话 ID。OpenCode 的免费模型仅限 OpenCode 客户端，其他客户端需使用付费模型或 Go 套餐。
+`/model` 中填写以上值即可（API format 保持 `openai`）。Harness 会为每个会话生成稳定的 `x-opencode-session: ses_...` 请求头，并发送 `esp32-harness/0.6` User-Agent；`/clear` 会轮换会话 ID。OpenCode 的免费模型仅限 OpenCode 客户端，其他客户端需使用付费模型或 Go 套餐。
 
 Anthropic Messages 配置：
 
@@ -234,6 +234,7 @@ SSID:     ESP32-Harness-XXXX
 `/web` 显示监听状态、STA/AP URL、端口和会话数。浏览器访问 `http://<设备IP>/`。
 
 - 网页与串口共享同一份历史和 Agent；模型回合互斥；
+- 网页回合运行在独立 worker 线程（`web_turn_thread_stack_kb`，默认 32 KB），Web 线程继续服务状态、设置、历史和 `/api/stop`；回合中的设置保存暂存到回合结束生效，输入框保持禁用；
 - 网页触发的代码执行回到串口主线程，看门狗仍有效；
 - 串口只读命令在网页回合期间仍可用；
 - 忘记管理密码：串口执行 `/web reset-password`，确认后清除密码和会话并启动 AP；
@@ -261,7 +262,7 @@ SSID:     ESP32-Harness-XXXX
 - `/context` 查看近似 token 使用、自动压缩阈值以及硬裁剪丢弃的未摘要消息数；`/compact` 手动压缩较早历史，`/summary` 查看摘要。
 - 生成代码直接使用 MicroPython 的 `machine`、`neopixel`、`framebuf` 等模块；没有 `/peripherals` 配置步骤，也没有 `api` 对象。接线和引脚由用户提供，可用 `I2C.scan()` 确认设备地址（例如 SSD1306 的 `0x3C`）。
 - `/auto run on` 自动执行生成代码并自动反馈；默认关闭，建议只在可信会话开启。
-- 网页“设置 → Harness 行为”可关闭 `background_execution`（默认开启），并调整 `background_max_jobs`（默认 4，范围 1–4）和 `max_tool_calls`（默认 128，范围 1–128）。开启后允许创建后台任务，但普通代码块仍在前台执行；只有用户明确要求、代码块声明 `timeout=0`/`infinite` 或模型调用 `__background action=start` 时才进入后台。网页可同时运行多个后台任务、继续发消息或前台运行其他代码；每个任务显示编号、备注和耗时，可分别停止。AUTO 模式且 `auto_feedback` 开启时，设备主线程会自动继续完成的后台结果，不要求用户选择“继续/丢弃”，也不依赖网页保持打开；手动模式仍显示继续/丢弃按钮。AI 或网页按钮可请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。串口可用 `/run bg [备注]`、`/background` 和 `/continue [id]`。`background_thread_stack_kb`（默认 32）和 `background_max_records`（默认 8）通常无需修改。它不改变确认、超时或权限规则。
+- 网页“设置 → Harness 行为”可关闭 `background_execution`（默认开启），并调整 `background_max_jobs`（默认 4，范围 1–4）和 `max_tool_calls`（默认 128，范围 1–128）。开启后允许创建后台任务，但普通代码块仍在前台执行；只有用户明确要求、代码块声明 `timeout=0`/`infinite` 或模型调用 `__background action=start` 时才进入后台。网页可同时运行多个后台任务、继续发消息或前台运行其他代码；每个任务显示编号、备注和耗时，可分别停止。AUTO 模式且 `auto_feedback` 开启时，设备主线程会自动继续完成的后台结果，不要求用户选择“继续/丢弃”，也不依赖网页保持打开；手动模式仍显示继续/丢弃按钮。AI 或网页按钮可请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。串口可用 `/run bg [备注]`、`/background` 和 `/continue [id]`。`background_thread_stack_kb`（默认 32）、`web_turn_thread_stack_kb`（默认 32）和 `background_max_records`（默认 8）通常无需修改。它不改变确认、超时或权限规则。
 - 定时任务在网页“任务 → 自动化任务”和 `/schedule` 中管理，保存在 `/state/schedules.json`。提示词任务到点后发起 Agent 回合，代码任务到点后创建后台任务；RTC 需已由 NTP 校准。`schedule_max_tasks`（默认 8）和 `schedule_min_interval_s`（默认 30）通常无需修改；时区由 `timezone_offset_minutes` 决定。
 
 ## 9. 设备文件

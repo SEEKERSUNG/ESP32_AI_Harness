@@ -1,6 +1,8 @@
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -112,6 +114,7 @@ class FakeAgent:
         self.ask_question = None
         self.ask_stream = False
         self.ask_error = None
+        self.ask_hook = None
         self.feedback_code = None
         self.feedback_text = "finished"
         self.feedback_error = None
@@ -153,6 +156,8 @@ class FakeAgent:
 
     def ask(self, text):
         self.ask_calls.append(text)
+        if self.ask_hook is not None:
+            self.ask_hook()
         if self.ask_error is not None:
             raise self.ask_error
         self.history.append({"role": "user", "content": text,
@@ -301,9 +306,13 @@ class FakeApp:
         self.executor = object()
         self.ui = UIRouter(FakeSerial())
         self.turn_lock = _thread.allocate_lock()
+        self.config_lock = _thread.allocate_lock()
         self.busy_source = ""
+        self.turn_active = False
+        self.pending_config = None
         self.stop_requested = False
         self.stop_turn_calls = 0
+        self.web_turn_starter = None
         self.background_jobs = []
         self.background_seq = 0
         self.background_started = []
@@ -333,27 +342,80 @@ class FakeApp:
         self.http.close()
         return self.llm
 
-    def begin_operation(self, source):
+    def begin_operation(self, source, turn=False):
         if self.background_active() and source not in (
                 "web-chat", "web-run", "web-continue", "web-background-stop",
                 "web-background-discard", "web-discard", "web-save-skill",
-                "web-config", "schedule", "serial"):
+                "web-config", "web-compact", "schedule", "serial"):
             return False
         if self.turn_lock is not None and not self.turn_lock.acquire(False):
             return False
+        self.apply_pending_config()
+        self.stop_requested = False
         self.busy_source = source
+        self.turn_active = bool(turn)
         self.operations.append(source)
         return True
 
     def end_operation(self):
         self.busy_source = ""
+        self.turn_active = False
         if self.turn_lock is not None:
             self.turn_lock.release()
+        self.apply_pending_config()
+
+    def apply_config_draft(self, draft):
+        self._apply_config_draft(draft)
+
+    def stage_config(self, draft):
+        if self.turn_active:
+            self.pending_config = draft
+            return True
+        self.pending_config = None
+        self._apply_config_draft(draft)
+        return False
+
+    def apply_pending_config(self):
+        draft = self.pending_config
+        if draft is None:
+            return False
+        self.pending_config = None
+        self._apply_config_draft(draft)
+        return True
+
+    def _apply_config_draft(self, draft):
+        old_values = self.config.values
+        old_secrets = self.config.secrets
+        self.config.values = draft.values
+        self.config.secrets = draft.secrets
+        try:
+            self.config.save_all()
+        except Exception:
+            self.config.values = old_values
+            self.config.secrets = old_secrets
+            raise
+        self.refresh_background_limits()
+        if draft.timezone_changed:
+            self.rebase_schedules()
+        if draft.model_changed:
+            self.reload_llm()
+        else:
+            self.http.close()
+        if draft.mcp_changed:
+            self.mcp.reload()
+
+    def start_web_turn(self, work, writer):
+        if self.web_turn_starter is not None:
+            self.web_turn_starter(work, writer)
+            return
+        try:
+            work()
+        finally:
+            writer.close()
 
     def request_turn_stop(self):
         self.stop_turn_calls += 1
-        source = self.busy_source or ""
-        if not source or source.startswith("web-"):
+        if not self.is_turn_busy():
             return False
         self.stop_requested = True
         return True
@@ -627,7 +689,7 @@ class FakeApp:
         if self.prepare_error is not None:
             raise self.prepare_error
 
-    def run_on_main(self, func, sink=None):
+    def run_on_main(self, func, sink=None, hold_feed=False):
         self.main_calls += 1
         self.main_sinks.append(sink)
         return func()
@@ -1008,6 +1070,16 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual("thinking about two",
                          history.json["messages"][1]["reasoning"])
 
+    def test_status_exposes_flash_free_and_total(self):
+        token = self.token()
+        with mock.patch("harness.webapp.os.statvfs",
+                        create=True,
+                        return_value=(512, 512, 100, 40, 40)):
+            status = self.call(request("GET", "/api/status", token=token))
+        self.assertEqual(200, status.status)
+        self.assertEqual(51200, status.json["flash_total"])
+        self.assertEqual(20480, status.json["flash_free"])
+
     def test_status_exposes_summary_chars_and_skill_context(self):
         token = self.token()
         self.app.agent.summary = "compressed context"
@@ -1167,7 +1239,7 @@ class WebAppTests(unittest.TestCase):
     def test_files_body_limit_allows_workspace_sized_upload(self):
         token = self.token()
         self.assertGreater(self.web.body_limit(), 32768)
-        content = "x" * int(self.app.config.get("workspace_file_limit", 32768))
+        content = "x" * 131072
         writer = self.call(request("POST", "/api/files/upload", {
             "path": "/workspace/big.txt", "content": content,
         }, token=token))
@@ -1481,13 +1553,13 @@ class WebAppTests(unittest.TestCase):
         self.assertTrue(self.app.stop_requested)
         self.assertEqual(1, self.app.stop_turn_calls)
 
-        # A web-owned turn is stopped by closing its own stream.
+        # A detached web turn can also be stopped through the shared flag.
         self.app.stop_requested = False
         self.app.busy_source = "web-chat"
         writer = self.call(request("POST", "/api/stop", {}, token=token))
         self.assertEqual(200, writer.status)
-        self.assertFalse(writer.json["stop_requested"])
-        self.assertFalse(self.app.stop_requested)
+        self.assertTrue(writer.json["stop_requested"])
+        self.assertTrue(self.app.stop_requested)
 
         # Idle device: nothing to stop.
         self.app.busy_source = ""
@@ -2100,9 +2172,165 @@ class WebAppTests(unittest.TestCase):
         writer = FakeWriter()
         writer.raise_stream = True
         req = request("POST", "/api/chat", {"text": "hello"}, token=token)
-        with self.assertRaises(RuntimeError):
-            self.web.handle(req, writer)
+        # Detached turns report the failure on the connection instead of
+        # raising into the accept loop.
+        self.web.handle(req, writer)
+        self.assertEqual(503, writer.status)
         self.assertFalse(self.app.is_busy())
+
+    def test_chat_detaches_and_status_stays_available(self):
+        token = self.token()
+        started = []
+
+        def starter(work, writer):
+            def entry():
+                try:
+                    work()
+                finally:
+                    writer.close()
+            started.append((entry, writer))
+
+        self.app.web_turn_starter = starter
+        writer = FakeWriter()
+        self.web.handle(
+            request("POST", "/api/chat", {"text": "hello"}, token=token),
+            writer)
+        self.assertEqual(1, len(started))
+        self.assertTrue(writer.detached)
+        self.assertFalse(writer.closed)
+
+        # The accept thread is free before the worker starts.
+        status = self.call(request("GET", "/api/status", token=token))
+        self.assertEqual(200, status.status)
+
+        release = threading.Event()
+        self.app.agent.ask_hook = lambda: release.wait(2)
+        work, turn_writer = started[0]
+        thread = threading.Thread(target=work)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 2
+            while not turn_writer.stream and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(turn_writer.stream)
+            self.assertTrue(self.app.is_turn_busy())
+            # While the turn blocks inside the model request, status is still
+            # served and reports the turn as busy.
+            status = self.call(request("GET", "/api/status", token=token))
+            self.assertEqual(200, status.status)
+            self.assertTrue(status.json["turn_busy"])
+        finally:
+            release.set()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(self.app.is_turn_busy())
+        self.assertTrue(writer.closed)
+        self.assertTrue(any(ev.get("t") == "done" for ev in writer.events))
+
+    def test_config_saved_during_turn_is_staged_until_it_ends(self):
+        token = self.token()
+        self.assertTrue(self.app.begin_operation("web-chat", turn=True))
+        try:
+            writer = self.call(request("POST", "/api/config", {
+                "model": "staged-model",
+                "base_url": "https://staged.example/v1",
+            }, token=token))
+            self.assertEqual(200, writer.status)
+            self.assertTrue(writer.json["deferred"])
+            self.assertEqual("staged-model", writer.json["config"]["model"])
+            self.assertTrue(writer.json["config"]["config_pending"])
+
+            # Live settings and the model client are untouched while the turn
+            # is running.
+            self.assertEqual("test-model", self.app.config.get("model"))
+            self.assertEqual("https://api.example/v1",
+                             self.app.config.get("base_url"))
+            self.assertEqual(0, self.app.http.closed)
+            self.assertEqual("staged-model", self.app.pending_config.get("model"))
+
+            current = self.call(request("GET", "/api/config", token=token))
+            self.assertEqual("staged-model", current.json["model"])
+            self.assertTrue(current.json["config_pending"])
+
+            with self.assertRaises(WebError) as raised:
+                self.call(request("POST", "/api/config", {
+                    "web_password": "another-password",
+                    "current_password": "admin-password",
+                    "confirm_password": "another-password",
+                }, token=token))
+            self.assertEqual(409, raised.exception.status)
+            self.assertTrue(self.auth.verify("admin-password"))
+        finally:
+            self.app.end_operation()
+
+        self.assertEqual("staged-model", self.app.config.get("model"))
+        self.assertEqual("https://staged.example/v1",
+                         self.app.config.get("base_url"))
+        self.assertIsNone(self.app.pending_config)
+        self.assertGreaterEqual(self.app.http.closed, 1)
+        with open(os.path.join(self.temp.name, "config.json"),
+                  encoding="utf-8") as handle:
+            saved = json.loads(handle.read())
+        self.assertEqual("staged-model", saved["model"])
+
+    def test_config_save_is_rejected_during_a_non_turn_exclusive_operation(self):
+        token = self.token()
+        self.assertTrue(self.app.begin_operation("web-compact"))
+        try:
+            with self.assertRaises(WebError) as raised:
+                self.call(request("POST", "/api/config", {
+                    "model": "must-not-apply",
+                }, token=token))
+            self.assertEqual(409, raised.exception.status)
+            self.assertEqual("test-model", self.app.config.get("model"))
+            self.assertIsNone(self.app.pending_config)
+        finally:
+            self.app.end_operation()
+
+    def test_rewind_refuses_running_background_and_confirms_ready(self):
+        token = self.token()
+        self.app.agent.history = [
+            {"role": "user", "content": "first", "kind": "user"},
+            {"role": "assistant", "content": "one", "kind": "assistant"},
+        ]
+        self.app.background_jobs = [{
+            "id": 7, "phase": "running", "result": None, "error": "",
+            "source": "print(1)", "task": "job",
+        }]
+        with self.assertRaises(WebError) as raised:
+            self.call(request("POST", "/api/rewind", {"count": 1},
+                              token=token))
+        self.assertEqual(409, raised.exception.status)
+        self.assertEqual("background", raised.exception.code)
+        self.assertEqual(2, len(self.app.agent.history))
+
+        self.app.background_jobs[0]["phase"] = "ready"
+        with self.assertRaises(WebError) as raised:
+            self.call(request("POST", "/api/rewind", {"count": 1},
+                              token=token))
+        self.assertEqual(409, raised.exception.status)
+        self.assertEqual("background_confirm", raised.exception.code)
+        self.assertEqual(1, len(self.app.background_jobs))
+
+        writer = self.call(request("POST", "/api/rewind", {
+            "count": 1, "confirm_background": True,
+        }, token=token))
+        self.assertEqual(200, writer.status)
+        self.assertEqual([], self.app.background_jobs)
+        self.assertEqual([], self.app.agent.history)
+
+    def test_compact_command_is_allowed_while_background_is_running(self):
+        token = self.token()
+        self.app.background_jobs = [{
+            "id": 9, "phase": "running", "result": None, "error": "",
+            "source": "print(1)", "task": "job",
+        }]
+        writer = self.call(request("POST", "/api/command",
+                                   {"line": "/compact"}, token=token))
+        self.assertEqual(200, writer.status)
+        self.assertTrue(writer.json["ok"])
+        self.assertIn("/compact", self.app.commands)
+        self.assertEqual(1, self.app.main_calls)
 
     def test_chat_question_event_ends_turn_without_code(self):
         token = self.token()

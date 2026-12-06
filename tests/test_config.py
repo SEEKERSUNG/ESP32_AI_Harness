@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness.config import Config, ConfigError
+from harness.config import Config, ConfigDraft, ConfigError
 
 
 class ConfigTests(unittest.TestCase):
@@ -16,31 +16,37 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(128, Config(root).get("max_tool_calls"))
 
-    def test_workspace_limits_default_to_128k_and_2m(self):
+    def test_workspace_storage_quotas_are_removed(self):
         with tempfile.TemporaryDirectory() as root:
             config = Config(root)
-            self.assertEqual(131072, config.get("workspace_file_limit"))
-            self.assertEqual(2097152, config.get("workspace_total_limit"))
+            self.assertIsNone(config.get("workspace_file_limit"))
+            self.assertIsNone(config.get("workspace_total_limit"))
+            self.assertIsNone(config.get("workspace_files_limit"))
             self.assertEqual(131072, config.get("workspace_read_limit"))
+            self.assertEqual(100, config.get("workspace_list_limit"))
 
-    def test_legacy_workspace_limits_are_migrated(self):
+    def test_legacy_workspace_quota_keys_are_dropped(self):
         with tempfile.TemporaryDirectory() as root:
             path = pathlib.Path(root) / "config.json"
             path.write_text(json.dumps({
                 "workspace_file_limit": 32768,
                 "workspace_total_limit": 262144,
+                "workspace_files_limit": 2,
                 "workspace_read_limit": 16384,
             }), encoding="utf-8")
             config = Config(root)
-            self.assertEqual(131072, config.get("workspace_file_limit"))
-            self.assertEqual(2097152, config.get("workspace_total_limit"))
+            self.assertIsNone(config.get("workspace_file_limit"))
+            self.assertIsNone(config.get("workspace_total_limit"))
+            self.assertIsNone(config.get("workspace_files_limit"))
             self.assertEqual(131072, config.get("workspace_read_limit"))
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertNotIn("workspace_file_limit", saved)
+            self.assertNotIn("workspace_total_limit", saved)
+            self.assertNotIn("workspace_files_limit", saved)
             path.write_text(json.dumps({
-                "workspace_file_limit": 4096,
                 "workspace_read_limit": 2048,
             }), encoding="utf-8")
             config = Config(root)
-            self.assertEqual(4096, config.get("workspace_file_limit"))
             self.assertEqual(2048, config.get("workspace_read_limit"))
 
     def test_wifi_txpower_defaults_to_10_dbm(self):
@@ -275,6 +281,30 @@ class ConfigTests(unittest.TestCase):
             loaded = Config(root)
             self.assertEqual("old-model", loaded.get("model"))
             self.assertEqual("old-secret", loaded.secret("api_key"))
+
+
+class ConfigDraftTests(unittest.TestCase):
+    def test_draft_isolated_and_clone_preserves_effects(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Config(root)
+            config.values["model"] = "live-model"
+            config.secrets["api_key"] = "live-key"
+            draft = ConfigDraft.from_config(config)
+            draft.set("model", "staged-model")
+            draft.set_secret("api_key", "staged-key")
+            draft.model_changed = True
+            self.assertEqual("live-model", config.get("model"))
+            self.assertEqual("live-key", config.secret("api_key"))
+
+            clone = draft.clone()
+            clone.set("model", "second-model")
+            self.assertEqual("staged-model", draft.get("model"))
+            self.assertTrue(clone.model_changed)
+
+    def test_unknown_secret_is_rejected(self):
+        draft = ConfigDraft({}, {})
+        with self.assertRaises(ConfigError):
+            draft.set_secret("not_a_secret", "x")
 
 
 if __name__ == "__main__":

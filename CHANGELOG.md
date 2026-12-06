@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.3 - 2026-12-06
+
+### Added
+
+- 网页状态页新增“Flash 剩余”：`/api/status` 返回 `flash_free` 和 `flash_total`（来自 `os.statvfs("/")`），页面显示可用文件系统空间；不可用时显示 `-`，不影响状态轮询。版本升至 `0.6.3`，User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.2 - 2026-12-06
+
+### Changed
+
+- 取消 Workspace 的存储配额：不再限制单文件大小（原 `workspace_file_limit=131072`）、工作区总字符（原 `workspace_total_limit=2097152`）和文件数量（原 `workspace_files_limit=64`）。`write`/`append`/`replace`/`write_bytes` 只受 VFS 剩余空间限制，`/workspace run` 读取完整脚本，`find` 不再按单文件上限跳过文件；`__workspace action=summary`、`/workspace` 和 `/status` 不再显示配额；
+- 旧配置中的三个配额键会在加载时从内存和 `config.json` 移除；仍保留 `workspace_read_limit`（单次读取/分页，默认 131072）和 `workspace_list_limit`（单次目录列表，默认 100）作为响应/内存边界；
+- 网页文件页的查看/编辑/下载单次最多 512 KB、上传请求体最多 1 MB；这是 HTTP/浏览器内存边界，不是工作区存储限制。通过 `__workspace` 或生成代码写入的文件不受这些传输上限约束；
+- 版本升至 `0.6.2`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.1 - 2026-12-06
+
+### Fixed
+
+- 修复网页 `/compact` 在长历史上触发看门狗复位（表现为返回登录页、网页会话丢失）：`pump_main_request` 之前对所有主线程 handoff 设置 `execution_active=True`，使整个压缩期间 HTTP 接收循环里的 `feed()` 全部变成空操作；超过 30 秒的摘要请求因此复位。现在只有生成代码/工作区脚本 handoff 传 `hold_feed=True`，压缩和普通维护 handoff 保持看门狗可喂；`Agent.compact(feed=...)` 还会在分片构建前、构建后和摘要请求后显式喂狗。实测 291 条 / 135217 字符历史压缩为 4 条 + 3629 字符摘要，耗时 35.2 秒，未复位，期间 `/api/status` 轮询正常；
+- 版本升至 `0.6.1`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.0 - 2026-12-05
+
+### Added
+
+- 网页回合工作线程：`/api/chat`、`/api/continue` 和前台 `/api/run` 现在把长回合交给独立 worker 线程，Web 线程立即回到 `accept`；writer 标记为 `detached`，由 worker 负责关闭。回合进行中状态、历史、配置读取、任务列表、文件读取、`/api/stop` 和后台停止仍可正常访问，不再排在长连接后面。线程创建沿用 32/24/16/12 KB 栈重试，失败时退回原来的同步执行；新增 `web_turn_thread_stack_kb`（默认 32，范围 8–64）；
+- 回合中设置暂存：`POST /api/config` 在模型回合进行时写入 `ConfigDraft`，`GET /api/config`、状态页和设置表单立即显示暂存值并标记 `config_pending`，回合结束时在 `config_lock` 下原子替换内存配置、保存文件并执行 `reload_llm`/`http.close`/后台限额刷新/时区重排/MCP 重载。网页密码仍只能在空闲时修改，避免暂存期间旧密码继续有效造成误解；
+- 回合中停止：`POST /api/stop` 现在也能取消 detached 的网页回合，worker 在下一个网络检查点消费 `stop_requested`；浏览器停止按钮先发 `/api/stop` 再中止流，前台执行器的 `cancel_check` 同样生效；
+- `/compact` 网页执行也移到 worker：压缩的摘要请求仍通过 `run_on_main` 在串口主线程执行，但 Web 线程可以继续服务状态/设置请求，不再在压缩的十几秒内整站卡住；
+- 后台任务与上下文编辑规则：后台任务 `queued/running` 时，网页和串口的 `/rewind`、`/undo` 明确拒绝并提示先 `/background stopdiscard`；只有 `ready` 结果时要求网页 `confirm_background=true` 或串口确认，确认后才丢弃结果，不再静默丢失。`/compact` 只做摘要、不删除未摘要消息，后台任务运行时仍允许，网页和串口行为一致；
+- 状态轮询开销：`Agent.context_usage()` 增加按历史列表/长度/摘要长度失效的 token/字符缓存，Web 状态页在回合中每 5 秒轮询时不再重复遍历整段历史；`tick()` 在模型回合进行时跳过 NTP 同步，避免校时插入流式请求；
+- 版本升至 `0.6.0`，User-Agent/MCP 客户端版本更新为 `esp32-harness/0.6`。
+
 ## 0.5.0 - 2026-12-05
 
 ### Added

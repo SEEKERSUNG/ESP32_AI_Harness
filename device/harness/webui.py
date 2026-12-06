@@ -143,6 +143,7 @@ INDEX_HTML = r"""<!doctype html>
                 <div class="stat-cell"><span class="stat-label">IP</span><strong id="statusIp" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label">Wi-Fi</span><strong id="statusSsid" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label" data-i18n="可用堆">可用堆</span><strong id="statusHeap" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="Flash 剩余">Flash 剩余</span><strong id="statusFlash" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label" data-i18n="模型">模型</span><strong id="statusModel" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label" data-i18n="会话">会话</span><strong id="statusSessions" class="stat-value">-</strong></div>
               </div>
@@ -1026,6 +1027,7 @@ var I18N = {en:{
 "取消":"Cancel",
 "取消编辑":"Cancel edit",
 "可用堆":"Heap free",
+"Flash 剩余":"Flash free",
 "可稍后设置":"Optional",
 "同名文件已存在":"A file with that name already exists",
 "同名文件已存在，覆盖 {name}？":"A file with that name exists. Overwrite {name}?",
@@ -1046,6 +1048,9 @@ var I18N = {en:{
 "命令失败":"Command failed",
 "回退会删除这条用户消息及其后的所有回复（包括工具结果和执行结果）。确定继续？":"Rewind deletes this user message and every later reply (including tool and execution results). Continue?",
 "回退到这里":"Rewind to here",
+"后台任务仍在运行，请先停止并丢弃它，再回退对话":"A background job is still running. Stop and discard it before rewinding the conversation.",
+"将同时丢弃已完成的后台结果 {ids}":"Finished background result(s) {ids} will also be discarded.",
+"已暂存，将在当前回合结束后生效":"Saved; it will take effect when the current turn ends.",
 "备注: {note}":"Note: {note}",
 "失败":"Failed",
 "安全":"Security",
@@ -1459,6 +1464,7 @@ function renderStatusScreen(status){
   setText($('statusIp'),status.sta_ip||status.ap_ip||'-');
   setText($('statusSsid'),status.sta_ssid||status.ap_ssid||'-');
   setText($('statusHeap'),formatBytes(status.heap_free));
+  setText($('statusFlash'),status.flash_free==null?'-':formatBytes(status.flash_free));
   setText($('statusModel'),(status.model&&status.model.model)||'-');
   setText($('statusSessions'),status.sessions==null?'-':status.sessions);
   var wifiError=$('statusWifiError');
@@ -2292,6 +2298,9 @@ function stopStream(){
   state.stopWaiting=true;
   syncStopButton();
   logMessage('system',t('已停止接收响应；设备上已开始的代码不会中断，正在等待设备结束。'),'system');
+  // The turn runs on a worker thread now, so /api/stop can wake the model
+  // stream at its next checkpoint; aborting the fetch remains the backstop.
+  post('/api/stop',{}).catch(function(){});
   if(active.controller){try{active.controller.abort();}catch(e){}}
   waitForStoppedTurn(active);
 }
@@ -2315,8 +2324,20 @@ function attachRewindButton(el,index){
 }
 function rewindContext(payload){
   if(state.streaming) return;
-  if(!confirm(t('回退会删除这条用户消息及其后的所有回复（包括工具结果和执行结果）。确定继续？'))) return;
-  post('/api/rewind',payload||{count:1}).then(function(data){
+  var status=state.status||{};
+  if(status.background_active){
+    toast(t('后台任务仍在运行，请先停止并丢弃它，再回退对话'));
+    return;
+  }
+  var ready=(status.backgrounds||[]).filter(function(bg){return bg.phase==='ready';});
+  var message=t('回退会删除这条用户消息及其后的所有回复（包括工具结果和执行结果）。确定继续？');
+  if(ready.length){
+    message+=' '+t('将同时丢弃已完成的后台结果 {ids}',{ids:ready.map(function(bg){return '#'+bg.id;}).join(', ')});
+  }
+  if(!confirm(message)) return;
+  var body=Object.assign({},payload||{count:1});
+  if(ready.length) body.confirm_background=true;
+  post('/api/rewind',body).then(function(data){
     state.pendingKey=null;state.pendingEl=null;state.liveUserEl=null;
     toast(t('已回退 {count} 条消息',{count:data.removed||0}));
     return refreshHistory();
@@ -2525,7 +2546,10 @@ function syncStopButton(){
 function setBusy(busy){
   state.streaming=busy; $('sendBtn').disabled=busy; $('chatInput').disabled=busy;
   syncStopButton(); syncBehaviorDisabled();
-  ['refreshBtn','historyBtn','clearBtn','compactBtn','testWifiBtn','testApiBtn'].forEach(function(id){
+  // Refresh stays available: the turn now runs on a worker thread, so status
+  // and settings requests are still served while it streams. History and the
+  // context-editing buttons stay disabled until the turn ends.
+  ['historyBtn','clearBtn','compactBtn','testWifiBtn','testApiBtn'].forEach(function(id){
     var el=$(id); if(el) el.disabled=busy;
   });
 }
@@ -2539,7 +2563,7 @@ function setCompacting(active){
   var input=$('chatInput'), send=$('sendBtn');
   if(input) input.disabled=!!active||state.streaming;
   if(send) send.disabled=!!active||state.streaming;
-  ['refreshBtn','historyBtn','clearBtn','compactBtn','testWifiBtn','testApiBtn'].forEach(function(id){
+  ['historyBtn','clearBtn','compactBtn','testWifiBtn','testApiBtn'].forEach(function(id){
     var el=$(id);
     if(el) el.disabled=!!active||state.streaming;
   });
@@ -3366,7 +3390,9 @@ function loadMcp(){
 }
 function saveConfig(fields){
   return post('/api/config',fields).then(function(result){
-    toast(result.relogin_required?t('密码已修改，请重新登录'):t('已保存'));
+    toast(result.relogin_required
+      ? t('密码已修改，请重新登录')
+      : (result.deferred?t('已暂存，将在当前回合结束后生效'):t('已保存')));
     if(result.relogin_required){showLogin();return result;}
     return refreshStatus().then(loadConfig);
   }).catch(function(err){toast(err.message);throw err;});
@@ -3652,7 +3678,9 @@ document.addEventListener('DOMContentLoaded',function(){
   $('fileSaveBtn').onclick=saveFile;
   $('fileCancelBtn').onclick=function(){state.fileEditorPath=null;show($('fileEditor'),false);};
   setInterval(function(){
-    if(state.authed&&!state.streaming&&!document.hidden){refreshStatus().catch(function(){});}
+    // Keep the status card live even while a turn is streaming; the device
+    // serves this on the web thread instead of queueing it behind the turn.
+    if(state.authed&&!document.hidden){refreshStatus().catch(function(){});}
   },5000);
   document.addEventListener('visibilitychange',function(){
     if(!document.hidden&&state.authed&&!state.streaming){refreshStatus().catch(function(){});}

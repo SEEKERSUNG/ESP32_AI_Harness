@@ -24,7 +24,7 @@
 - `MEMORY.md` 创建、追加、删除、替换、清空和始终加载；
 - 自动模式：`auto_run` 只执行新生成代码，自动反馈循环受 `max_turns` 限制（默认 64）；`/auto turns N` 和网页“设置 → Harness 行为”可调整；`max_tool_calls`（默认 128，范围 1–128）同样可在该页调整；
 - `__skill` 内置工具：`list`/`read` 按需读取 Skill 目录和正文，`delete` 在用户明确要求时删除 Skill 目录；
-- `__workspace` 内置工具：路径穿越、128 KB/2 MB/64 文件限制、`read` 的 `offset`/`limit`/`next_offset`/`truncated` 分页、`read match`、`find` 的行号去重/总命中/上下文/字面与正则搜索（含 MicroPython 无 `IGNORECASE` 时的大小写处理、1 MB 字面/512 KB 正则字节读取预算、`scan_truncated` 和 `max_hits=0`），以及批量 `remove` 和 `clean`；`summary` 必须用 `ilistdir`/`stat` 汇总而不能逐文件读取；
+- `__workspace` 内置工具：路径穿越、无存储配额（单文件/总量/文件数均不再限制）、`read` 的 `offset`/`limit`/`next_offset`/`truncated` 分页、`read match`、`find` 的行号去重/总命中/上下文/字面与正则搜索（含 MicroPython 无 `IGNORECASE` 时的大小写处理、1 MB 字面/512 KB 正则字节读取预算、`scan_truncated` 和 `max_hits=0`），以及批量 `remove` 和 `clean`；`summary` 必须用 `ilistdir`/`stat` 汇总而不能逐文件读取；
 - `__search`：只有 `auto` / `bing` 两种设置；`auto` 跟随模型 API 选择 Anthropic `web_search`、OpenAI Responses `web_search`、DeepSeek `deepseek_web_search`（Messages/Chat Completions 两种协议，关闭 thinking）或 Bing；count 上限、结果格式、输出/答案截断和 HTTP 错误；原生搜索失败回退 Bing；Bing RSS 解析、HTML 解析、实体解码、转义标签与 `<` 比较的区分；
 - `__ask`：问题和选项校验（空问题、超过 8 个选项、超长文本）、结束回合、问题写入历史、编号回答解析、网页 `question` 事件和 `/api/status.question`；
 - `__http`：公共/私有 IPv4、DNS 解析结果、端口和明文 HTTP 限制、URL 内嵌凭据、请求头注入、重定向逐跳校验、文本截断、二进制拒绝、下载大小和工作区写入；
@@ -53,17 +53,17 @@
 - HTTP：请求行/头/正文上限、Content-Length、拒绝 Transfer-Encoding 和重复长度、100-continue、安全头、JSON/NDJSON framing、Host/Origin/X-Harness 校验；请求头与正文共享总 deadline，socket 超时不能无限续期；WebServer 停止未完成时不得假成功重启；
 - 配置：秘密字段永不返回、`_set` 布尔、keep/clear 语义、校验失败回滚、CA 路径和 PEM 校验、单次保存；JSON 布尔类型严格校验；`save_all()` 第二次写盘失败时两个文件都恢复；保存成功后的响应发送失败不再回滚 RAM；setup 失败可重试且密码会话不提前轮换；
 - 命令：非交互命令可用、确认命令返回 `confirm` 并可带 `confirm:true` 重试、交互/代码执行/重启命令拒绝、输出截断、变更命令持锁、只读命令不持锁；`/code` 必须持锁，HTTP 200 中的 `ok:false` 必须在网页显示错误；
-- 状态与历史：pending 清理竞态不返回 500，历史字符预算优先保留最新消息，历史条目返回绝对 `index`/`kind`，`backgrounds` 列表和单任务结果字段有界；
+- 状态与历史：pending 清理竞态不返回 500，历史字符预算优先保留最新消息，历史条目返回绝对 `index`/`kind`，`backgrounds` 列表和单任务结果字段有界，回合中 `context_usage` 缓存按历史/摘要变化失效，`config_pending` 与暂存配置视图正确；
 - 串口：CRLF/LFCR 配对只吞一次，LF-only 和 CR-only 的连续空行必须保留；
 - Web UI：桌面可收起的侧边栏和手机抽屉、分组展开/收起、当前栏目高亮；对话输入框以 `/` 开头直接执行命令，不再有独立命令页；thinking、工具调用/结果、代码围栏、正文、执行结果、问题卡、Skill 提案和代码确认卡各自独立气泡；刷新历史用同一套拆分规则，工具密集的历史仍保留最近 reasoning（observation 每条最多 2048 字符）；Thinking/AUTO 在输入框左侧紧凑排列，窄屏隐藏 Thinking 文字标签并按实际输入框高度调整底部留白；AUTO 开启确认和反馈保持；代码、执行输出和本地记录默认折叠，流式更新保留展开状态；CA 已安装时高级自定义默认收起，缺失时自动展开且不改变 TLS 验证默认值；顶栏不再有回退按钮，实时用户消息通过 `done.user_index` 添加回退按钮，手动停止后保留状态轮询并在设备回合结束时刷新历史补上，刷新历史后同样显示；状态/任务/Skill/文件/设置分区可独立加载，文件页只允许写 `/workspace`，系统文件只读，敏感文件不可读/下载；
 - 聊天与执行：auto off 代码卡、auto on 安全代码执行/反馈、无限循环阻止、Skill 永不自动保存、`max_turns`（默认 64）和 `/auto turns` 边界、手动 Run 只反馈一次、客户端断开在步骤间停止；代码卡被消费后旧按钮不复活、状态恢复不向流式回合插入旧卡片、`No pending code` 会清理死按钮并刷新；前台/后台 `mode` 分离、多个后台任务并发与排队、`/api/continue {"id"}` 只提交一次、自动继续卡片和回退按钮存在；设备自有回合（AUTO/定时/串口）在无本地流时也显示停止按钮并通过 `POST /api/stop` 协作取消；
-- 线程：`UIRouter` 线程隔离、`Executor.main_runner` 回主线程、worker executor 不回主线程、`Application.run_on_main/pump_main_request`、后台期间允许对话/前台执行但拒绝维护操作、停止单任务/全部任务、共享运行时的全局钩子恢复、协作钩子喂狗与非协作前台代码停止喂狗；
+- 线程：`UIRouter` 线程隔离、`Executor.main_runner` 回主线程、worker executor 不回主线程、`Application.run_on_main/pump_main_request`、`start_web_turn` 的栈重试/同步回退、`WebWriter.detached` 所有权、回合期间状态/配置读取仍可用、第二个回合/回退返回 409、后台期间允许对话/前台执行/压缩但拒绝维护操作、回退在 `queued/running` 时拒绝且 `ready` 需确认、停止单任务/全部任务、共享运行时的全局钩子恢复、协作钩子喂狗与非协作前台代码停止喂狗；
 - 网络：AP 启动/停止、AP 宽限、无管理密码不关 AP、断线开 AP、STA 重试、状态缓存；
 - 目标文件：`tests/test_background.py`、`test_schedule.py`、`test_schedule_tool.py`、`test_console_ui.py`、`test_executor.py`、`test_web_auth.py`、`test_web_http.py`、`test_web_app.py`、`test_web_ui.py`、`test_network_ap.py`。
 
 真实设备测试建议依次验证：`/web`、STA 登录、静态资源、错误密码限速、非交互命令和确认流程、配置脱敏、AP-only 首次设置、`/web reset-password`、网页触发 handoff 和 30 秒死循环复位。多后台任务至少验证两个 worker 同时运行、前台代码与 worker 输出不串线、`/background list|stop ID|note|discard`、无限任务协作停止、队列升槽，以及退出后 `builtins.print`/`__harness_check`/`time` 已恢复。不要默认发送真实 LLM 请求；它会使用用户凭据并计费。真实 LLM 压力测试需要用户明确授权，并让串口与网页测试分阶段进行、不要同时占用设备；建议先完成串口长对话，再重置并通过网页 API/浏览器做独立的长对话、取消和标签切换测试。免费或排队严重的网关可能对 600 字以上的提示连续返回响应头超时；测试时保持每条约 120–200 字、要求 500 字以上回答，并适当提高 `api_retries`、降低 thinking，测完恢复原配置。
 
-MicroPython 兼容注意：不要调用 `Exception.__init__(self, message)`，ESP32 移植会报 `AttributeError: type object 'Exception' has no attribute '__init__'`。自定义异常只需定义 `__init__` 并设置属性（必要时覆盖 `__str__`）。Web 线程使用 32 KB 栈，后台 worker 默认也用 32 KB 栈；创建 worker 前会设置 `_thread.stack_size`，测试时务必在真实板验证两个任务同时运行和内存余量。`socket.getsockname()` 在 MicroPython 不可用，固定端口或捕获 `AttributeError`。`str.isalnum()` 在 1.29 不可用，使用显式字符范围。`network.STAT_*` 在 1.29 中是 `STAT_NO_AP_FOUND=201`、`STAT_WRONG_PASSWORD=202`、`STAT_CONNECTING=1001`、`STAT_GOT_IP=1010` 等，不是 0–5；ESP-IDF 在新连接扫描期间可能沿用上一次的断开原因，判定失败前要给驱动留出稳定窗口。MicroPython 的内建模块不一定会出现在 `sys.modules`，测试全局 `time` 恢复时应允许条目缺失。
+MicroPython 兼容注意：不要调用 `Exception.__init__(self, message)`，ESP32 移植会报 `AttributeError: type object 'Exception' has no attribute '__init__'`。自定义异常只需定义 `__init__` 并设置属性（必要时覆盖 `__str__`）。Web 线程使用 32 KB 栈，后台 worker 和网页回合 worker 默认也用 32 KB 栈；`_thread.stack_size` 是进程级设置，`harness/threads.py` 用同一把锁包住“设置大小 + 启动线程”，创建 worker 前不要再在锁外单独改它。测试时务必在真实板验证回合 worker 与后台任务同时运行、栈重试和内存余量。`socket.getsockname()` 在 MicroPython 不可用，固定端口或捕获 `AttributeError`。`str.isalnum()` 在 1.29 不可用，使用显式字符范围。`network.STAT_*` 在 1.29 中是 `STAT_NO_AP_FOUND=201`、`STAT_WRONG_PASSWORD=202`、`STAT_CONNECTING=1001`、`STAT_GOT_IP=1010` 等，不是 0–5；ESP-IDF 在新连接扫描期间可能沿用上一次的断开原因，判定失败前要给驱动留出稳定窗口。MicroPython 的内建模块不一定会出现在 `sys.modules`，测试全局 `time` 恢复时应允许条目缺失。
 
 执行器相关：MicroPython 对 `for i in range(...)` 使用编译期内建 `range`，覆盖 globals 无效；`executor.instrument_source()` 会跳过字符串/注释并把 `range(` 改写为 `__harness_range(`，同时把所有 `while <条件>:` 改写为 `while __h_tick() or (<条件>):`（`while True:` 也使用 `or True` 形式），扫描时跟踪括号、字符串、注释和 `:=`；`@micropython.viper`/`@micropython.native` 装饰的函数按缩进整块跳过（viper 只接受 int/ptr，注入对象会报 `ViperTypeError`），块尾扫描要能跨过三引号字符串和括号续行；扫描到 `from micropython import viper|native`（含别名、逗号列表和括号多行）时记录裸名字，后续 `@viper`/`@native` 同样跳过，字符串/注释里的 import 不记录。MicroPython 内建模块通常不允许 `setattr`，因此 `time` 代理通过临时替换 `sys.modules["time"]`/`["utime"]` 实现，执行结束必须恢复。执行钩子本身也是热路径：参考板上一次 Python 调用约 6 µs、`ticks_ms` 约 3 µs、绑定方法约 7 µs，因此 `__h_tick` 的快路径必须保持零分配、零属性查找，只做计数比较；时钟、取消回调和喂狗回调在 `_execute_local` 开始时缓存，喂狗按 ~250 ms、停止轮询按 ~25 ms 门控，窗口按实测循环体耗时自适应。显式 `__harness_check()` 与 while 共用同一个计数器；`DeadlineRange` 的 256 轮钩子和 `time.sleep()` 分片才直接执行完整检查。不要在快路径里增加 `hasattr()`、`self.method()`、`str` 格式化或日志。MicroPython 不会重新校验已导入模块的源文件；执行器在每次执行前比较 `/workspace` 下模块的 `stat` 戳（路径、大小、mtime/ctime），变化或文件消失时从 `sys.modules` 删除，执行结束后重新记录；`Workspace.write/append/replace/remove/write_bytes` 还会立即删除对应模块，覆盖同一秒内等大小改写的场景。没有可用时间戳的文件系统会退化为每次执行重新导入，绝不能继续使用陈旧字节码。编译期 `MemoryError`（常见于内联 viper/native 的原生发射）不走脚本执行：`compile()` 失败时一行脚本都不会运行，因此没有脚本 print。`compile_source()` 统一做 `gc.collect()` 后的三次尝试；`__background action=start` 和定时任务源码的预校验也必须走它，避免把 `MemoryError` 误报成 `source has a syntax error`。viper 源码的失败提示只报重试次数/native 发射并说明不是低内存问题；非 viper 源码才附带内部堆/PSRAM 数字，并建议把 viper/native 放进按 `.mpy` 部署的模块。修改这些逻辑时同时在真实板上验证 `DEVICE_QUICK_SMOKE_OK`、插桩循环相对未插桩源码的增量断言和超时脚本，不要只依赖 CPython 测试。
 
@@ -82,7 +82,7 @@ python tools/check.py --quick
 python tools/check.py --tests tests.test_agent tests.test_conversation -k ask
 ```
 
-`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 612 项主机测试。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
+`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 737 项主机测试。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
 
 ```powershell
 python -m venv .venv
@@ -202,7 +202,7 @@ api_retry_jitter_pct     默认 25，0–25% 随机抖动
 - 压缩失败不会阻止当前请求，随后仍按 `context_tokens` 裁剪；取消（`LLMStreamCancelled`）必须继续向上抛出，不能被自动压缩的异常兜底吞掉；
 - `/compact`、`/context`、`/summary` 分别对应手动压缩、估算统计（含 `trimmed_messages`/`omitted_messages`）和摘要查看。
 
-修改压缩逻辑时，应同时测试摘要合并、空摘要、历史不足、自动阈值触发、消息/字符压力触发、分片覆盖顺序、未覆盖消息保留、observation 截断、持久化丢弃计数和 `/clear` 清除摘要。
+修改压缩逻辑时，应同时测试摘要合并、空摘要、历史不足、自动阈值触发、消息/字符压力触发、分片覆盖顺序、未覆盖消息保留、observation 截断、持久化丢弃计数和 `/clear` 清除摘要。上下文编辑还要覆盖：后台 `queued/running` 时回退/清空被拒绝，只有 `ready` 结果时网页必须带 `confirm_background` 或串口确认，`/compact` 在后台运行期间仍允许，回合中保存设置暂存到 `end_operation` 才落盘。线程/watchdog 测试必须覆盖：主线程 handoff 的 `hold_feed=False` 在函数执行期间仍允许 `feed()`，`hold_feed=True` 只用于生成代码/工作区脚本，`Agent.compact(feed=...)` 在分片前后至少调用 feed；真实板长历史压缩超过 30 秒不得复位。
 
 ## 版本管理
 

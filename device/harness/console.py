@@ -38,6 +38,7 @@ from .migration import migrate_legacy_skills
 from .recovery import Recovery, Supervisor
 from .schedule import ScheduleStore, Scheduler
 from .skills import SkillStore
+from .threads import start_thread
 from .workspace import Workspace, WorkspaceError
 
 
@@ -514,14 +515,19 @@ class Application:
     def __init__(self, root="/", config=None, network=None, http=None, supervisor=None):
         self.main_thread_id = _thread_id()
         self.turn_lock = _thread.allocate_lock() if _thread is not None else None
+        self.config_lock = _thread.allocate_lock() if _thread is not None else None
         self.main_lock = _thread.allocate_lock() if _thread is not None else None
         self.main_request = None
         self.execution_active = False
         self.backgrounds = None
         self.busy_source = ""
-        # Web stop requests target a turn owned by the main thread (serial,
-        # AUTO continuation or a scheduled prompt). The HTTP client checks
-        # this flag at each receive iteration through check_cancel().
+        self.turn_active = False
+        # Settings saved while a turn is running are staged here and applied
+        # atomically when that turn ends.
+        self.pending_config = None
+        # Web stop requests reach both main-thread turns (serial/AUTO/schedule)
+        # and the detached web turn worker. The HTTP client checks this flag at
+        # each receive iteration through check_cancel().
         self.stop_requested = False
         self._at_prompt = False
         self._auto_continue_running = False
@@ -585,8 +591,8 @@ class Application:
             max_timeout_s=self.config.get("code_timeout_max_s", 300),
             feed=self.feed_execution,
             # A web stop request also reaches cooperative foreground code
-            # started by serial, AUTO or a scheduled task. A web /api/run
-            # stream cannot use this path because its own web thread is busy.
+            # started by serial, AUTO, a scheduled task or a detached web turn
+            # worker.
             cancel_check=lambda: bool(getattr(self, "stop_requested", False)),
         )
         self.executor.main_runner = self
@@ -679,10 +685,10 @@ class Application:
 
     def check_cancel(self):
         """Check the active serial or web client for a cancel request."""
+        if getattr(self, "stop_requested", False):
+            self.stop_requested = False
+            raise LLMStreamCancelled()
         if self.on_main_thread():
-            if getattr(self, "stop_requested", False):
-                self.stop_requested = False
-                raise LLMStreamCancelled()
             self._serial_ui.check_cancel()
             return
         sink = self.ui.sink()
@@ -749,7 +755,7 @@ class Application:
                 self.queue_notice(
                     "AUTO background continue delayed: %s" % exc)
                 return None
-            if not self.begin_operation("auto-continue"):
+            if not self.begin_operation("auto-continue", turn=True):
                 self._auto_continue_retry_at = _ticks_add(_ticks_ms(), 1000)
                 return None
             try:
@@ -870,7 +876,7 @@ class Application:
                         self.ui.write(PROMPT)
                 return started
 
-            if not self.begin_operation("schedule"):
+            if not self.begin_operation("schedule", turn=True):
                 return None
             try:
                 started = scheduler.begin_run(task["id"], value["epoch"])
@@ -1094,7 +1100,15 @@ class Application:
             if previous is not None:
                 self.ui.bind(previous)
 
-    def run_on_main(self, func, sink=None):
+    def run_on_main(self, func, sink=None, hold_feed=False):
+        """Run func on the serial main thread.
+
+        ``hold_feed`` is for generated-code execution: it suppresses the
+        normal ``feed()`` path so only the executor's cooperative hooks feed
+        the watchdog. Compaction and other bounded maintenance handoffs leave
+        it false; otherwise a multi-chunk summary request can outlive the
+        watchdog while every HTTP receive feed call is ignored.
+        """
         if self.on_main_thread():
             return self._run_with_sink(func, sink)
         if self.main_lock is None:
@@ -1104,7 +1118,8 @@ class Application:
             self.main_lock.release()
             raise RuntimeError("Another main-thread execution is already waiting")
         request = {
-            "func": func, "sink": sink, "started": False, "done": False,
+            "func": func, "sink": sink, "hold_feed": bool(hold_feed),
+            "started": False, "done": False,
             "result": None, "error": None,
         }
         self.main_request = request
@@ -1134,6 +1149,42 @@ class Application:
             raise request["error"]
         return request["result"]
 
+    def start_web_turn(self, work, writer):
+        """Run a web turn on its own thread and close its writer when done.
+
+        The web server thread must return to accept() while a model turn is
+        streaming; otherwise every other console request queues behind the
+        turn. If a worker thread cannot be created (fragmented internal heap),
+        fall back to the previous synchronous behavior instead of failing the
+        turn.
+        """
+        def entry():
+            try:
+                work()
+            except BaseException as exc:
+                try:
+                    self.queue_notice("Web turn failed: %s" % exc)
+                except Exception:
+                    pass
+            finally:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+
+        try:
+            stack_kb = int(self.config.get("web_turn_thread_stack_kb", 32))
+        except (TypeError, ValueError):
+            stack_kb = 32
+        sizes = []
+        for value in (stack_kb, 24, 16, 12):
+            if value >= 4 and value not in sizes:
+                sizes.append(value)
+        try:
+            start_thread(entry, sizes)
+        except Exception:
+            entry()
+
     @property
     def background(self):
         """Compatibility view: the active/ready job the UI should focus on."""
@@ -1150,6 +1201,16 @@ class Application:
     def background_active(self):
         pool = getattr(self, "backgrounds", None)
         return bool(pool is not None and pool.has_active())
+
+    def context_edit_blocker(self):
+        """Why an explicit rewind/undo/clear must wait, or an empty string."""
+        if not self.background_active():
+            return ""
+        job = self.background_view()
+        return (
+            "Background job #%s is still running; stop and discard it before "
+            "changing the conversation context (/background stopdiscard)."
+            % job.get("id", "?"))
 
     def _execute_background_job(self, job):
         """Run one job on its worker thread with isolated output."""
@@ -1428,7 +1489,7 @@ class Application:
             return
         result = None
         error = None
-        self.execution_active = True
+        self.execution_active = bool(request.get("hold_feed", False))
         try:
             result = self._run_with_sink(
                 request["func"], request.get("sink"))
@@ -1448,45 +1509,156 @@ class Application:
             self.main_lock.release()
 
     def request_turn_stop(self):
-        """Request cancellation of a main-thread turn from the web console.
+        """Request cancellation of the active turn from the web console.
 
-        A turn held by the web thread itself is stopped by closing its HTTP
-        stream, so this only targets serial, AUTO and scheduled turns. The
-        flag is consumed by check_cancel() on the main thread at the next
-        network checkpoint.
+        Web turns now run on a detached worker thread, so the stop button can
+        reach them through the same flag as serial, AUTO and scheduled turns.
+        check_cancel() consumes it at the next network checkpoint; a browser
+        that aborts its stream is still noticed through the stream sink.
         """
         if not self.is_turn_busy():
-            return False
-        source = self.busy_source or ""
-        if source.startswith("web-"):
             return False
         self.stop_requested = True
         return True
 
-    def begin_operation(self, source):
+    def begin_operation(self, source, turn=False):
         # Background jobs run on their own threads, so they no longer occupy
         # the main thread or the turn lock. New conversation turns and
         # foreground runs may proceed. Model/harness config changes are also
         # safe: jobs are already running code and only future model turns read
-        # the new settings. Wi-Fi, CA and maintenance actions stay blocked.
+        # the new settings. Compaction is summary-preserving and may run while
+        # a job is active; rewind/clear are guarded separately because they
+        # delete context that a pending result may still reference. Wi-Fi, CA
+        # and maintenance actions stay blocked.
         if self.background_active() and source not in (
                 "web-chat", "web-run", "web-continue", "web-background-stop",
                 "web-background-discard", "web-discard", "web-save-skill",
-                "web-config", "auto-continue", "schedule", "serial"):
+                "web-config", "web-compact", "auto-continue", "schedule",
+                "serial"):
             return False
         if self.turn_lock is not None:
             if not self.turn_lock.acquire(False):
                 return False
+        # A previous turn may have staged settings. Apply them before this
+        # operation starts reading the config; a new turn must never begin
+        # with a half-visible draft still waiting for the old turn to end.
+        try:
+            self.apply_pending_config()
+        except Exception as exc:
+            self.queue_notice("Staged settings could not be applied: %s" % exc)
         # A stop request that was not consumed by the previous turn must not
         # cancel this new one.
         self.stop_requested = False
         self.busy_source = source
+        self.turn_active = bool(turn)
         return True
 
     def end_operation(self):
         self.busy_source = ""
+        self.turn_active = False
         if self.turn_lock is not None:
             self.turn_lock.release()
+        # The turn lock is released first so a new turn can observe the final
+        # busy state. begin_operation() also applies a pending draft, which
+        # closes the small staging/apply race without leaving settings behind.
+        try:
+            self.apply_pending_config()
+        except Exception as exc:
+            self.queue_notice("Staged settings could not be applied: %s" % exc)
+
+    def _config_guard(self):
+        if self.config_lock is not None:
+            self.config_lock.acquire()
+
+    def _config_release(self):
+        if self.config_lock is not None:
+            self.config_lock.release()
+
+    def apply_config_draft(self, draft):
+        """Apply a settings draft immediately, atomically and persisted."""
+        self._config_guard()
+        try:
+            self._apply_config_draft_locked(draft)
+        finally:
+            self._config_release()
+
+    def stage_config(self, draft):
+        """Stage settings while a turn runs, otherwise apply them now.
+
+        Returns True when the draft is waiting for the turn to end.
+        """
+        self._config_guard()
+        try:
+            if self.turn_active:
+                self.pending_config = draft
+                return True
+            self.pending_config = None
+            self._apply_config_draft_locked(draft)
+            return False
+        finally:
+            self._config_release()
+
+    def apply_pending_config(self):
+        """Apply a staged settings draft, if any. Safe to call repeatedly."""
+        self._config_guard()
+        try:
+            draft = self.pending_config
+            if draft is None:
+                return False
+            self.pending_config = None
+            try:
+                self._apply_config_draft_locked(draft)
+            except Exception:
+                # Keep the draft so a later begin_operation can retry after a
+                # transient flash failure. The live dictionaries were restored
+                # by _apply_config_draft_locked.
+                self.pending_config = draft
+                raise
+            return True
+        finally:
+            self._config_release()
+
+    def _apply_config_draft_locked(self, draft):
+        old_values = self.config.values
+        old_secrets = self.config.secrets
+        self.config.values = draft.values
+        self.config.secrets = draft.secrets
+        try:
+            self.config.save_all()
+        except Exception:
+            # The on-disk rollback happens inside save_all; restore the live
+            # dictionaries too so the running process keeps the old settings.
+            self.config.values = old_values
+            self.config.secrets = old_secrets
+            raise
+        try:
+            self.refresh_background_limits()
+        except Exception as exc:
+            self.queue_notice("Background limits refresh failed: %s" % exc)
+        if draft.timezone_changed:
+            try:
+                self.rebase_schedules()
+            except Exception as exc:
+                self.queue_notice("Schedule rebase failed: %s" % exc)
+        if draft.agent_cache_reset:
+            try:
+                self.agent._native_tools_failed = False
+                self.agent._system_tokens = None
+                self.agent._system_tokens_at = None
+            except Exception:
+                pass
+        try:
+            if draft.model_changed:
+                self.reload_llm()
+            else:
+                self.http.close()
+        except Exception as exc:
+            self.queue_notice("Model client reload failed: %s" % exc)
+        if draft.mcp_changed and getattr(self, "mcp", None) is not None:
+            try:
+                self.mcp.reload()
+            except Exception as exc:
+                self.queue_notice("MCP reload failed: %s" % exc)
 
     def is_turn_busy(self):
         if self.busy_source:
@@ -1661,7 +1833,7 @@ class Application:
             else:
                 self.prepare_cloud()
                 self.ui.line("Compacting older history...")
-                if self.agent.compact():
+                if self.agent.compact(feed=self.feed):
                     self.show_context()
         elif command == "/summary":
             self.show_summary()
@@ -2101,7 +2273,10 @@ class Application:
                     )
                 finally:
                     self.end_operation()
-        self.time_sync.maybe_sync()
+        # Do not start an NTP exchange while a model turn is streaming. The
+        # web thread now calls tick() between requests even during a turn.
+        if not self.is_turn_busy():
+            self.time_sync.maybe_sync()
 
     def show_web_status(self):
         status = self.network.status()
@@ -2195,7 +2370,7 @@ class Application:
         self.config.validate_model()
 
     def handle_task(self, text):
-        if not self.begin_operation("serial"):
+        if not self.begin_operation("serial", turn=True):
             self.ui.line(
                 "Busy: a web operation is in progress; "
                 "read-only commands remain available."
@@ -2576,9 +2751,17 @@ class Application:
                 count = int(args[0])
             except ValueError:
                 raise ValueError("Usage: /undo [number]")
-        if self.background_active():
-            self.ui.line("Cannot rewind while background code is running.")
+        blocker = self.context_edit_blocker()
+        if blocker:
+            self.ui.line(blocker)
             return
+        ready = self.background_ready_jobs()
+        if ready:
+            ids = ", ".join("#%s" % job.get("id", "?") for job in ready)
+            if not self.ui.ask_yes_no(
+                    "Rewind will discard finished background result(s) %s. "
+                    "Continue?" % ids, False):
+                return
         if self.backgrounds is not None:
             try:
                 self.discard_all_backgrounds(record=False)
@@ -2680,9 +2863,8 @@ class Application:
     def show_workspace_summary(self):
         summary = self.workspace.summary()
         self.ui.line("Workspace: %s" % summary["root"])
-        self.ui.line("  files: %s/%s; chars: %s/%s" % (
-            summary["files"], summary["files_limit"],
-            summary["chars"], summary["total_limit"]))
+        self.ui.line("  files: %s; chars: %s" % (
+            summary["files"], summary["chars"]))
         self.ui.line("  tmp: %s files, %s chars" % (
             summary["tmp_files"], summary["tmp_chars"]))
 
@@ -2998,13 +3180,7 @@ class Application:
                     "Usage: /workspace run [bg [timeout]] <path>")
             if not path.endswith(".py"):
                 raise ValueError("Workspace execution requires a .py file")
-            run_limit = self.workspace.source_limit()
-            bundle = self.workspace.read_source(path, limit=run_limit + 1)
-            if bundle["truncated"] or len(bundle["text"]) > run_limit:
-                raise ValueError(
-                    "Workspace script exceeds workspace_file_limit=%s"
-                    % run_limit
-                )
+            bundle = self.workspace.read_source(path)
             self.ui.line("--- workspace script: %s (%s chars) ---" % (
                 bundle["path"], bundle["chars"]))
             self.ui.line(bundle["text"])
