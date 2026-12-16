@@ -15,6 +15,157 @@ FIND_SCAN_BYTES = 1024 * 1024
 FIND_REGEX_SCAN_BYTES = 512 * 1024
 FIND_REGEX_MATCH_LIMIT = 4096
 FIND_DISPLAY_PROBE_FACTOR = 32
+READ_CHUNK_BYTES = 8192
+
+
+def _decode_utf8(data):
+    try:
+        return data.decode("utf-8")
+    except (UnicodeError, ValueError):
+        raise WorkspaceError("Workspace file is not valid UTF-8 text")
+
+
+def _normalize_text_chunk(text, state):
+    """Apply text-mode universal newlines across chunk boundaries.
+
+    Host writes in text mode turn ``\\n`` into ``\\r\\n`` on Windows; the old
+    read_text() translated it back. A trailing CR is held in ``state`` until
+    the next chunk so a split CRLF pair still collapses to one newline.
+    """
+    if state[0]:
+        text = "\r" + text
+        state[0] = False
+    if text.endswith("\r"):
+        state[0] = True
+        text = text[:-1]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _utf8_complete_length(data):
+    """Return the prefix length that ends on a UTF-8 character boundary."""
+    size = len(data)
+    if size == 0:
+        return 0
+    start = size - 1
+    steps = 0
+    while start >= 0 and steps < 3 and (data[start] & 0xC0) == 0x80:
+        start -= 1
+        steps += 1
+    if start < 0:
+        return 0
+    lead = data[start]
+    if lead < 0x80:
+        need = 1
+    elif lead & 0xE0 == 0xC0:
+        need = 2
+    elif lead & 0xF0 == 0xE0:
+        need = 3
+    elif lead & 0xF8 == 0xF0:
+        need = 4
+    else:
+        # Invalid lead byte: let the decoder report it instead of silently
+        # splitting the buffer.
+        return size
+    if size - start < need:
+        return start
+    return size
+
+
+def _read_text_window(path, offset, limit):
+    """Read a character window without holding the whole file in RAM.
+
+    Returns ``(text, total_chars, clamped_offset)``. The file is walked in
+    bounded chunks so a 900 KB conversation snapshot cannot be allocated just
+    to return its first page.
+    """
+    offset = max(0, int(offset or 0))
+    limit = max(0, int(limit))
+    parts = []
+    collected = 0
+    total = 0
+    carry = b""
+    newline_state = [False]
+    with open(path, "rb") as handle:
+        while True:
+            data = handle.read(READ_CHUNK_BYTES)
+            if not data:
+                break
+            if carry:
+                data = carry + data
+                carry = b""
+            cut = _utf8_complete_length(data)
+            if cut < len(data):
+                carry = data[cut:]
+                data = data[:cut]
+            if not data:
+                continue
+            text = _normalize_text_chunk(
+                _decode_utf8(data), newline_state)
+            start = total
+            total += len(text)
+            if collected >= limit or total <= offset:
+                continue
+            lo = max(offset - start, 0)
+            hi = min(len(text), offset + limit - start)
+            if hi > lo:
+                parts.append(text[lo:hi])
+                collected += hi - lo
+    if carry:
+        text = _normalize_text_chunk(_decode_utf8(carry), newline_state)
+        start = total
+        total += len(text)
+        if collected < limit and total > offset:
+            lo = max(offset - start, 0)
+            hi = min(len(text), offset + limit - start)
+            if hi > lo:
+                parts.append(text[lo:hi])
+                collected += hi - lo
+    if newline_state[0]:
+        text = "\n"
+        start = total
+        total += 1
+        if collected < limit and total > offset:
+            lo = max(offset - start, 0)
+            hi = min(1, offset + limit - start)
+            if hi > lo:
+                parts.append(text[lo:hi])
+                collected += hi - lo
+    return "".join(parts), total, min(offset, total)
+
+
+def _read_text_prefix(path, max_bytes):
+    """Read at most ``max_bytes`` bytes of UTF-8 text.
+
+    Returns ``(text, truncated)``. The byte budget is enforced before decoding
+    so a find scan cannot allocate a file larger than its remaining budget.
+    """
+    max_bytes = max(1, int(max_bytes))
+    parts = []
+    carry = b""
+    newline_state = [False]
+    remaining = max_bytes
+    truncated = False
+    with open(path, "rb") as handle:
+        while remaining > 0:
+            data = handle.read(min(READ_CHUNK_BYTES, remaining))
+            if not data:
+                break
+            remaining -= len(data)
+            if carry:
+                data = carry + data
+                carry = b""
+            cut = _utf8_complete_length(data)
+            if cut < len(data):
+                carry = data[cut:]
+                data = data[:cut]
+            if data:
+                parts.append(_normalize_text_chunk(
+                    _decode_utf8(data), newline_state))
+        if carry or handle.read(1):
+            truncated = True
+    if newline_state[0]:
+        parts.append("\n")
+    return "".join(parts), truncated
 
 
 def _lower_regex_pattern(pattern):
@@ -232,13 +383,16 @@ class Workspace:
                 raise WorkspaceError("Workspace path may not traverse outside /workspace")
             if len(part) > 64:
                 raise WorkspaceError("Workspace path component is too long")
+            # Match the web file manager: names may use any non-control
+            # character (including spaces and non-ASCII text). Restricting the
+            # tool to an ASCII whitelist made files that the web UI can show
+            # impossible for the model to read or manage.
             for char in part:
-                if not ("a" <= char <= "z" or "A" <= char <= "Z"
-                        or "0" <= char <= "9" or char in "_-."):
-                    raise WorkspaceError("Workspace path contains an invalid character")
+                code = ord(char)
+                if code < 32 or code == 127:
+                    raise WorkspaceError(
+                        "Workspace path contains a control character")
             parts.append(part)
-        if len(parts) > 4:
-            raise WorkspaceError("Workspace path is too deep")
         if not parts and not allow_empty:
             raise WorkspaceError("Workspace path is empty")
         return parts
@@ -351,20 +505,23 @@ class Workspace:
         if self._is_dir(path):
             raise WorkspaceError("Cannot read a directory: %s" % self.display(clean))
         try:
-            text = read_text(path)
-        except OSError:
-            raise WorkspaceError("Workspace file not found: %s" % self.display(clean))
-        total = len(text)
-        try:
             offset = int(offset)
         except (TypeError, ValueError):
             offset = 0
-        offset = max(0, min(offset, total))
-        if limit is None:
-            chunk = text[offset:]
-        else:
-            limit = max(1, int(limit))
-            chunk = text[offset:offset + limit]
+        try:
+            if limit is None:
+                text = read_text(path)
+                total = len(text)
+                offset = max(0, min(offset, total))
+                chunk = text[offset:]
+            else:
+                # Page the file without reading it all into one string. The
+                # total character count is still reported so __workspace read
+                # keeps its offset/next_offset contract.
+                chunk, total, offset = _read_text_window(
+                    path, offset, max(1, int(limit)))
+        except OSError:
+            raise WorkspaceError("Workspace file not found: %s" % self.display(clean))
         next_offset = offset + len(chunk)
         return {
             "path": self.display(clean),
@@ -501,13 +658,19 @@ class Workspace:
                       else FIND_SCAN_BYTES)
         regex_pos_supported = None
         for relative, full, size in targets:
-            if scan_bytes and scan_bytes + size > scan_limit:
+            allowed = scan_limit - scan_bytes
+            if allowed <= 0:
                 scan_truncated = True
                 break
+            read_truncated = False
             try:
-                # The scan byte budget below bounds how much of the workspace
-                # is read; there is no per-file storage quota to skip.
-                text = read_text(full)
+                # Check the budget before the first file too, and read an
+                # oversized first file only up to the remaining budget
+                # instead of allocating it in full.
+                if size > allowed:
+                    text, read_truncated = _read_text_prefix(full, allowed)
+                else:
+                    text = read_text(full)
             except Exception:
                 skipped += 1
                 continue
@@ -566,12 +729,14 @@ class Workspace:
                             break
                         start = match.start()
                         end = match.end()
-                        total += 1
                         probes += 1
-                        if len(hits) < remaining:
-                            line_no = _line_number_at(low, start, state)
-                            if line_no not in seen:
-                                seen[line_no] = 1
+                        # Both regex paths report matching lines, matching the
+                        # MicroPython port where search() has no pos argument.
+                        line_no = _line_number_at(low, start, state)
+                        if line_no not in seen:
+                            seen[line_no] = 1
+                            total += 1
+                            if len(hits) < remaining:
                                 hits.append((line_no, start))
                         if start > limit:
                             scan_truncated = True
@@ -597,7 +762,9 @@ class Workspace:
                     entry["path"] = relative
                     entries.append(entry)
                 shown += len(hits)
-            scan_bytes += size
+            scan_bytes += allowed if read_truncated else size
+            if read_truncated:
+                scan_truncated = True
             if scan_truncated:
                 break
         return {
@@ -620,39 +787,45 @@ class Workspace:
     def _walk(self, path, files):
         # os.ilistdir returns name, type and size together, avoiding two
         # slow stat calls per file (summary/find used to spend seconds here).
-        if hasattr(os, "ilistdir"):
+        # Use an explicit stack: workspace paths no longer have an artificial
+        # depth limit, so recursion could hit MicroPython's call limit.
+        stack = [path]
+        use_ilistdir = hasattr(os, "ilistdir")
+        while stack:
+            current = stack.pop()
+            if use_ilistdir:
+                try:
+                    entries = os.ilistdir(current)
+                except OSError:
+                    continue
+                for entry in entries:
+                    name = entry[0]
+                    kind = entry[1]
+                    child = current + "/" + name
+                    if kind & 0x4000:
+                        stack.append(child)
+                    else:
+                        try:
+                            files.append(entry[3])
+                        except IndexError:
+                            try:
+                                files.append(os.stat(child)[6])
+                            except OSError:
+                                pass
+                continue
             try:
-                entries = os.ilistdir(path)
+                names = os.listdir(current)
             except OSError:
-                return
-            for entry in entries:
-                name = entry[0]
-                kind = entry[1]
-                child = path + "/" + name
-                if kind & 0x4000:
-                    self._walk(child, files)
+                continue
+            for name in names:
+                child = current + "/" + name
+                if self._is_dir(child):
+                    stack.append(child)
                 else:
                     try:
-                        files.append(entry[3])
-                    except IndexError:
-                        try:
-                            files.append(os.stat(child)[6])
-                        except OSError:
-                            pass
-            return
-        try:
-            names = os.listdir(path)
-        except OSError:
-            return
-        for name in names:
-            child = path + "/" + name
-            if self._is_dir(child):
-                self._walk(child, files)
-            else:
-                try:
-                    files.append(os.stat(child)[6])
-                except OSError:
-                    pass
+                        files.append(os.stat(child)[6])
+                    except OSError:
+                        pass
 
     def totals(self):
         files = []
@@ -679,6 +852,7 @@ class Workspace:
             "path": self.display(clean),
             "chars": len(value),
             "delta": len(value) - current,
+            "delta_unit": "chars",
         }
 
     def append(self, relative, value):
@@ -726,6 +900,7 @@ class Workspace:
             "occurrences": count if all else 1,
             "chars": len(updated),
             "delta": len(updated) - len(text),
+            "delta_unit": "chars",
         }
 
     def write_bytes(self, relative, value, overwrite=True, limit=None):
@@ -768,6 +943,7 @@ class Workspace:
             "path": self.display(clean),
             "bytes": len(data),
             "delta": len(data) - current,
+            "delta_unit": "bytes",
         }
 
     @staticmethod
@@ -788,12 +964,20 @@ class Workspace:
 
     def remove(self, relative):
         path, clean = self.path(relative, allow_empty=False)
+        if clean == "tmp":
+            # /workspace/tmp is a protected container, matching the web file
+            # manager's FILE_PROTECTED_PATHS. Use clean=clean instead.
+            raise WorkspaceError(
+                "The /workspace/tmp container cannot be removed")
         if self._is_dir(path):
             try:
                 os.rmdir(path)
             except OSError:
                 raise WorkspaceError("Workspace directory is not empty: %s" % self.display(clean))
-            return {"path": self.display(clean), "removed": True, "delta": 0}
+            return {
+                "path": self.display(clean), "removed": True, "delta": 0,
+                "delta_unit": "bytes",
+            }
         try:
             size = os.stat(path)[6]
         except OSError:
@@ -807,6 +991,7 @@ class Workspace:
             "path": self.display(clean),
             "removed": True,
             "delta": -size,
+            "delta_unit": "bytes",
         }
 
     def remove_many(self, paths, limit=None):
@@ -841,33 +1026,55 @@ class Workspace:
                 delta += int(result.get("delta", 0) or 0)
             except Exception as exc:
                 failed.append((str(item), str(exc)))
-        return {"removed": removed, "failed": failed, "delta": delta}
+        return {
+            "removed": removed, "failed": failed, "delta": delta,
+            "delta_unit": "bytes",
+        }
 
     def _remove_tree(self, path):
-        try:
-            names = os.listdir(path)
-        except OSError:
-            return
-        for name in names:
-            child = path + "/" + name
-            if self._is_dir(child):
-                self._remove_tree(child)
-            else:
+        removed = 0
+        # Post-order iterative walk: remove children first, then the
+        # directory itself. Deep user-created trees must not recurse.
+        stack = [(path, False)]
+        while stack:
+            current, visited = stack.pop()
+            if visited:
                 try:
-                    os.remove(child)
+                    os.rmdir(current)
                 except OSError:
                     pass
-        try:
-            os.rmdir(path)
-        except OSError:
-            pass
+                continue
+            try:
+                names = os.listdir(current)
+            except OSError:
+                continue
+            stack.append((current, True))
+            for name in names:
+                child = current + "/" + name
+                if self._is_dir(child):
+                    stack.append((child, False))
+                else:
+                    try:
+                        size = os.stat(child)[6]
+                    except OSError:
+                        size = 0
+                    try:
+                        os.remove(child)
+                        removed += size
+                        forget_workspace_module(child)
+                    except OSError:
+                        pass
+        return removed
 
     def clean_tmp(self):
-        before = self.summary()
-        self._remove_tree(self.tmp)
+        # Count removed bytes during deletion instead of walking the whole
+        # workspace twice; forget modules immediately so a clean cannot leave
+        # stale bytecode importable until the next execution.
+        removed = self._remove_tree(self.tmp)
         self._mkdir(self.tmp)
         result = self.summary()
-        result["delta"] = result["chars"] - before["chars"]
+        result["delta"] = -removed
+        result["delta_unit"] = "bytes"
         return result
 
     def summary(self):

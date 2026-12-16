@@ -260,8 +260,8 @@ class HTTPBodyReader:
 
 def split_url(url):
     for char in url:
-        if ord(char) < 32 or ord(char) == 127:
-            raise HTTPError("URL contains control characters")
+        if char == " " or ord(char) < 32 or ord(char) == 127:
+            raise HTTPError("URL contains whitespace or control characters")
     if url.startswith("https://"):
         scheme = "https"
         rest = url[8:]
@@ -272,13 +272,18 @@ def split_url(url):
         default_port = 80
     else:
         raise HTTPError("URL must start with http:// or https://")
-    slash = rest.find("/")
-    if slash < 0:
-        authority = rest
+    cut = len(rest)
+    for separator in ("/", "?", "#"):
+        index = rest.find(separator)
+        if index >= 0 and index < cut:
+            cut = index
+    authority = rest[:cut]
+    if cut >= len(rest):
         path = "/"
     else:
-        authority = rest[:slash]
-        path = rest[slash:]
+        path = rest[cut:]
+        if path[0] in "?#":
+            path = "/" + path
     if not authority or authority.startswith("[") or authority.count(":") > 1:
         raise HTTPError("Only IPv4/DNS HTTP endpoints are supported")
     if ":" in authority:
@@ -562,8 +567,13 @@ class HttpClient:
                 gc.collect()
                 self.trace("HTTP TLS handshake; heap=%s" % gc.mem_free())
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                context.verify_mode = ssl.CERT_REQUIRED if tls_verify else ssl.CERT_NONE
-                if tls_verify:
+                # Fail closed: only an explicit boolean false may disable
+                # certificate verification. A malformed config value must
+                # never turn the model API or conversation into plain TLS.
+                verify = tls_verify is not False
+                context.verify_mode = (
+                    ssl.CERT_REQUIRED if verify else ssl.CERT_NONE)
+                if verify:
                     context.load_verify_locations(cafile=ca_file)
                 self.trace("HTTP TLS wrapping")
                 stream = context.wrap_socket(sock, server_hostname=host)
@@ -664,7 +674,9 @@ class HttpClient:
 
     @staticmethod
     def _parse_headers(head):
-        lines = head.decode().split("\r\n")
+        # Header bytes are not required to be valid UTF-8; replacement keeps
+        # one malformed server from raising an unhandled UnicodeError.
+        lines = head.decode("utf-8", "replace").split("\r\n")
         headers = {"_status_line": lines[0]}
         for line in lines[1:]:
             if ":" in line:

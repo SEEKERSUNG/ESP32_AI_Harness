@@ -115,12 +115,15 @@ def _elapsed_ms(now, then):
 def estimate_tokens(text):
     """Approximate tokens without a per-character Python loop.
 
-    The UTF-8 length is computed by the runtime in C. For the 3-byte
-    characters used by Chinese text, each non-ASCII character contributes
-    two extra bytes; dividing the difference by two recovers the count.
-    2-byte and 4-byte characters are approximated, which is acceptable for a
-    conservative context budget. The old per-character loop took seconds on
-    a large history and made every web status poll slow.
+    The UTF-8 length is computed by the runtime in C. ``byte_len -
+    char_len`` is the number of extra bytes contributed by non-ASCII
+    characters: 1 for 2-byte (Latin/Greek/Cyrillic), 2 for 3-byte (CJK) and
+    3 for 4-byte (emoji). Treating the extra bytes as one token each is a
+    conservative upper bound: it fixes the old 2-byte underestimate, but can
+    overestimate mixed ASCII/CJK text (for example four ASCII and four CJK
+    characters count as eight tokens instead of about five). The old
+    per-character loop took seconds on a large history and made every web
+    status poll slow, so prefer this bounded overestimate.
     """
     if not text:
         return 0
@@ -138,7 +141,8 @@ def estimate_tokens(text):
             else:
                 other_chars += 1
         return (ascii_chars + 3) // 4 + other_chars
-    other_chars = (byte_len - char_len) // 2
+    extra = byte_len - char_len
+    other_chars = min(char_len, extra)
     ascii_chars = char_len - other_chars
     return (ascii_chars + 3) // 4 + other_chars
 
@@ -398,7 +402,10 @@ def parse_tool_call(text, args_limit=2048, large_args_limit=None,
         limit = mcp_args_limit
     else:
         limit = args_limit
-    if len(json.dumps(args)) > limit:
+    # The raw fenced body is already the escaped JSON representation. Avoid
+    # json.dumps(args), which allocates a second copy of a multi-megabyte
+    # workspace write on the device; the small slack covers the wrapper keys.
+    if len(body) > limit + 256:
         raise AgentError("Tool call args exceed configured limit")
     explanation = (text[:start].rstrip() + "\n" + text[end:].lstrip()).strip()
     return explanation, {"name": name, "args": args}
@@ -463,7 +470,8 @@ def _code_without_strings(line):
     return "".join(out)
 
 
-def _has_loop_exit(line):
+def _exit_words(line):
+    words = set()
     word = ""
     for char in _code_without_strings(line):
         if (("a" <= char <= "z") or ("A" <= char <= "Z")
@@ -471,9 +479,27 @@ def _has_loop_exit(line):
             word += char
         else:
             if word in ("break", "return", "raise"):
-                return True
+                words.add(word)
             word = ""
-    return word in ("break", "return", "raise")
+    if word in ("break", "return", "raise"):
+        words.add(word)
+    return words
+
+
+def _has_loop_exit(line):
+    return bool(_exit_words(line))
+
+
+def _compound_header(line):
+    """Classify a nested for/while/def line at its own indentation."""
+    code = _code_without_strings(line).strip()
+    for prefix, kind in (
+            ("async def ", "def"), ("def ", "def"),
+            ("async for ", "loop"), ("for ", "loop"),
+            ("while ", "loop")):
+        if code.startswith(prefix):
+            return kind
+    return ""
 
 
 def _indent_width(line):
@@ -516,11 +542,15 @@ def _forever_loop_has_exit(lines, index, inline_body):
 
     This is deliberately a small textual heuristic, not a parser. It removes
     comments and string contents so words such as "break" in a print message
-    do not turn an infinite loop into a safe one.
+    do not turn an infinite loop into a safe one. Nested construct headers
+    (for/while/def) are tracked by indentation: a break inside an inner for
+    loop does not exit the outer while, and a return inside a nested def does
+    not leave the enclosing function.
     """
     if inline_body and _has_loop_exit(inline_body):
         return True
     base_indent = _indent_width(lines[index])
+    stack = []
     cursor = index + 1
     while cursor < len(lines):
         line = lines[cursor]
@@ -528,9 +558,29 @@ def _forever_loop_has_exit(lines, index, inline_body):
         if not stripped or stripped.startswith("#"):
             cursor += 1
             continue
-        if _indent_width(line) <= base_indent:
+        indent = _indent_width(line)
+        if indent <= base_indent:
             break
-        if _has_loop_exit(line):
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        kind = _compound_header(line)
+        words = _exit_words(line)
+        if kind:
+            # A break on a nested loop's header line belongs to that loop.
+            # A return/raise there still exits the function (and therefore
+            # the outer loop) unless a nested def encloses it.
+            if (kind == "loop"
+                    and ("return" in words or "raise" in words)
+                    and not any(item[1] == "def" for item in stack)):
+                return True
+            stack.append((indent, kind))
+            cursor += 1
+            continue
+        if "break" in words and not any(
+                item[1] == "loop" for item in stack):
+            return True
+        if ("return" in words or "raise" in words) and not any(
+                item[1] == "def" for item in stack):
             return True
         cursor += 1
     return False
@@ -2023,6 +2073,9 @@ class Agent:
         self.pending_skill = None
         self.pending_timeout = None
         self.pending_question = None
+        # Set by Application.begin_operation() for scheduled/AUTO turns where
+        # no serial or web user is available to answer a question.
+        self.unattended = False
         self.last_source = None
         self.last_result = None
         self.last_task = ""
@@ -2271,8 +2324,12 @@ class Agent:
 
     def has_background_result(self, job_id):
         marker = "(job=%s)" % job_id
-        for message in self.history[-8:]:
-            if marker in message.get("content", ""):
+        # Scan the whole bounded history. The old last-8 window missed a
+        # committed result after a tool-heavy turn, so a reboot re-committed
+        # the same job and AUTO continued it twice.
+        for message in self.history:
+            content = message.get("content", "")
+            if isinstance(content, str) and marker in content:
                 return True
         return False
 
@@ -2364,9 +2421,11 @@ class Agent:
                     self.config.get("tool_args_limit", 2048),
                     # __workspace write carries file text; the model response
                     # itself is the real bound now that workspace quotas are
-                    # gone. Allow worst-case JSON escaping overhead.
+                    # gone. Streamed responses are bounded by
+                    # stream_content_limit, so the textual tool block must
+                    # allow the same worst-case JSON escaping overhead.
                     max(4096, int(self.config.get(
-                        "response_limit", 65536)) * 2 + 4096),
+                        "stream_content_limit", 1048576)) * 2 + 4096),
                     self.config.get("mcp_args_limit", 8192),
                     # __background start carries source code, not a short
                     # command. Allow worst-case JSON escaping overhead
@@ -2535,10 +2594,13 @@ class Agent:
             if (source is None and tool_call is None
                     and skill_proposal is None):
                 detected = extract_text_question(response)
-                if detected is not None:
+                if detected is not None and not getattr(
+                        self, "unattended", False):
                     # The model imitated the rendered question block instead of
                     # calling __ask. Convert it so the web card, status restore
-                    # and numbered answers keep working.
+                    # and numbered answers keep working. In an unattended turn
+                    # leave the text as a normal assistant reply instead of
+                    # creating a pending question that would stall scheduling.
                     question, explanation = detected
                     self.pending_question = question
                     question_text = format_question(question)
@@ -2972,15 +3034,18 @@ class Agent:
         text = "%s (%s" % (item["label"], ", ".join(actions))
         delta = item.get("delta", 0)
         if delta:
-            text += ", %s%s chars" % ("+" if delta > 0 else "", delta)
+            unit = item.get("unit", "chars")
+            text += ", %s%s %s" % (
+                "+" if delta > 0 else "", delta, unit)
         return text + ")"
 
-    def _note_effect(self, kind, label, action, delta=0):
+    def _note_effect(self, kind, label, action, delta=0, unit="chars"):
         label = str(label or "?")[:80]
         for item in self.turn_effects:
             if item["kind"] == kind and item["label"] == label:
                 item["actions"][action] = item["actions"].get(action, 0) + 1
                 item["delta"] = item.get("delta", 0) + int(delta or 0)
+                item["unit"] = unit
                 return
         if len(self.turn_effects) >= 24:
             self.turn_effect_overflow[kind + ":" + label] = 1
@@ -2990,6 +3055,7 @@ class Agent:
             "label": label,
             "actions": {action: 1},
             "delta": int(delta or 0),
+            "unit": unit,
         })
 
     def turn_effects_summary(self):
@@ -3043,7 +3109,8 @@ class Agent:
             if action in ("write", "append", "replace"):
                 if result.ok and args.get("path"):
                     self._note_effect(
-                        "workspace", args.get("path"), action, delta)
+                        "workspace", args.get("path"), action, delta,
+                        meta.get("delta_unit", "chars"))
             elif action == "remove":
                 paths = meta.get("paths")
                 if paths is None and result.ok and args.get("path"):
@@ -3054,7 +3121,8 @@ class Agent:
             elif action == "clean":
                 if result.ok:
                     self._note_effect(
-                        "workspace", "/workspace/tmp", "clean", delta)
+                        "workspace", "/workspace/tmp", "clean", delta,
+                        meta.get("delta_unit", "bytes"))
             elif action == "run":
                 path = meta.get("run_path") or args.get("path")
                 if path:
@@ -3487,6 +3555,10 @@ class Agent:
                 "driver: %s" % (view.get("driver") or "-"),
                 "source_chars: %s" % view.get("source_chars", 0),
                 "stop_requested: %s" % bool(view.get("stop_requested")),
+                "stopped_by_request: %s" % bool(
+                    view.get("stopped_by_request")),
+                "stop_reason: %s" % (
+                    view.get("stop_reason") or "<none>"),
             ]
             result = view.get("result")
             if isinstance(result, dict):
@@ -3829,6 +3901,29 @@ class Agent:
             options.append({"label": label, "description": description})
         if total > 2400:
             return ToolResult(False, "", "question is too large", 0)
+        if getattr(self, "unattended", False):
+            # Scheduled prompt turns and AUTO continuation have no user to
+            # answer. Keep the turn moving instead of leaving a pending
+            # question that would block every later scheduled/AUTO turn.
+            count = int(getattr(self, "_unattended_ask_count", 0) or 0) + 1
+            self._unattended_ask_count = count
+            if count > 3:
+                return ToolResult(
+                    False,
+                    "",
+                    "Unattended turn already asked three questions; do not "
+                    "ask again. Choose the most reasonable assumption and "
+                    "continue.",
+                    0,
+                )
+            return ToolResult(
+                True,
+                "Unattended turn: no user is available to answer. Do not wait "
+                "for a reply; choose the most reasonable option, state the "
+                "assumption, and continue.",
+                "",
+                0,
+            )
         allow_custom = args.get("allow_custom", True)
         if not isinstance(allow_custom, bool):
             allow_custom = True
@@ -4056,7 +4151,8 @@ class Agent:
                 return ToolResult(
                     True, "Deleted %s memory line(s); total %s chars." % (
                         result["removed"], result["total"]), "", 0,
-                    meta={"delta": result.get("delta", 0)},
+                    meta={"delta": result.get("delta", 0),
+                          "delta_unit": result.get("delta_unit", "bytes")},
                 )
             if action == "replace":
                 if args.get("content") is None:
@@ -4871,7 +4967,8 @@ class Agent:
                 return ToolResult(
                     True, "Wrote %s (%s chars)." % (
                         result["path"], result["chars"]), "", 0,
-                    meta={"delta": result.get("delta", 0)},
+                    meta={"delta": result.get("delta", 0),
+                          "delta_unit": result.get("delta_unit", "bytes")},
                 )
             if action == "append":
                 path = args.get("path")
@@ -4904,7 +5001,8 @@ class Agent:
                     True, "Replaced %s occurrence(s) in %s (%s chars)." % (
                         result["occurrences"], result["path"],
                         result["chars"]), "", 0,
-                    meta={"delta": result.get("delta", 0)},
+                    meta={"delta": result.get("delta", 0),
+                          "delta_unit": result.get("delta_unit", "bytes")},
                 )
             if action == "mkdir":
                 path = args.get("path")
@@ -4954,7 +5052,8 @@ class Agent:
                     "%s chars." % (
                         summary["files"], summary["chars"]),
                     "", 0,
-                    meta={"delta": summary.get("delta", 0)},
+                    meta={"delta": summary.get("delta", 0),
+                          "delta_unit": summary.get("delta_unit", "bytes")},
                 )
             if action == "run":
                 path = args.get("path")

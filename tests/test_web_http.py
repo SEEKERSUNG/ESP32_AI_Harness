@@ -325,6 +325,20 @@ class ServerIntegrationTests(unittest.TestCase):
                 stream.close()
             server.stop()
 
+    def test_start_uses_the_shared_thread_starter(self):
+        server = WebServer(EchoApp(), host="127.0.0.1", port=0)
+        with mock.patch(
+                "harness.web.start_thread", return_value=24) as starter:
+            self.assertTrue(server.start(), server.error)
+            starter.assert_called_once()
+            self.assertEqual((32, 24, 16), starter.call_args.args[1])
+            self.assertEqual(24, server.stack_kb)
+        server.alive = False
+        server.running = False
+        if server.server is not None:
+            server.server.close()
+            server.server = None
+
     def test_start_rejects_stale_alive_state_until_old_thread_exits(self):
         server = WebServer(EchoApp(), host="127.0.0.1", port=0)
         server.alive = True

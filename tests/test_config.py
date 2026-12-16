@@ -66,6 +66,103 @@ class ConfigTests(unittest.TestCase):
                 json.dumps({"wifi_txpower_dbm": "high"}), encoding="utf-8")
             self.assertEqual(10, Config(root).get("wifi_txpower_dbm"))
 
+    def test_numeric_config_values_are_normalized_and_clamped(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text(json.dumps({
+                "max_tokens": "not-a-number",
+                "web_port": 99999,
+                "stream_content_limit": -5,
+                "temperature": 9,
+                "max_turns": "20",
+                "web_login_max_ips": 0,
+                "web_boot_timeout_s": 999,
+                "wifi_maintain_timeout_s": 99,
+                "web_turn_thread_stack_kb": 8,
+            }), encoding="utf-8")
+            config = Config(root)
+            self.assertEqual(32768, config.get("max_tokens"))
+            self.assertEqual(65535, config.get("web_port"))
+            self.assertEqual(1024, config.get("stream_content_limit"))
+            self.assertEqual(2.0, config.get("temperature"))
+            self.assertEqual(20, config.get("max_turns"))
+            self.assertEqual(1, config.get("web_login_max_ips"))
+            self.assertEqual(120, config.get("web_boot_timeout_s"))
+            self.assertEqual(30, config.get("wifi_maintain_timeout_s"))
+            self.assertEqual(16, config.get("web_turn_thread_stack_kb"))
+
+    def test_string_and_list_defaults_are_normalized(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text(json.dumps({
+                "base_url": 123,
+                "http_tool_allowed_ports": "443",
+            }), encoding="utf-8")
+            config = Config(root)
+            self.assertEqual("https://api.openai.com/v1",
+                             config.get("base_url"))
+            self.assertEqual([80, 443],
+                             config.get("http_tool_allowed_ports"))
+            path.write_text(json.dumps({
+                "http_tool_allowed_ports": [443, "bad", 70000, 443],
+            }), encoding="utf-8")
+            self.assertEqual([443],
+                             Config(root).get("http_tool_allowed_ports"))
+
+    def test_tls_verify_fails_closed_for_non_boolean_values(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            for value in (None, 0, "", "false", "no"):
+                path.write_text(
+                    json.dumps({"tls_verify": value}), encoding="utf-8")
+                self.assertTrue(
+                    Config(root).get("tls_verify"), repr(value))
+            path.write_text(
+                json.dumps({"tls_verify": False}), encoding="utf-8")
+            self.assertFalse(Config(root).get("tls_verify"))
+            config = Config(root)
+            config.set("tls_verify", 0, save=False)
+            self.assertTrue(config.get("tls_verify"))
+            config.set("tls_verify", False, save=False)
+            self.assertFalse(config.get("tls_verify"))
+
+    def test_corrupt_config_is_quarantined_and_defaults_are_used(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text("{not valid json", encoding="utf-8")
+            config = Config(root)
+            self.assertEqual(64, config.get("max_turns"))
+            self.assertEqual(1, len(config.recovered))
+            self.assertEqual("config.json", config.recovered[0][0])
+            self.assertTrue(
+                config.recovered[0][1].endswith("config.json.bad"))
+            self.assertTrue(
+                pathlib.Path(config.recovered[0][1]).exists())
+            # A fresh default file is written so the next boot is clean.
+            self.assertTrue(path.exists())
+            self.assertTrue(json.loads(path.read_text(encoding="utf-8")))
+
+    def test_non_object_config_is_quarantined(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+            config = Config(root)
+            self.assertEqual(64, config.get("max_turns"))
+            self.assertTrue(pathlib.Path(str(path) + ".bad").exists())
+
+    def test_corrupt_secrets_are_quarantined(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "secrets.json"
+            path.write_text("{broken", encoding="utf-8")
+            config = Config(root)
+            self.assertEqual("", config.secret("api_key"))
+            self.assertEqual(1, len(config.recovered))
+            self.assertEqual("secrets.json", config.recovered[0][0])
+            self.assertTrue(
+                config.recovered[0][1].endswith("secrets.json.bad"))
+            self.assertTrue(
+                pathlib.Path(config.recovered[0][1]).exists())
+
     def test_round_trip_and_secret_separation(self):
         with tempfile.TemporaryDirectory() as root:
             config = Config(root)
@@ -244,6 +341,50 @@ class ConfigTests(unittest.TestCase):
             loaded = Config(root)
             self.assertEqual("demo", loaded.get("model"))
             self.assertEqual("secret", loaded.secret("api_key"))
+
+    def test_stale_secret_temp_files_are_removed_on_load(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Config(root)
+            config.set_secret("api_key", "published")
+            secrets_path = pathlib.Path(root) / "secrets.json"
+            temp_path = pathlib.Path(root) / "secrets.json.tmp"
+            temp_path.write_text(
+                json.dumps({"api_key": "must-not-leak"}), encoding="utf-8")
+            loaded = Config(root)
+            self.assertEqual("published", loaded.secret("api_key"))
+            self.assertFalse(temp_path.exists())
+            self.assertTrue(secrets_path.exists())
+
+    def test_complete_secret_temp_is_promoted_when_base_is_missing(self):
+        with tempfile.TemporaryDirectory() as root:
+            temp_path = pathlib.Path(root) / "secrets.json.tmp"
+            temp_path.write_text(
+                json.dumps({"api_key": "recovered"}), encoding="utf-8")
+            loaded = Config(root)
+            self.assertEqual("recovered", loaded.secret("api_key"))
+            self.assertFalse(temp_path.exists())
+            self.assertTrue((pathlib.Path(root) / "secrets.json").exists())
+
+    def test_invalid_secret_temp_is_removed_without_promotion(self):
+        with tempfile.TemporaryDirectory() as root:
+            temp_path = pathlib.Path(root) / "secrets.json.tmp"
+            temp_path.write_text("{not valid", encoding="utf-8")
+            loaded = Config(root)
+            self.assertEqual("", loaded.secret("api_key"))
+            self.assertFalse(temp_path.exists())
+            self.assertFalse(
+                (pathlib.Path(root) / "secrets.json").exists())
+
+    def test_ca_file_inside_workspace_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Config(root)
+            config.set("base_url", "https://api.example/v1", save=False)
+            config.set("model", "demo", save=False)
+            config.set("ca_file", "/workspace/ca.pem", save=False)
+            config.set_secret("api_key", "test", save=False)
+            with self.assertRaises(ConfigError) as caught:
+                config.validate_model()
+            self.assertIn("/workspace", str(caught.exception))
 
     def test_missing_ca_file_is_reported(self):
         with tempfile.TemporaryDirectory() as root:

@@ -355,6 +355,25 @@ class ExecutorTests(unittest.TestCase):
         self.assertIn("range( literal", result.output)
         self.assertIn("1", result.output)
 
+    def test_instrument_source_skips_module_alias_viper(self):
+        source = (
+            "import micropython as mp\n"
+            "@mp.viper\n"
+            "def tick():\n"
+            "    i = 0\n"
+            "    while i < 3:\n"
+            "        i += 1\n"
+            "\n"
+            "while ready:\n"
+            "    pass\n"
+        )
+        result = instrument_source(source)
+        # The aliased viper function must stay verbatim; a normal while in the
+        # same source still gets the cooperative tick.
+        self.assertIn("while i < 3:", result)
+        self.assertNotIn("__h_tick() or (i < 3)", result)
+        self.assertIn("while __h_tick() or (ready):", result)
+
     def test_instrument_source_skips_viper_and_native_functions(self):
         source = (
             "import micropython\n"

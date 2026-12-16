@@ -38,7 +38,7 @@
 - thinking：四档归一化（`default`/`medium`/`middle` → `high`）、`config.json` 持久化和旧值迁移、流式超时按原等级重试且不降级；
 - 对话持久化：基础快照 + 追加日志（`<conversation>.log`）、`seq` 水位线、正常追加/形状变化重写、日志大小与记录数预算、半条日志记录、加载裁剪、字符/消息裁剪、`kind` 保留、损坏 JSON、`/clear` 删除基础与日志、启动恢复；
 - 上下文回退：真实用户消息识别（旧历史 `Local ...` 观察不可回退）、`count`/绝对 `index` 校验、待执行/问题清空、持久化截断、后台任务运行期间拒绝；
-- 多后台任务：`BackgroundPool` 的 worker 线程、最多并发数/排队、`queued/running/ready/error`、单任务停止/全部停止、编号/备注/耗时/`summary_lines`、结果按 id 提交/丢弃、`background_max_records` 修剪且不丢 ready、多任务持久化与重启后 active→error、降低 `background_max_records` 时保留 ready/只裁剪非 ready、`id@ticks` token 去重、原任务摘要和 `turns` 恢复；前台运行与后台运行模式分离、运行期间允许对话/新代码/前台执行、维护操作 409、待执行项/问题阻止自动继续、`turn_busy` 与 `busy` 分离；AUTO 模式设备主线程自动继续、手动模式保留继续/丢弃、`auto_continue_seq` 网页历史同步、`__background list|status|stop|note|discard` 与 Web 端点；无限超时 `0`/`infinite` 仅后台允许；
+- 多后台任务：`BackgroundPool` 的 worker 线程、最多并发数/排队、`queued/running/ready/error`、单任务停止/全部停止、编号/备注/耗时/`summary_lines`、结果按 id 提交/丢弃、`background_max_records` 修剪且不丢 ready、多任务持久化与重启后 active→error、`stopped_by_request`/`stop_reason` 持久化与恢复、降低 `background_max_records` 时保留 ready/只裁剪非 ready、`id@ticks` token 去重、原任务摘要和 `turns` 恢复、最近 4 条已交付任务按 ID 复查（不占配额）及输出尾部上限；前台运行与后台运行模式分离、运行期间允许对话/新代码/前台执行、维护操作 409、待执行项/问题阻止自动继续、`turn_busy` 与 `busy` 分离；AUTO 模式设备主线程自动继续、手动模式保留继续/丢弃、`auto_continue_seq` 网页历史同步、`__background list|status|stop|note|discard`（status 输出停止字段）与 Web 端点；无限超时 `0`/`infinite` 仅后台允许；
 - 执行并发：共享 `ExecutionRuntime` 按线程路由 `time.sleep*`/`print`/嵌套 `__harness_check`，worker 输出隔离、不调用 `os.dupterm`、最后一个执行结束后恢复全局钩子；两个 worker 与前台同时运行；`__harness_check` 嵌套 `exec(..., 独立 globals)` 仍可协作停止；
 - 执行超时：`range`/所有 `while` 条件（含括号、切片、字典、lambda、`:=` 和字符串/注释跳过）/`time.sleep` 插桩、`__harness_check()`、`ExecutionTimeout` 不被 `except Exception` 吞掉、超时观察回传、`timeout=` 开围栏解析/空格与标点兼容/闭合围栏后独立行兼容/首个源码行兼容/说明文字不误读、正整数上限、正小数向上取整而非变成无限；
 - MCP：initialize/session、JSON/SSE、tools/list 分页、tools/call、2026-07-28 `_meta`/Header、404 重初始化、Header 脱敏、只读工具免确认和 auto 确认。
@@ -49,7 +49,7 @@
 
 新增或修改 Web 功能时至少覆盖：
 
-- `webauth`：加盐 SHA-256、密码长度、错误密码限速/指数锁定、`Retry-After`、会话 TTL/上限/登出/改密清除、Cookie 解析；
+- `webauth`：加盐 + 10000 轮迭代 SHA-256（旧单轮哈希登录成功后升级，写盘失败会恢复 RAM 中的旧值）、密码长度、错误密码限速/指数锁定、`Retry-After`、会话 TTL/上限/登出/改密清除、Cookie 解析；登录在 detached 单飞 worker 中执行，accept 线程不承担哈希；限速表满时不会淘汰仍在锁定中的 IP；
 - HTTP：请求行/头/正文上限、Content-Length、拒绝 Transfer-Encoding 和重复长度、100-continue、安全头、JSON/NDJSON framing、Host/Origin/X-Harness 校验；请求头与正文共享总 deadline，socket 超时不能无限续期；WebServer 停止未完成时不得假成功重启；
 - 配置：秘密字段永不返回、`_set` 布尔、keep/clear 语义、校验失败回滚、CA 路径和 PEM 校验、单次保存；JSON 布尔类型严格校验；`save_all()` 第二次写盘失败时两个文件都恢复；保存成功后的响应发送失败不再回滚 RAM；setup 失败可重试且密码会话不提前轮换；
 - 命令：非交互命令可用、确认命令返回 `confirm` 并可带 `confirm:true` 重试、交互/代码执行/重启命令拒绝、输出截断、变更命令持锁、只读命令不持锁；`/code` 必须持锁，HTTP 200 中的 `ok:false` 必须在网页显示错误；
@@ -57,13 +57,13 @@
 - 串口：CRLF/LFCR 配对只吞一次，LF-only 和 CR-only 的连续空行必须保留；
 - Web UI：桌面可收起的侧边栏和手机抽屉、分组展开/收起、当前栏目高亮；对话输入框以 `/` 开头直接执行命令，不再有独立命令页；thinking、工具调用/结果、代码围栏、正文、执行结果、问题卡、Skill 提案和代码确认卡各自独立气泡；刷新历史用同一套拆分规则，工具密集的历史仍保留最近 reasoning（observation 每条最多 2048 字符）；Thinking/AUTO 在输入框左侧紧凑排列，窄屏隐藏 Thinking 文字标签并按实际输入框高度调整底部留白；AUTO 开启确认和反馈保持；代码、执行输出和本地记录默认折叠，流式更新保留展开状态；CA 已安装时高级自定义默认收起，缺失时自动展开且不改变 TLS 验证默认值；顶栏不再有回退按钮，实时用户消息通过 `done.user_index` 添加回退按钮，手动停止后保留状态轮询并在设备回合结束时刷新历史补上，刷新历史后同样显示；状态/任务/Skill/文件/设置分区可独立加载，文件页只允许写 `/workspace`，系统文件只读，敏感文件不可读/下载；
 - 聊天与执行：auto off 代码卡、auto on 安全代码执行/反馈、无限循环阻止、Skill 永不自动保存、`max_turns`（默认 64）和 `/auto turns` 边界、手动 Run 只反馈一次、客户端断开在步骤间停止；代码卡被消费后旧按钮不复活、状态恢复不向流式回合插入旧卡片、`No pending code` 会清理死按钮并刷新；前台/后台 `mode` 分离、多个后台任务并发与排队、`/api/continue {"id"}` 只提交一次、自动继续卡片和回退按钮存在；设备自有回合（AUTO/定时/串口）在无本地流时也显示停止按钮并通过 `POST /api/stop` 协作取消；
-- 线程：`UIRouter` 线程隔离、`Executor.main_runner` 回主线程、worker executor 不回主线程、`Application.run_on_main/pump_main_request`、`start_web_turn` 的栈重试/同步回退、`WebWriter.detached` 所有权、回合期间状态/配置读取仍可用、第二个回合/回退返回 409、后台期间允许对话/前台执行/压缩但拒绝维护操作、回退在 `queued/running` 时拒绝且 `ready` 需确认、停止单任务/全部任务、共享运行时的全局钩子恢复、协作钩子喂狗与非协作前台代码停止喂狗；
+- 线程：`UIRouter` 线程隔离、`Executor.main_runner` 回主线程、worker executor 不回主线程、`Application.run_on_main/pump_main_request`、`start_web_turn` 的栈重试/同步回退、`WebWriter.detached` 所有权、回合期间状态/配置读取仍可用、第二个回合/回退返回 409、后台期间允许对话/前台执行/压缩但拒绝维护操作、回退在 `queued/running` 时拒绝且 `ready` 需确认、停止单任务/全部任务、回退/撤销在 detached worker、pending_block notice、Web 栈档位报告、共享运行时的全局钩子恢复、协作钩子喂狗与非协作前台代码停止喂狗；
 - 网络：AP 启动/停止、AP 宽限、无管理密码不关 AP、断线开 AP、STA 重试、状态缓存；
 - 目标文件：`tests/test_background.py`、`test_schedule.py`、`test_schedule_tool.py`、`test_console_ui.py`、`test_executor.py`、`test_web_auth.py`、`test_web_http.py`、`test_web_app.py`、`test_web_ui.py`、`test_network_ap.py`。
 
 真实设备测试建议依次验证：`/web`、STA 登录、静态资源、错误密码限速、非交互命令和确认流程、配置脱敏、AP-only 首次设置、`/web reset-password`、网页触发 handoff 和 30 秒死循环复位。多后台任务至少验证两个 worker 同时运行、前台代码与 worker 输出不串线、`/background list|stop ID|note|discard`、无限任务协作停止、队列升槽，以及退出后 `builtins.print`/`__harness_check`/`time` 已恢复。不要默认发送真实 LLM 请求；它会使用用户凭据并计费。真实 LLM 压力测试需要用户明确授权，并让串口与网页测试分阶段进行、不要同时占用设备；建议先完成串口长对话，再重置并通过网页 API/浏览器做独立的长对话、取消和标签切换测试。免费或排队严重的网关可能对 600 字以上的提示连续返回响应头超时；测试时保持每条约 120–200 字、要求 500 字以上回答，并适当提高 `api_retries`、降低 thinking，测完恢复原配置。
 
-MicroPython 兼容注意：不要调用 `Exception.__init__(self, message)`，ESP32 移植会报 `AttributeError: type object 'Exception' has no attribute '__init__'`。自定义异常只需定义 `__init__` 并设置属性（必要时覆盖 `__str__`）。Web 线程使用 32 KB 栈，后台 worker 和网页回合 worker 默认也用 32 KB 栈；`_thread.stack_size` 是进程级设置，`harness/threads.py` 用同一把锁包住“设置大小 + 启动线程”，创建 worker 前不要再在锁外单独改它。测试时务必在真实板验证回合 worker 与后台任务同时运行、栈重试和内存余量。`socket.getsockname()` 在 MicroPython 不可用，固定端口或捕获 `AttributeError`。`str.isalnum()` 在 1.29 不可用，使用显式字符范围。`network.STAT_*` 在 1.29 中是 `STAT_NO_AP_FOUND=201`、`STAT_WRONG_PASSWORD=202`、`STAT_CONNECTING=1001`、`STAT_GOT_IP=1010` 等，不是 0–5；ESP-IDF 在新连接扫描期间可能沿用上一次的断开原因，判定失败前要给驱动留出稳定窗口。MicroPython 的内建模块不一定会出现在 `sys.modules`，测试全局 `time` 恢复时应允许条目缺失。
+MicroPython 兼容注意：不要调用 `Exception.__init__(self, message)`，ESP32 移植会报 `AttributeError: type object 'Exception' has no attribute '__init__'`。自定义异常只需定义 `__init__` 并设置属性（必要时覆盖 `__str__`）。Web 服务器线程、后台 worker 和网页回合 worker 都通过 `harness/threads.py` 的 `start_thread()` 启动；`_thread.stack_size` 是进程级设置，该函数用同一把锁包住“设置大小 + 启动线程”，并返回实际使用的栈大小。Web 服务器只尝试 32/24/16 KB，后台 worker 可退到 12/8 KB，网页回合 worker 按配置退到 24/16 KB（不低于 Web 服务器的 16 KB 下限）；创建线程前不要再在锁外单独改它。测试时务必在真实板验证回合 worker 与后台任务同时运行、栈重试和内存余量。`socket.getsockname()` 在 MicroPython 不可用，固定端口或捕获 `AttributeError`。`str.isalnum()` 在 1.29 不可用，使用显式字符范围。`network.STAT_*` 在 1.29 中是 `STAT_NO_AP_FOUND=201`、`STAT_WRONG_PASSWORD=202`、`STAT_CONNECTING=1001`、`STAT_GOT_IP=1010` 等，不是 0–5；ESP-IDF 在新连接扫描期间可能沿用上一次的断开原因，判定失败前要给驱动留出稳定窗口。MicroPython 的内建模块不一定会出现在 `sys.modules`，测试全局 `time` 恢复时应允许条目缺失。
 
 执行器相关：MicroPython 对 `for i in range(...)` 使用编译期内建 `range`，覆盖 globals 无效；`executor.instrument_source()` 会跳过字符串/注释并把 `range(` 改写为 `__harness_range(`，同时把所有 `while <条件>:` 改写为 `while __h_tick() or (<条件>):`（`while True:` 也使用 `or True` 形式），扫描时跟踪括号、字符串、注释和 `:=`；`@micropython.viper`/`@micropython.native` 装饰的函数按缩进整块跳过（viper 只接受 int/ptr，注入对象会报 `ViperTypeError`），块尾扫描要能跨过三引号字符串和括号续行；扫描到 `from micropython import viper|native`（含别名、逗号列表和括号多行）时记录裸名字，后续 `@viper`/`@native` 同样跳过，字符串/注释里的 import 不记录。MicroPython 内建模块通常不允许 `setattr`，因此 `time` 代理通过临时替换 `sys.modules["time"]`/`["utime"]` 实现，执行结束必须恢复。执行钩子本身也是热路径：参考板上一次 Python 调用约 6 µs、`ticks_ms` 约 3 µs、绑定方法约 7 µs，因此 `__h_tick` 的快路径必须保持零分配、零属性查找，只做计数比较；时钟、取消回调和喂狗回调在 `_execute_local` 开始时缓存，喂狗按 ~250 ms、停止轮询按 ~25 ms 门控，窗口按实测循环体耗时自适应。显式 `__harness_check()` 与 while 共用同一个计数器；`DeadlineRange` 的 256 轮钩子和 `time.sleep()` 分片才直接执行完整检查。不要在快路径里增加 `hasattr()`、`self.method()`、`str` 格式化或日志。MicroPython 不会重新校验已导入模块的源文件；执行器在每次执行前比较 `/workspace` 下模块的 `stat` 戳（路径、大小、mtime/ctime），变化或文件消失时从 `sys.modules` 删除，执行结束后重新记录；`Workspace.write/append/replace/remove/write_bytes` 还会立即删除对应模块，覆盖同一秒内等大小改写的场景。没有可用时间戳的文件系统会退化为每次执行重新导入，绝不能继续使用陈旧字节码。编译期 `MemoryError`（常见于内联 viper/native 的原生发射）不走脚本执行：`compile()` 失败时一行脚本都不会运行，因此没有脚本 print。`compile_source()` 统一做 `gc.collect()` 后的三次尝试；`__background action=start` 和定时任务源码的预校验也必须走它，避免把 `MemoryError` 误报成 `source has a syntax error`。viper 源码的失败提示只报重试次数/native 发射并说明不是低内存问题；非 viper 源码才附带内部堆/PSRAM 数字，并建议把 viper/native 放进按 `.mpy` 部署的模块。修改这些逻辑时同时在真实板上验证 `DEVICE_QUICK_SMOKE_OK`、插桩循环相对未插桩源码的增量断言和超时脚本，不要只依赖 CPython 测试。
 
@@ -82,7 +82,7 @@ python tools/check.py --quick
 python tools/check.py --tests tests.test_agent tests.test_conversation -k ask
 ```
 
-`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 736 项主机测试。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
+`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 836 项主机测试；`--quick` 覆盖 agent、配置、HTTP、LLM、Web、Workspace、MCP、定时、端口、串口控制台和部署层。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
 
 ```powershell
 python -m venv .venv
@@ -109,7 +109,7 @@ python tools/deploy.py --port <PORT> --changed --no-reset
 mpremote connect <PORT> run tools/device_quick_smoke.py
 ```
 
-`--changed` 用 `build/deploy-manifest.json` 比较内容哈希，只编译/上传变化的模块，并删除被替换模块的旧 `.py`/`.mpy`；清单同时跟踪 `certs/ca-bundle.pem`，bundle 变化时重新复制 `/ca.pem`。第一次运行或没有清单时仍完整部署。`device_quick_smoke.py` 只检查导入、关键默认值、一次 Fake Agent 回合和一次微型执行，不启动 Web 线程、不测网络/外设，不写持久对话。涉及 Web 线程、handoff、硬件缓存、真实外设或发布前，仍要跑完整流程：
+`--changed` 用 `build/manifests/<port>-<mpy|src>-<compiler>.json` 比较内容哈希，只编译/上传变化的模块，并删除被替换模块的旧 `.py`/`.mpy`；清单按端口、部署模式和编译器版本分开，因此两块板交替部署或板子恢复出厂后不会把另一块板的清单误当成当前状态。清单同时跟踪 `certs/ca-bundle.pem`，bundle 变化时重新复制 `/ca.pem`。第一次运行或没有清单时仍完整部署，并清理 `/harness` 中当前源码已不存在的 `.py`/`.mpy`（清理前会随其他 harness 文件一起备份）。部署器只通过 `sys.executable -m mpy_cross` 调用编译器，不再回退到 PATH；`.mpy` 部署前会编译一个探针并把其字节码版本与设备 `sys.implementation._mpy` 比较，不匹配时在接触设备文件前中止。部署器会先在主机完成全部 `.mpy` 编译和产物校验，然后才执行设备端删除；删除前还会把 `/harness`、`boot.py`/`main.py`、`maintenance.flag` 和 `/ca.pem` 备份到 `backups/harness-<时间>/`；备份失败会在删除前中止，只有设备真正被修改后才自动回滚。回滚先删除本次已上传的文件，再恢复备份；回滚失败不会吞掉原始错误；`maintenance.flag` 在所有复制和目录检查之后才删除。`--changed` 在清单无变化时仍会检查设备上的清单产物，缺文件（换板、刷机或恢复出厂）会改用完整部署；只有 `boot.py`/`main.py` 是必须项，使用私有 CA 路径并删除 `/ca.pem` 不会触发完整部署。清单必须是 JSON 对象，保存采用 `.tmp + rename` 原子替换；损坏或非对象清单会降级为完整部署而不是抛栈。设备目录清单使用 JSON 编码，文件名包含 `|` 或换行也不会解析错。备份清理只匹配 `harness-YYYYMMDD-HHMMSS`/`vfs-...`，比较前统一 `resolve()`（避免 Windows 8.3 短名多留一份），保护本次新建备份，不删除用户的 `harness-*` 目录；默认保留最近 5/3 份。`.mpy` 探针不可用时默认拒绝部署并打印可执行的 `--allow-unverified-mpy` 示例，只有显式加该参数才继续。`device_quick_smoke.py` 检查导入、关键默认值、Fake Agent 回合、小型执行和短生命周期后台 worker；它会创建并清理隔离的 `/smoke` 与 `/smoke-ws`，不启动 Web 线程、不测网络/外设，不写持久对话。涉及 Web 线程、handoff、硬件缓存、真实外设或发布前，仍要跑完整流程：
 
 ```powershell
 python tools/deploy.py --port <PORT> --no-reset
@@ -121,7 +121,7 @@ python tools/input_smoke.py --port <PORT>
 
 部署器默认构建并复制 `.mpy`，不会把主机 `__pycache__` 带到设备。`--source` 可部署 `.py`，适用于小型调试；发布版本优先使用 `.mpy`。
 
-`--clean` 会清空 VFS（包括配置、CA、技能），随后部署器会重新复制公共 CA；只应在明确允许时使用。
+`--clean` 会清空整个 VFS（配置、密钥、MCP、`MEMORY.md`、技能、`/workspace`、`/state`、Harness 和启动文件），随后只重新复制 Harness、`boot.py`/`main.py` 和公共 CA。执行前会打印目标设备信息、把 VFS 备份到 `backups/vfs-<时间>/`（串口逐文件备份，工作区较大时可能需要数分钟），并要求输入 `CLEAN`；非交互环境必须显式传 `--yes`，且应再次核对 `--port`。备份含明文密钥和用户数据，部署器会打印警告并尽量限制目录权限；`vfs-*` 默认保留最近 3 份。只应在明确允许时使用。
 
 ## 设备代码约定
 
@@ -159,7 +159,7 @@ DeepSeek 默认开启 thinking，且 reasoning 会计入 `max_tokens`。本项�
 
 用户设置会写入 `config.json`；`Config.__init__` 在加载时规范化旧值，因此下一次对话和重启、复位后都使用同一级别。Anthropic 路径的 `low`/`high`/`max` 对应 `output_config.effort`，`disabled` 不发送 thinking 参数。
 
-流式请求的响应头等待取 `stream_header_timeout`（默认 300 秒）与 thinking 预算的较大值（`high` 600 秒、`max` 900 秒）；正文开始前另受 `stream_first_token_timeout`（默认 600 秒）保护；非流式请求仍按 thinking 级别使用至少 600/900 秒。流式正文开始后同时受 `stream_idle_timeout`（默认 300 秒字节空闲）和 `stream_event_idle_timeout`（默认 300 秒真实事件空闲）约束；持续到达的正文/reasoning 会刷新两层计时，SSE ping 只能刷新字节层，不能掩盖模型停滞。正文不会因为固定总时长被截断。该规则对不发送 `thinking` 参数的非 DeepSeek 模型同样生效。`show_model_meta` 控制结果元数据，`show_thinking`（默认 `true`）控制 reasoning 文本是否打印；`/thinking show on|off` 可切换并保存。`thinking_print_limit` 同时限制流式和非流式打印长度。`finish_reason=length` 会先提高 token 预算重试，仍截断再降级 thinking。高 thinking 的 SSE 事件总量可能较大，`stream_response_limit` 默认 16 MiB。
+流式请求的响应头等待：Anthropic 取 `stream_header_timeout`（默认 300 秒）与 thinking 预算的较大值（`high` 600 秒、`max` 900 秒），OpenAI 兼容路径直接使用 `stream_header_timeout`；正文开始前另受 `stream_first_token_timeout`（默认 600 秒）保护；非流式请求仍按 thinking 级别使用至少 600/900 秒。流式正文开始后同时受 `stream_idle_timeout`（默认 300 秒字节空闲）和 `stream_event_idle_timeout`（默认 300 秒真实事件空闲）约束；持续到达的正文/reasoning 会刷新两层计时，SSE ping 只能刷新字节层，不能掩盖模型停滞。正文不会因为固定总时长被截断。该规则对不发送 `thinking` 参数的非 DeepSeek 模型同样生效。`show_model_meta` 控制结果元数据，`show_thinking`（默认 `true`）控制 reasoning 文本是否打印；`/thinking show on|off` 可切换并保存。`thinking_print_limit` 同时限制流式和非流式打印长度。`finish_reason=length` 会先提高 token 预算重试，仍截断再降级 thinking。高 thinking 的 SSE 事件总量可能较大，`stream_response_limit` 默认 16 MiB。
 
 ## API 重试
 
@@ -189,12 +189,13 @@ api_retry_jitter_pct     默认 25，0–25% 随机抖动
 - 持续数据刷新字节空闲计时、SSE ping 不刷新事件空闲计时、超过 `stream_idle_timeout`/`stream_event_idle_timeout` 中止、首字节超过 `stream_first_token_timeout`，以及 `stream_header_timeout` 响应头超时；
 - `finish_reason` 到达即完成，不等待 `[DONE]`；已输出正文后超时标记 partial 且不重试；
 - 正文 socket 轮询上限（5 秒）低于看门狗，长空闲超时期间仍能喂狗；
-- SSE 响应总字节上限 `stream_response_limit`，它高于非流式的 `response_limit`，因为每个事件带协议开销。
+- SSE 响应总字节上限 `stream_response_limit`，最终拼接正文受 `stream_content_limit`（默认 1 MiB 字符）限制；非流式的 `response_limit` 只约束非流式响应体，不再误用于流式正文；
+- 单条 SSE `data:` 行最多 32768 字节（`HTTPBodyReader.readline(max_line=...)`），大工具参数、thinking 签名或网关合并的正文块不会触发默认 8 KiB 上限。
 
 上下文压缩位于 `agent.py`：
 
-- `estimate_tokens()` 是近似值，不追求与供应商 tokenizer 一致；它使用 `len(text.encode("utf-8"))` 在 C 层估算，3 字节中文按 1 字符/token，2/4 字节字符做近似。不要退回逐字符 Python 循环：6 万字符历史会让状态轮询和请求准备各耗时数秒；
-- `_maybe_auto_compact()` 在请求前检查 `auto_compact_tokens`，同时检查实时上限 `history_messages`/`history_chars` 的压力；消息触发器会为一次 `max_tool_calls` 回合预留消息数，避免回合提交后 `_trim_history()` 先裁掉未摘要历史。持久化窗口 `conversation_max_chars` 只决定崩溃恢复快照的大小，**不得**触发压缩；写盘成本实测 200K JSON 约 8 秒、900K 约 34 秒；
+- `estimate_tokens()` 是近似值，不追求与供应商 tokenizer 一致；它使用 `len(text.encode("utf-8"))` 在 C 层估算，把额外 UTF-8 字节按 1 token 计为保守上界（2 字节的拉丁/西里尔/希腊文不再被低估，混合文本可能略高估），3 字节中文按 1 字符/token。不要退回逐字符 Python 循环：6 万字符历史会让状态轮询和请求准备各耗时数秒；
+- `_maybe_auto_compact()` 在请求前检查 `auto_compact_tokens`，同时检查实时上限 `history_messages`/`history_chars` 的压力；消息触发器会为一次 `max_tool_calls` 回合预留消息数，避免回合提交后 `_trim_history()` 先裁掉未摘要历史。持久化窗口 `conversation_max_chars` 只决定崩溃恢复快照的大小，**不得**触发压缩；写盘成本实测 200K JSON 约 8 秒、900K 约 34 秒，基础重写通过分块写入器每 8 KB 调用一次 `feed()`，因此 900K 重写也不会超过 30 秒看门狗；
 - `_build_messages()` 因预算丢弃历史时只影响本次请求的本地副本，必须通过 `last_omitted_messages` 和 notice 报告；`_trim_history()` 是最后的安全网，丢消息时必须累加 `trimmed_messages` 并报告，不能静默；
 - `_compact_history()` 通过 `_summary_request()` 调用流式 `llm.complete_stream(..., thinking_level="disabled", allow_truncated=True, timeout=summary_timeout)`；`stream=false` 时回退到 `llm.complete`。它从最旧消息开始，按 `summary_input_chars`（默认 120000）切成最多 `compact_chunk_limit`（默认 4）个片段，每片与运行中的摘要合并；只删除已完整进入摘要的最旧前缀，未覆盖的消息保留，绝不先删后摘要；
 - `_summary_line()`/`_summary_chunk()` 把 observation 截断到约 4K 字符（保留头尾），避免单条巨大工具输出挤掉用户目标；普通消息过长时写明截断标记；

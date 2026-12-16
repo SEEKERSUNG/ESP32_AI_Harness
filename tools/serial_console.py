@@ -63,22 +63,27 @@ class EchoFilter:
                 self.remaining = b""
                 self.terminator = 0
             index = 0
+            consumed = bytearray()
             while index < len(data):
                 if self.remaining:
                     if data[index:index + 1] == self.remaining[:1]:
+                        consumed.extend(data[index:index + 1])
                         self.remaining = self.remaining[1:]
                         index += 1
                         continue
+                    # The stream diverged from the expected echo. Re-emit the
+                    # matched prefix instead of swallowing real device output
+                    # that happens to start with the same bytes.
                     self.remaining = b""
                     self.terminator = 0
-                    break
+                    return bytes(consumed) + data[index:]
                 if self.terminator:
                     if data[index:index + 1] in (b"\r", b"\n"):
                         self.terminator -= 1
                         index += 1
                         continue
                     self.terminator = 0
-                    break
+                    return bytes(consumed) + data[index:]
                 break
             return data[index:]
 

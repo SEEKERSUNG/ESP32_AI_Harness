@@ -93,7 +93,6 @@ class AnthropicClient:
         self.last_output_tokens = 0
         self.last_cache_read_tokens = 0
         self.last_cache_creation_tokens = 0
-        self.last_usage = {}
 
     def complete(self, messages, max_tokens=None, thinking_level=None,
                  allow_truncated=False, timeout=None, tools=None):
@@ -280,7 +279,9 @@ class AnthropicClient:
                                 raise llm_error(
                                     "SSE event idle timeout", retryable=True
                                 )
-                    line = reader.readline()
+                    # A tool-use input delta, thinking signature or coalesced
+                    # text chunk may exceed the reader's 8 KiB default.
+                    line = reader.readline(32768)
                     if not line:
                         break
                     line = line.rstrip(b"\r\n")
@@ -421,7 +422,10 @@ class AnthropicClient:
                     raise llm_error(
                         "SSE stream ended before message_stop", retryable=True
                     )
-                if len(result) > self.config.get("response_limit"):
+                # Streamed content is bounded independently from the
+                # non-streaming response_limit; see the OpenAI client.
+                if len(result) > self.config.get(
+                        "stream_content_limit", 1048576):
                     raise LLMError("Streamed content exceeds configured limit")
                 if finish_reason == "refusal":
                     raise self._refusal_error()
@@ -549,20 +553,10 @@ class AnthropicClient:
             ("cache_read_input_tokens", "last_cache_read_tokens"),
             ("cache_creation_input_tokens", "last_cache_creation_tokens"),
         )
-        changed = False
         for key, attr in fields:
             value = usage.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
                 setattr(self, attr, value)
-                changed = True
-        if changed:
-            self.last_usage = {
-                "input_tokens": self.last_input_tokens,
-                "output_tokens": self.last_output_tokens,
-                "cache_read_input_tokens": self.last_cache_read_tokens,
-                "cache_creation_input_tokens":
-                    self.last_cache_creation_tokens,
-            }
 
     @staticmethod
     def _thinking_blocks(blocks):

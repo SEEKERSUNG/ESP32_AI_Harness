@@ -248,7 +248,12 @@ class Network:
     def _query_status(self):
         sta = self._wlan("sta")
         ap = self._wlan("ap")
-        sta_connected = bool(sta.isconnected())
+        try:
+            sta_connected = bool(sta.isconnected())
+        except (OSError, AttributeError, ValueError):
+            # stop_ap() calls this without Network.status()'s exception
+            # guard. A driver error must not escape the main-thread idle hook.
+            sta_connected = False
         sta_ip = ""
         sta_ssid = ""
         if sta_connected:
@@ -553,7 +558,7 @@ class Network:
     def maintain(self, ssid, password, ap_ssid, ap_password,
                  grace_ms=300000, password_set=True, enabled=True,
                  lost_grace_ms=30000, reconnect_interval=60000,
-                 timeout=10, channel=6):
+                 timeout=10, channel=6, ap_enabled=True):
         if not enabled:
             return self.status()
         status = self.status()
@@ -565,13 +570,16 @@ class Network:
                 return self.stop_ap()
         if not self._wifi_configured and not ssid:
             if not status.get("ap_active"):
+                if not ap_enabled:
+                    return status
                 try:
                     return self.start_ap(ap_ssid, ap_password, channel=channel)
                 except Exception:
                     return self.status()
             return status
         if not status.get("sta_connected"):
-            if not status.get("ap_active") and ticks_diff(now, self._last_sta_seen) > lost_grace_ms:
+            if (not status.get("ap_active") and ap_enabled
+                    and ticks_diff(now, self._last_sta_seen) > lost_grace_ms):
                 try:
                     return self.start_ap(ap_ssid, ap_password,
                                          channel=channel)

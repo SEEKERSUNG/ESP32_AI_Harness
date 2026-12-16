@@ -17,6 +17,7 @@ from .agent import (
     SEARCH_PROVIDERS,
     auto_source_is_safe,
     format_question,
+    message_kind,
 )
 from .background import BackgroundPool
 from .clock import TimeSync
@@ -141,6 +142,7 @@ FACTORY_RESET_FILES = (
     "config.json", "secrets.json", "MEMORY.md",
     "recovery.json", "recovery.py", "mcp.json",
     "config.json.tmp", "secrets.json.tmp", "mcp.json.tmp",
+    "config.json.bad", "secrets.json.bad", "mcp.json.bad",
     "maintenance.flag",
 )
 
@@ -255,6 +257,23 @@ class SerialUI:
                 return True
         return False
 
+    def has_pending_input(self):
+        """True when any serial input is waiting, including a partial line.
+
+        Network maintenance runs from idle() inside readline(). A reconnect
+        must not freeze a command the user is already typing, so check the
+        OS buffer before starting it. poll(0) does not consume the bytes.
+        """
+        if getattr(self, "pending_input", None):
+            return True
+        poll = getattr(self, "poll", None)
+        if poll is None:
+            return False
+        try:
+            return bool(poll.poll(0))
+        except (OSError, AttributeError):
+            return False
+
     def check_cancel(self):
         """Consume available serial bytes and turn Ctrl-C into cancellation.
 
@@ -299,6 +318,7 @@ class SerialUI:
             if code in (13, 10):
                 # Only swallow the complementary character of CRLF/LFCR. Two
                 # consecutive LF or CR characters represent a real empty line.
+                self._flush_invalid_utf8(chars, secret)
                 self.skip_terminator = 10 if code == 13 else 13
                 self.utf8_pending = bytearray()
                 self.utf8_needed = 0
@@ -316,14 +336,15 @@ class SerialUI:
                         self.write("\b \b")
                 continue
             if code <= 0x7F:
-                self.utf8_pending = bytearray()
-                self.utf8_needed = 0
-                if code >= 0x20:
+                self._flush_invalid_utf8(chars, secret)
+                if code == 9:
+                    # Keep Tab; it is useful for indentation in pasted code.
+                    self._append_char("\t", chars, secret)
+                elif code >= 0x20:
                     self._append_char(chr(code), chars, secret)
                 continue
             if code > 0xFF:
-                self.utf8_pending = bytearray()
-                self.utf8_needed = 0
+                self._flush_invalid_utf8(chars, secret)
                 self._append_char(chr(code), chars, secret)
                 continue
             if not self.utf8_pending:
@@ -334,17 +355,26 @@ class SerialUI:
                 elif 0xF0 <= code <= 0xF4:
                     self.utf8_needed = 4
                 else:
+                    # A stray continuation or invalid lead byte: make the
+                    # loss visible instead of silently dropping the input.
+                    self._append_char("�", chars, secret)
                     continue
             self.utf8_pending.append(code)
             if len(self.utf8_pending) == self.utf8_needed:
                 try:
                     decoded = bytes(self.utf8_pending).decode()
                 except ValueError:
-                    decoded = ""
+                    decoded = "�"
                 self.utf8_pending = bytearray()
                 self.utf8_needed = 0
                 if decoded:
                     self._append_char(decoded, chars, secret)
+
+    def _flush_invalid_utf8(self, chars, secret):
+        if self.utf8_pending:
+            self.utf8_pending = bytearray()
+            self.utf8_needed = 0
+            self._append_char("�", chars, secret)
 
     def _append_char(self, char, chars, secret):
         chars.append(char)
@@ -534,6 +564,7 @@ class Application:
         self._auto_continue_retry_at = 0
         self.auto_continue_seq = 0
         self._network_ready = False
+        self._network_service_at = None
         self.pending_wifi = None
         self.web = None
         self.web_app = None
@@ -573,7 +604,8 @@ class Application:
         self.memory = MemoryStore(root, self.config)
         self.migrated = migrate_legacy_skills(root, self.skills)
         self.recovery = Recovery(root)
-        self.conversation = ConversationStore(root, self.config)
+        self.conversation = ConversationStore(
+            root, self.config, feed=self.feed)
         self.mcp_store = MCPStore(root, self.config)
         self.mcp = MCPManager(self.config, self.http, self.mcp_store)
         self.mcp.on_confirm = self.confirm_mcp_call
@@ -712,6 +744,10 @@ class Application:
             self.service_schedules()
             self.auto_continue_background()
         self._service_reboot()
+        # Network maintenance must run on the serial main thread. Driving it
+        # from the web accept thread blocked HTTP during a reconnect and
+        # disappeared entirely when web_enabled=false.
+        self.service_network()
 
     def auto_continue_background(self):
         """Continue ready background results in AUTO mode without a prompt.
@@ -735,15 +771,16 @@ class Application:
                 _ticks_ms(), getattr(self, "_auto_continue_retry_at", 0)) < 0:
             return None
         agent = self.agent
-        has_pending = getattr(agent, "has_pending", None)
-        if has_pending is not None and has_pending():
-            return None
-        if getattr(agent, "pending_question", None) is not None:
-            return None
         ready = [job for job in self.backgrounds.ready_jobs()
                  if not job.get("recovered")]
         if not ready:
             return None
+        reason = self.pending_block_reason()
+        if reason:
+            self.note_pending_block(
+                "background result #%s" % ready[0].get("id", "?"), reason)
+            return None
+        self._pending_block_key = ""
         job = ready[0]
         prompt_visible = bool(getattr(self, "_at_prompt", False))
         self._auto_continue_running = True
@@ -825,8 +862,6 @@ class Application:
         if self.is_turn_busy():
             return None
         agent = self.agent
-        if agent.has_pending() or getattr(agent, "pending_question", None) is not None:
-            return None
         try:
             value = clock.snapshot(self.config)
         except Exception:
@@ -838,6 +873,20 @@ class Application:
         task = scheduler.due(value["epoch"])
         if task is None:
             return None
+        reason = self.pending_block_reason()
+        if reason:
+            context = "scheduled task #%s" % task.get("id", "?")
+            due_tasks = getattr(scheduler, "due_tasks", None)
+            if due_tasks is not None:
+                try:
+                    waiting = len(due_tasks(value["epoch"])) - 1
+                except Exception:
+                    waiting = 0
+                if waiting > 0:
+                    context += " and %s other due task(s)" % waiting
+            self.note_pending_block(context, reason)
+            return None
+        self._pending_block_key = ""
 
         self._schedule_running = True
         prompt_visible = bool(getattr(self, "_at_prompt", False))
@@ -1155,8 +1204,8 @@ class Application:
         The web server thread must return to accept() while a model turn is
         streaming; otherwise every other console request queues behind the
         turn. If a worker thread cannot be created (fragmented internal heap),
-        fall back to the previous synchronous behavior instead of failing the
-        turn.
+        raise so the request can return a retryable 503; never run the full
+        turn synchronously on the accept thread.
         """
         def entry():
             try:
@@ -1176,14 +1225,19 @@ class Application:
             stack_kb = int(self.config.get("web_turn_thread_stack_kb", 32))
         except (TypeError, ValueError):
             stack_kb = 32
-        sizes = []
-        for value in (stack_kb, 24, 16, 12):
-            if value >= 4 and value not in sizes:
+        stack_kb = max(16, min(64, stack_kb))
+        sizes = [stack_kb]
+        for value in (24, 16):
+            if value < stack_kb and value not in sizes:
                 sizes.append(value)
         try:
             start_thread(entry, sizes)
-        except Exception:
-            entry()
+        except Exception as exc:
+            # Do not run a full model turn on the HTTP accept thread: a long
+            # turn would block status, stop and every other browser request.
+            # Report a retryable 503 instead.
+            raise RuntimeError(
+                "Could not start a web turn thread: %s" % exc)
 
     @property
     def background(self):
@@ -1248,6 +1302,44 @@ class Application:
         if self.backgrounds is None:
             raise RuntimeError("Background execution is unavailable")
 
+    @staticmethod
+    def _background_task_text(agent):
+        """Best available description of the user task for a background job.
+
+        ``Agent.ask()`` clears ``last_user_index`` while ``_request()`` runs
+        and only fills it in after the model turn returns. A background job
+        started by a tool inside that turn therefore has no index yet, but
+        ``last_task`` already holds the current user text. Fall back to the
+        newest real user message for continuation/recovered calls.
+        """
+        try:
+            index = getattr(agent, "last_user_index", None)
+            history = list(getattr(agent, "history", []) or [])
+            if index is not None and 0 <= index < len(history):
+                message = history[index]
+                if isinstance(message, dict):
+                    text = str(message.get("content", "") or "")
+                    if text.strip():
+                        return " ".join(text.split())[:200]
+        except Exception:
+            pass
+        try:
+            text = str(getattr(agent, "last_task", "") or "")
+        except Exception:
+            text = ""
+        if text.strip():
+            return " ".join(text.split())[:200]
+        try:
+            for message in reversed(list(getattr(agent, "history", []) or [])):
+                if (isinstance(message, dict)
+                        and message_kind(message) == "user"):
+                    text = str(message.get("content", "") or "")
+                    if text.strip():
+                        return " ".join(text.split())[:200]
+        except Exception:
+            pass
+        return ""
+
     def _create_background_job(self, source, timeout, auto=False,
                                driver="agent", note="", recovered=False):
         agent = self.agent
@@ -1261,14 +1353,7 @@ class Application:
         if len(source) > code_limit:
             raise RuntimeError(
                 "Source exceeds code_limit=%s" % code_limit)
-        task = ""
-        try:
-            index = getattr(agent, "last_user_index", None)
-            if index is not None and 0 <= index < len(agent.history):
-                task = str(agent.history[index].get("content", ""))
-        except Exception:
-            task = ""
-        task = " ".join(task.split())[:200]
+        task = self._background_task_text(agent)
         try:
             turns = int(getattr(agent, "turns", 0) or 0)
         except (TypeError, ValueError):
@@ -1435,7 +1520,8 @@ class Application:
                 "source_chars": 0, "timeout_s": None,
                 "task": "", "note": "", "turns": 0,
                 "created_ms": 0, "started_ms": 0, "finished_ms": 0,
-                "stop_requested": False, "stop_reason": "",
+                "stop_requested": False, "stopped_by_request": False,
+                "stop_reason": "",
                 "elapsed_ms": 0, "error": "", "result": None,
             }
         return self.backgrounds.view(job_id)
@@ -1551,11 +1637,18 @@ class Application:
         self.stop_requested = False
         self.busy_source = source
         self.turn_active = bool(turn)
+        agent = getattr(self, "agent", None)
+        if agent is not None:
+            agent.unattended = source in ("schedule", "auto-continue")
+            agent._unattended_ask_count = 0
         return True
 
     def end_operation(self):
         self.busy_source = ""
         self.turn_active = False
+        agent = getattr(self, "agent", None)
+        if agent is not None:
+            agent.unattended = False
         if self.turn_lock is not None:
             self.turn_lock.release()
         # The turn lock is released first so a new turn can observe the final
@@ -1660,6 +1753,43 @@ class Application:
             except Exception as exc:
                 self.queue_notice("MCP reload failed: %s" % exc)
 
+    def unattended_turn(self):
+        """True when the current turn has no serial user to answer prompts.
+
+        AUTO background continuation and scheduled prompt tasks both run on
+        the serial main thread while nobody is necessarily at the terminal.
+        Keep the decision in one place so a new unattended mode cannot leave
+        one confirmation path blocking the turn lock.
+        """
+        return bool(getattr(self, "_auto_continue_running", False)
+                    or getattr(self, "_schedule_running", False))
+
+    def pending_block_reason(self):
+        """Return why a new unattended turn cannot start, or an empty string."""
+        agent = getattr(self, "agent", None)
+        if agent is None:
+            return ""
+        has_pending = getattr(agent, "has_pending", None)
+        if has_pending is not None and has_pending():
+            if getattr(agent, "pending_source", None) is not None:
+                return "pending generated code"
+            if getattr(agent, "pending_skill", None) is not None:
+                return "pending skill proposal"
+            return "pending item"
+        if getattr(agent, "pending_question", None) is not None:
+            return "pending question"
+        return ""
+
+    def note_pending_block(self, context, reason):
+        """Emit one bounded notice per blocked scheduled/background item."""
+        key = "%s|%s" % (context, reason)
+        if getattr(self, "_pending_block_key", "") == key:
+            return
+        self._pending_block_key = key
+        self.queue_notice(
+            "Unattended scheduling paused: %s is waiting for %s. "
+            "Resolve it from the web or serial console." % (context, reason))
+
     def is_turn_busy(self):
         if self.busy_source:
             return True
@@ -1699,6 +1829,11 @@ class Application:
                     % self.conversation.last_error
                 )
         self.ui.line("\nESP32 Harness %s - local MicroPython agent" % __version__)
+        for name, bad in getattr(self.config, "recovered", []):
+            self.ui.line(
+                "WARNING: %s was corrupt or not a JSON object; moved to %s "
+                "and defaults are in use. Enter credentials with /setup."
+                % (name, bad))
         reset_note = self.reset_note()
         if reset_note:
             self.ui.line("WARNING: " + reset_note)
@@ -2235,48 +2370,119 @@ class Application:
         return urls
 
     def tick(self):
-        if not self._network_ready:
+        """Compatibility hook for the web thread and host tests.
+
+        The web server calls this after accept timeouts and requests, but
+        network maintenance now runs from ``idle()`` on the serial main
+        thread. Keeping this hook off the web thread means a blocking Wi-Fi
+        reconnect can no longer freeze the HTTP accept loop.
+        """
+        if self.on_main_thread():
+            self.service_network()
+
+    def has_pending_serial_input(self):
+        serial = getattr(self, "_serial_ui", None)
+        check = getattr(serial, "has_pending_input", None)
+        if check is None:
+            return False
+        try:
+            return bool(check())
+        except Exception:
+            return False
+
+    def service_network(self, force=False):
+        if not getattr(self, "_network_ready", False):
             return
-        if self.pending_wifi is not None and not self.is_busy():
-            if self.begin_operation("wifi"):
-                ssid, password = self.pending_wifi
-                self.pending_wifi = None
-                try:
-                    self.network.connect(
-                        ssid, password,
-                        timeout=self.config.get("wifi_timeout", 25),
-                        force=True,
-                        grace_ms=self.config.get("ap_grace_ms", 300000),
-                    )
-                except Exception as exc:
-                    self.queue_notice("Wi-Fi connection failed: %s" % exc)
-                finally:
-                    self.end_operation()
-        if not self.is_busy() and self.config.get("ap_fallback_enabled", True):
-            if self.begin_operation("wifi-maintain"):
-                try:
-                    ssid = self.config.secret("wifi_ssid")
-                    password = self.config.secret("wifi_password")
-                    ap_ssid, ap_password = self._ap_settings()
-                    self.network.maintain(
-                        ssid, password, ap_ssid, ap_password,
-                        grace_ms=self.config.get("ap_grace_ms", 300000),
-                        password_set=self.web_password_set(),
-                        enabled=True,
-                        lost_grace_ms=self.config.get("wifi_lost_grace_ms", 30000),
-                        reconnect_interval=self.config.get("wifi_reconnect_interval", 60000),
-                        timeout=min(
-                            int(self.config.get("wifi_timeout", 25)),
-                            int(self.config.get("web_boot_timeout_s", 10)),
-                        ),
-                        channel=self.config.get("ap_channel", 6),
-                    )
-                finally:
-                    self.end_operation()
-        # Do not start an NTP exchange while a model turn is streaming. The
-        # web thread now calls tick() between requests even during a turn.
-        if not self.is_turn_busy():
-            self.time_sync.maybe_sync()
+        if not self.on_main_thread():
+            return
+        now = _ticks_ms()
+        last = getattr(self, "_network_service_at", None)
+        if (not force and last is not None
+                and _ticks_diff(now, last) < 1000):
+            return
+        self._network_service_at = now
+        # A complete command or even a partial line already in the serial
+        # buffer must be consumed before a reconnect can block readline().
+        if not force and self.has_pending_serial_input():
+            return
+        try:
+            if self.pending_wifi is not None and not self.is_busy():
+                if self.begin_operation("wifi"):
+                    ssid, password = self.pending_wifi
+                    self.pending_wifi = None
+                    try:
+                        self.network.connect(
+                            ssid, password,
+                            timeout=self.config.get("wifi_timeout", 25),
+                            force=True,
+                            grace_ms=self.config.get("ap_grace_ms", 300000),
+                        )
+                    except Exception as exc:
+                        self.queue_notice("Wi-Fi connection failed: %s" % exc)
+                    finally:
+                        self.end_operation()
+            if (not self.is_busy()
+                    and getattr(self, "main_request", None) is None
+                    and self.config.get("ap_fallback_enabled", True)):
+                if self.begin_operation("wifi-maintain"):
+                    try:
+                        # A handoff may have been queued without the turn
+                        # lock (defensive: all current web callers hold it).
+                        # Never start a blocking reconnect in front of it.
+                        if getattr(self, "main_request", None) is not None:
+                            return
+                        ssid = self.config.secret("wifi_ssid")
+                        password = self.config.secret("wifi_password")
+                        ap_ssid, ap_password = self._ap_settings()
+                        self.network.maintain(
+                            ssid, password, ap_ssid, ap_password,
+                            grace_ms=self.config.get("ap_grace_ms", 300000),
+                            password_set=self.web_password_set(),
+                            enabled=True,
+                            lost_grace_ms=self.config.get(
+                                "wifi_lost_grace_ms", 30000),
+                            reconnect_interval=self.config.get(
+                                "wifi_reconnect_interval", 60000),
+                            # Keep this below run_on_main()'s 10-second
+                            # acceptance window. The default is 5 seconds;
+                            # disconnect/retry overhead is still bounded by
+                            # the surrounding operation.
+                            timeout=min(
+                                int(self.config.get(
+                                    "wifi_maintain_timeout_s", 5)),
+                                int(self.config.get("wifi_timeout", 25)),
+                                int(self.config.get(
+                                    "web_boot_timeout_s", 10)),
+                            ),
+                            channel=self.config.get("ap_channel", 6),
+                            # The recovery AP only serves the web console.
+                            ap_enabled=bool(
+                                self.config.get("web_enabled", True)),
+                        )
+                    finally:
+                        self.end_operation()
+            # NTP is a blocking network exchange. Hold the operation lock so
+            # a web turn cannot start and then time out waiting for the main
+            # thread to accept run_on_main(); it will get a clean busy 409.
+            # begin_operation() also returns False while a background job is
+            # active, deferring NTP instead of stretching the idle hook.
+            if (not self.is_turn_busy()
+                    and not self.has_pending_serial_input()):
+                if self.begin_operation("ntp"):
+                    try:
+                        self.time_sync.maybe_sync()
+                    finally:
+                        self.end_operation()
+        except Exception as exc:
+            text = str(exc)
+            last_error = getattr(self, "_network_service_error_at", None)
+            if (last_error is None
+                    or text != getattr(
+                        self, "_network_service_error_text", "")
+                    or _ticks_diff(now, last_error) >= 60000):
+                self._network_service_error_at = now
+                self._network_service_error_text = text
+                self.queue_notice("Network maintenance failed: %s" % text)
 
     def show_web_status(self):
         status = self.network.status()
@@ -2427,10 +2633,11 @@ class Application:
         self.ui.line("--- SKILL.md ---")
         self.ui.line(proposal.get("body", ""))
         self.ui.line("--- end SKILL.md ---")
-        if getattr(self, "_auto_continue_running", False):
-            # AUTO continuation runs on the serial main thread even when no
-            # terminal user is present. Blocking here would hold the turn lock
-            # until someone answers; leave the proposal for /code or the web UI.
+        if self.unattended_turn():
+            # AUTO continuation and scheduled prompt turns run on the serial
+            # main thread even when no terminal user is present. Blocking here
+            # would hold the turn lock until someone answers; leave the
+            # proposal for /code or the web UI.
             self.ui.line(
                 "Skill proposal is pending; save or discard it from the web "
                 "console, or use /code on the serial console.")
@@ -2569,9 +2776,11 @@ class Application:
                 view.get("elapsed_ms", 0),
                 BackgroundPool.timeout_label(view.get("timeout_s")),
                 view.get("driver") or "-", view.get("source_chars", 0)))
-            if view.get("stop_requested"):
-                self.ui.line("stop requested: %s" % (
-                    view.get("stop_reason") or "yes"))
+            self.ui.line(
+                "stop_requested: %s; stopped_by_request: %s; stop_reason: %s"
+                % (bool(view.get("stop_requested")),
+                   bool(view.get("stopped_by_request")),
+                   view.get("stop_reason") or "<none>"))
             result = view.get("result")
             if isinstance(result, dict):
                 if result.get("cancelled"):
@@ -2876,6 +3085,14 @@ class Application:
                 "or auto_run; request cancelled."
             )
             return False
+        if self.unattended_turn():
+            # Scheduled prompt tasks and AUTO continuation can run without a
+            # terminal user. Do not block on a serial prompt; the model gets a
+            # cancelled tool result and can report it.
+            self.ui.line(
+                "Workspace script '%s' requires confirmation; run it from "
+                "the serial console later or enable auto_run." % path)
+            return False
         self.ui.line("--- workspace script: %s ---" % path)
         self.ui.line(source)
         self.ui.line("--- end workspace script ---")
@@ -2897,9 +3114,10 @@ class Application:
                 "'%s' or run it from the serial console." % (tool, server)
             )
             return False
-        if getattr(self, "_auto_continue_running", False):
-            # Automatic background continuation may run without a terminal
-            # user. Do not block the main thread waiting for an answer.
+        if self.unattended_turn():
+            # Automatic continuation and scheduled prompt turns may run
+            # without a terminal user. Do not block the main thread waiting for
+            # an answer.
             self.ui.line(
                 "MCP tool '%s' requires confirmation; enable auto for server "
                 "'%s' or run it from the serial console later." % (

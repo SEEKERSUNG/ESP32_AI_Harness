@@ -144,6 +144,7 @@ INDEX_HTML = r"""<!doctype html>
                 <div class="stat-cell"><span class="stat-label">Wi-Fi</span><strong id="statusSsid" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label" data-i18n="可用堆">可用堆</span><strong id="statusHeap" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label" data-i18n="Flash 剩余">Flash 剩余</span><strong id="statusFlash" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="Web 栈">Web 栈</span><strong id="statusWebStack" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label" data-i18n="模型">模型</span><strong id="statusModel" class="stat-value">-</strong></div>
                 <div class="stat-cell"><span class="stat-label" data-i18n="会话">会话</span><strong id="statusSessions" class="stat-value">-</strong></div>
               </div>
@@ -1028,6 +1029,7 @@ var I18N = {en:{
 "取消编辑":"Cancel edit",
 "可用堆":"Heap free",
 "Flash 剩余":"Flash free",
+"Web 栈":"Web stack",
 "可稍后设置":"Optional",
 "同名文件已存在":"A file with that name already exists",
 "同名文件已存在，覆盖 {name}？":"A file with that name exists. Overwrite {name}?",
@@ -1465,6 +1467,7 @@ function renderStatusScreen(status){
   setText($('statusSsid'),status.sta_ssid||status.ap_ssid||'-');
   setText($('statusHeap'),formatBytes(status.heap_free));
   setText($('statusFlash'),status.flash_free==null?'-':formatBytes(status.flash_free));
+  setText($('statusWebStack'),status.web_stack_kb?status.web_stack_kb+' KB':'-');
   setText($('statusModel'),(status.model&&status.model.model)||'-');
   setText($('statusSessions'),status.sessions==null?'-':status.sessions);
   var wifiError=$('statusWifiError');

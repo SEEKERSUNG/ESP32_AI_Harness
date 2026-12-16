@@ -193,6 +193,80 @@ class BackgroundPoolTests(unittest.TestCase):
         self.assertFalse(pool.has_active())
         self.assertEqual(0, pool.stop())
 
+    def test_stopped_job_keeps_the_request_marker_after_finish(self):
+        pool = self.make_pool()
+        job = pool.create("stop-memory", 0)
+        self.assertEqual(
+            1, pool.stop(job_id=job["id"], reason="user requested"))
+        self.wait_phase(job, "ready")
+        self.assertFalse(job["stop_requested"])
+        self.assertTrue(job.get("stopped_by_request"))
+        view = pool.view(job["id"])
+        self.assertTrue(view["stopped_by_request"])
+        self.assertEqual("user requested", view["stop_reason"])
+        self.assertIn("stop=requested",
+                      "\n".join(pool.summary_lines()))
+
+    def test_delivered_job_stays_queryable_by_id_without_using_records(self):
+        pool = self.make_pool()
+        job = pool.create("stop-delivered", 0)
+        self.assertEqual(1, pool.stop(job_id=job["id"], reason="stop it"))
+        self.wait_phase(job, "ready")
+        taken = pool.take(job["id"])
+        self.assertEqual("ready", taken["phase"])
+        self.assertEqual([], pool.snapshot())
+        self.assertEqual([], pool.views())
+        view = pool.view(job["id"])
+        self.assertEqual("delivered", view["phase"])
+        self.assertFalse(view["active"])
+        self.assertTrue(view["stopped_by_request"])
+        self.assertEqual("stop it", view["stop_reason"])
+        self.assertFalse(view["stop_requested"])
+        self.assertTrue(view["result"]["cancelled"])
+        self.assertEqual("none", pool.view("not-an-id")["phase"])
+        with self.assertRaises(RuntimeError):
+            pool.take(job["id"])
+
+    def test_delivered_history_is_bounded(self):
+        pool = self.make_pool()
+        delivered_ids = []
+        for _ in range(5):
+            job = pool.create("quick", 0)
+            self.wait_phase(job, "ready")
+            pool.take(job["id"])
+            delivered_ids.append(job["id"])
+        self.assertEqual("none", pool.view(delivered_ids[0])["phase"])
+        self.assertEqual(
+            "delivered", pool.view(delivered_ids[-1])["phase"])
+
+    def test_stopped_request_marker_survives_store_and_restore(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(
+            lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        store = BackgroundStore(root, self.config())
+        pool = BackgroundPool(
+            self.config(), store, self.execute, notify=self.notices.append)
+        self.pool = pool
+        job = pool.create("stop-persist", 0)
+        self.assertEqual(
+            1, pool.stop(job_id=job["id"], reason="requested from web"))
+        self.wait_phase(job, "ready")
+        # _finish notifies only after its final save has completed.
+        self.assertTrue(wait_for(lambda: bool(self.notices), 5))
+        saved = [item for item in store.load_jobs()
+                 if item["id"] == job["id"]][0]
+        self.assertTrue(saved["stopped_by_request"])
+        self.assertEqual("requested from web", saved["stop_reason"])
+        self.assertFalse(saved["stop_requested"])
+        restored_pool = BackgroundPool(
+            self.config(), store, self.execute, notify=self.notices.append)
+        restored_pool.restore()
+        view = restored_pool.view(job["id"])
+        self.assertEqual("ready", view["phase"])
+        self.assertFalse(view["stop_requested"])
+        self.assertTrue(view["stopped_by_request"])
+        self.assertEqual("requested from web", view["stop_reason"])
+
     def test_stop_all_without_id(self):
         pool = self.make_pool()
         a = pool.create("stop-a", 0)
@@ -265,6 +339,37 @@ class BackgroundPoolTests(unittest.TestCase):
         self.assertEqual(second["id"], taken2["id"])
         with self.assertRaises(RuntimeError):
             pool.take()
+
+    def test_take_runs_commit_outside_the_pool_lock(self):
+        pool = self.make_pool()
+        job = pool.create("one", 0)
+        self.wait_phase(job, "ready")
+        seen = []
+
+        def commit(finished):
+            # This used to deadlock because take() held the pool lock while
+            # the commit callback (conversation persistence) ran.
+            seen.append([item["id"] for item in pool.snapshot()])
+
+        taken = pool.take(job["id"], commit=commit)
+        self.assertEqual([[job["id"]]], seen)
+        self.assertIs(job, taken)
+        self.assertEqual([], pool.snapshot())
+
+    def test_failed_commit_keeps_the_job_for_retry(self):
+        pool = self.make_pool()
+        job = pool.create("one", 0)
+        self.wait_phase(job, "ready")
+
+        def fail(finished):
+            raise RuntimeError("conversation write failed")
+
+        with self.assertRaises(RuntimeError):
+            pool.take(job["id"], commit=fail)
+        self.assertNotIn("committing", job)
+        self.assertEqual("ready", job["phase"])
+        self.assertEqual([job["id"]],
+                         [item["id"] for item in pool.snapshot()])
 
     def test_discard_requires_id_when_multiple_finished(self):
         pool = self.make_pool()

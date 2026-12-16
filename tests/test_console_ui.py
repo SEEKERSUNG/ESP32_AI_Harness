@@ -9,6 +9,7 @@ from unittest import mock
 import _thread
 
 from harness.background import BackgroundPool
+from harness.config import Config, ConfigDraft
 from harness.console import (
     Application,
     LiveTurn,
@@ -171,6 +172,15 @@ class SerialLineEndingTests(unittest.TestCase):
             ("测试", ""),
             self.read_two_lines("测试".encode("utf-8") + b"\n\n", raw=True))
 
+    def test_tab_is_kept_and_invalid_utf8_is_visible(self):
+        self.assertEqual(("a\tb", ""), self.read_two_lines("a\tb\n\n"))
+        self.assertEqual(
+            ("ab�cd", ""),
+            self.read_two_lines(b"ab\xe4cd\n\n", raw=True))
+        self.assertEqual(
+            ("ab�cd", ""),
+            self.read_two_lines(b"ab\x80cd\n\n", raw=True))
+
     def test_buffered_input_codes_are_consumed_from_a_list(self):
         ui = SerialUI.__new__(SerialUI)
         ui.feed = lambda: None
@@ -198,6 +208,7 @@ class FactoryResetFileTests(unittest.TestCase):
             for name in (
                 "config.json", "secrets.json", "MEMORY.md",
                 "recovery.json", "recovery.py", "config.json.tmp",
+                "config.json.bad", "secrets.json.bad",
                 "maintenance.flag",
             ):
                 write(name)
@@ -214,6 +225,7 @@ class FactoryResetFileTests(unittest.TestCase):
             for name in (
                 "config.json", "secrets.json", "MEMORY.md",
                 "recovery.json", "recovery.py", "config.json.tmp",
+                "config.json.bad", "secrets.json.bad",
                 "maintenance.flag",
             ):
                 self.assertFalse(os.path.exists(os.path.join(root, name)), name)
@@ -277,7 +289,9 @@ class ExecutorHandoffTests(unittest.TestCase):
 class ApplicationTickTests(unittest.TestCase):
     def make_app(self):
         app = Application.__new__(Application)
+        app.main_thread_id = threading.get_ident()
         app._network_ready = True
+        app._network_service_at = None
         app.pending_wifi = ("home", "pw")
         app.turn_lock = _thread.allocate_lock()
         app.busy_source = ""
@@ -293,7 +307,9 @@ class ApplicationTickTests(unittest.TestCase):
                 return {"sta_ip": "10.0.0.50"}
 
             def maintain(self, *args, **kwargs):
-                calls.append(("maintain", kwargs.get("password_set")))
+                calls.append((
+                    "maintain", kwargs.get("password_set"),
+                    kwargs.get("timeout")))
                 return {}
 
         app.network = Network()
@@ -305,8 +321,94 @@ class ApplicationTickTests(unittest.TestCase):
         app.tick()
         self.assertIsNone(app.pending_wifi)
         self.assertEqual(
-            [("connect", "home", 300000), ("maintain", True)], calls)
+            [("connect", "home", 300000), ("maintain", True, 5)], calls)
         self.assertEqual("", app.busy_source)
+
+    def test_idle_runs_network_maintenance(self):
+        app = Application.__new__(Application)
+        called = []
+        app.service_network = lambda: called.append("network")
+        app.pump_main_request = lambda: None
+        app.drain_notices = lambda: None
+        app.feed = lambda: None
+        app._service_reboot = lambda: None
+        app._at_prompt = False
+        app.idle()
+        self.assertEqual(["network"], called)
+
+    def test_tick_is_a_no_op_off_the_main_thread(self):
+        app, calls = self.make_app()
+        app.main_thread_id = -1
+        app.tick()
+        self.assertEqual([], calls)
+        self.assertEqual(("home", "pw"), app.pending_wifi)
+
+    def test_background_task_falls_back_to_last_task_during_a_turn(self):
+        agent = mock.Mock()
+        agent.last_user_index = None
+        agent.last_task = "make the LED blink"
+        agent.history = []
+        self.assertEqual(
+            "make the LED blink",
+            Application._background_task_text(agent))
+
+        agent.last_task = ""
+        agent.history = [
+            {"role": "user", "content": "old task", "kind": "user"},
+            {"role": "user", "content": "Local tool result",
+             "kind": "observation"},
+        ]
+        self.assertEqual(
+            "old task", Application._background_task_text(agent))
+
+        agent.history = []
+        agent.last_task = ""
+        self.assertEqual("", Application._background_task_text(agent))
+
+    def test_service_network_skips_while_serial_input_is_waiting(self):
+        app, calls = self.make_app()
+        app.has_pending_serial_input = lambda: True
+        app.tick()
+        self.assertEqual([], calls)
+        self.assertEqual(("home", "pw"), app.pending_wifi)
+
+    def test_service_network_defers_to_a_queued_main_handoff(self):
+        app, calls = self.make_app()
+        app.pending_wifi = None
+        app.main_request = object()
+        app.tick()
+        self.assertEqual([], calls)
+        self.assertIsNotNone(app.main_request)
+
+    def test_service_network_runs_ntp_under_the_turn_lock(self):
+        app, calls = self.make_app()
+        app.pending_wifi = None
+        app.config.values["ap_fallback_enabled"] = False
+        app.time_sync = mock.Mock()
+        app.tick()
+        app.time_sync.maybe_sync.assert_called_once()
+        self.assertEqual("", app.busy_source)
+        self.assertFalse(app.turn_lock.locked())
+
+    def test_service_network_reports_a_persistent_failure_once(self):
+        app, calls = self.make_app()
+        app.pending_wifi = None
+        notices = []
+        app.queue_notice = notices.append
+
+        def broken_ap_settings():
+            raise OSError("driver failure")
+
+        app._ap_settings = broken_ap_settings
+        app.pending_config = None
+        app.config_lock = None
+        app._pending_block_key = ""
+        app.tick()
+        app._network_service_at = None
+        app.tick()
+        self.assertEqual(1, len(notices))
+        self.assertIn("Network maintenance failed", notices[0])
+        self.assertFalse(app.turn_lock.locked())
 
     def test_tick_skips_network_work_while_busy(self):
         app, calls = self.make_app()
@@ -315,6 +417,18 @@ class ApplicationTickTests(unittest.TestCase):
         self.assertEqual(("home", "pw"), app.pending_wifi)
         self.assertEqual([], calls)
         self.assertEqual("web-chat", app.busy_source)
+
+
+class ApplicationWebThreadTests(unittest.TestCase):
+    def test_start_web_turn_reports_thread_failure(self):
+        app = Application.__new__(Application)
+        app.config = DummyConfig()
+        with mock.patch(
+                "harness.console.start_thread",
+                side_effect=OSError("can't create thread")):
+            with self.assertRaises(RuntimeError) as caught:
+                app.start_web_turn(lambda: None, mock.Mock())
+        self.assertIn("web turn thread", str(caught.exception))
 
 
 class ApplicationStopTests(unittest.TestCase):
@@ -537,6 +651,27 @@ class ApplicationConstructionTests(unittest.TestCase):
             app.boot_network()
         self.assertEqual([("time.example.test", False)], network.sync_calls)
         self.assertTrue(app._network_ready)
+
+    def test_staged_config_applies_at_end_operation_on_a_real_application(self):
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch("harness.console.SerialUI",
+                            lambda _feed: FakeSerial()):
+                app = Application(
+                    root=root,
+                    config=Config(root),
+                    network=BootTimeNetwork(),
+                    supervisor=QuietSupervisor(),
+                )
+            self.assertTrue(app.begin_operation("serial", turn=True))
+            draft = ConfigDraft.from_config(app.config)
+            draft.set("model", "staged-model", save=False)
+            draft.model_changed = True
+            app.stage_config(draft)
+            self.assertIsNotNone(app.pending_config)
+            app.end_operation()
+            self.assertIsNone(app.pending_config)
+            self.assertEqual("staged-model", app.config.get("model"))
+            self.assertEqual("staged-model", Config(root).get("model"))
 
     def test_constructor_initializes_background_store(self):
         with tempfile.TemporaryDirectory() as root:
@@ -989,6 +1124,26 @@ class ApplicationBackgroundTests(unittest.TestCase):
         self.assertTrue(app.discard_background(job_id=job["id"]))
         self.assertIsNone(app.background)
 
+    def test_background_status_command_reports_stop_fields(self):
+        app = self.make_app(background_max_jobs=1)
+        app.ui = FakeSerialUI()
+        self.release["wait-status"] = threading.Event()
+        app.agent.pending_source = "wait-status"
+        first = app.start_background(auto=False, driver="web")
+        app.agent.pending_source = "queued-status"
+        second = app.start_background(auto=False, driver="web")
+        self.assertEqual("queued", second["phase"])
+        self.assertEqual(
+            1, app.stop_background("user stop", job_id=second["id"]))
+        app.background_command(["status", str(second["id"])])
+        text = "\n".join(app.ui.lines)
+        self.assertIn(
+            "stop_requested: False; stopped_by_request: True; "
+            "stop_reason: user stop", text)
+        self.assertIn("result: cancelled", text)
+        self.release["wait-status"].set()
+        self.wait_phase(first, "ready")
+
     def test_discard_all_finished_from_serial_command(self):
         app = self.make_app()
         app.ui = FakeSerialUI()
@@ -1070,6 +1225,8 @@ class ApplicationBackgroundTests(unittest.TestCase):
         self.assertIsNotNone(continued)
         self.assertEqual(1, app.agent.feedback_calls)
         self.assertEqual([], app.background_views())
+        self.assertEqual(
+            "delivered", app.background_view(job["id"])["phase"])
         self.assertEqual(1, app.auto_continue_seq)
         self.assertEqual(1, len(app.agent.recorded))
         self.assertTrue(any(
@@ -1123,6 +1280,9 @@ class ApplicationBackgroundTests(unittest.TestCase):
         self.wait_phase(job, "ready")
         self.assertIsNone(app.auto_continue_background())
         self.assertEqual(1, len(app.background_views()))
+        self.assertTrue(any(
+            "Unattended scheduling paused" in notice
+            for notice in app.notices))
 
         app = self.make_auto_app(auto_run=False)
         job = app.start_background(auto=False, driver="web")
@@ -1191,6 +1351,23 @@ class ApplicationBackgroundTests(unittest.TestCase):
             "requires confirmation" in line for line in app.ui.lines))
 
         self.assertFalse(app.confirm_mcp_call("server", "write_tool", {}))
+        self.assertEqual(1, len(app.ui.asked))
+
+    def test_auto_continue_does_not_block_on_workspace_confirmation(self):
+        app = self.make_auto_app()
+        app.ui = PromptingSerialUI()
+        app._auto_continue_running = True
+        try:
+            self.assertFalse(
+                app.confirm_workspace_run("tmp/run.py", "print(1)"))
+        finally:
+            app._auto_continue_running = False
+        self.assertEqual([], app.ui.asked)
+        self.assertTrue(any(
+            "requires confirmation" in line for line in app.ui.lines))
+
+        self.assertFalse(
+            app.confirm_workspace_run("tmp/run.py", "print(1)"))
         self.assertEqual(1, len(app.ui.asked))
 
 
@@ -1277,6 +1454,85 @@ class ApplicationScheduleTests(unittest.TestCase):
         self.assertFalse(app.turn_lock.locked())
         self.assertTrue(any(
             "Scheduled task #1" in line for line in app.ui.lines))
+
+    def test_pending_item_emits_notice_without_blocking_the_lock(self):
+        app = self.make_app()
+        self.make_due_prompt(app)
+        app.agent.has_pending = lambda: True
+        app.agent.pending_source = "print(1)"
+        with mock.patch(
+                "harness.console.clock.snapshot",
+                return_value=self.snapshot(1020)):
+            result = app.service_schedules()
+        self.assertIsNone(result)
+        self.assertEqual([], app.agent.asked)
+        self.assertFalse(app._schedule_running)
+        self.assertFalse(app.turn_lock.locked())
+        self.assertTrue(any(
+            "Unattended scheduling paused" in notice
+            for notice in app.notices))
+        self.assertTrue(any(
+            "pending generated code" in notice for notice in app.notices))
+
+    def test_scheduled_prompt_leaves_skill_pending_without_serial_prompt(self):
+        app = self.make_app()
+        app.ui = PromptingSerialUI()
+        self.make_due_prompt(app)
+        app.agent.pending_skill = {
+            "name": "proposal", "description": "d", "body": "b"}
+
+        def show(explanation, has_code, auto=False):
+            app.offer_pending_skill()
+
+        app.show_response = show
+        with mock.patch(
+                "harness.console.clock.snapshot",
+                return_value=self.snapshot(1020)):
+            app.service_schedules()
+        self.assertEqual([], app.ui.asked)
+        self.assertEqual("proposal", app.agent.pending_skill["name"])
+        self.assertFalse(app.turn_lock.locked())
+        self.assertTrue(any(
+            "Skill proposal is pending" in line for line in app.ui.lines))
+
+    def test_scheduled_prompt_cancels_mcp_confirmation_without_prompt(self):
+        app = self.make_app()
+        app.ui = PromptingSerialUI()
+        self.make_due_prompt(app)
+        answers = []
+
+        def ask(text):
+            answers.append(app.confirm_mcp_call("server", "write_tool", {}))
+            return "done", False
+
+        app.agent.ask = ask
+        with mock.patch(
+                "harness.console.clock.snapshot",
+                return_value=self.snapshot(1020)):
+            app.service_schedules()
+        self.assertEqual([False], answers)
+        self.assertEqual([], app.ui.asked)
+        self.assertFalse(app.turn_lock.locked())
+
+    def test_scheduled_prompt_cancels_workspace_run_without_prompt(self):
+        app = self.make_app()
+        app.ui = PromptingSerialUI()
+        self.make_due_prompt(app)
+        answers = []
+
+        def ask(text):
+            answers.append(
+                app.confirm_workspace_run("tmp/run.py", "print(1)"))
+            return "done", False
+
+        app.agent.ask = ask
+        with mock.patch(
+                "harness.console.clock.snapshot",
+                return_value=self.snapshot(1020)):
+            app.service_schedules()
+        self.assertEqual([False], answers)
+        self.assertEqual([], app.ui.asked)
+        self.assertFalse(app.turn_lock.locked())
 
     def test_code_task_starts_a_background_job(self):
         app = self.make_app()

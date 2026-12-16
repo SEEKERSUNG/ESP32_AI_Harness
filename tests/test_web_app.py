@@ -8,7 +8,7 @@ from unittest import mock
 
 import _thread
 
-from harness.agent import auto_source_is_safe
+from harness.agent import AgentError, auto_source_is_safe
 from harness.config import Config
 from harness.console import LiveTurn, UIRouter, command_is_exclusive
 from harness.llm import LLMStreamCancelled
@@ -17,6 +17,7 @@ from harness.schedule import ScheduleStore, Scheduler
 from harness.skills import SkillStore
 from harness.web import WebError, WebRequest
 from harness.webapp import (
+    FILE_MAX_BYTES,
     CommandCaptureSink,
     WebApp,
     WebCommandConfirm,
@@ -1158,12 +1159,18 @@ class WebAppTests(unittest.TestCase):
         with open(os.path.join(self.temp.name, "boot.py"), "w",
                   encoding="utf-8") as handle:
             handle.write("print('boot')")
+        for name in ("secrets.json.tmp", "mcp.json.tmp"):
+            with open(os.path.join(self.temp.name, name), "w",
+                      encoding="utf-8") as handle:
+                handle.write('{"api_key":"secret"}')
         root = self.call(request("GET", "/api/files", token=token,
                                  query={"path": "/"}))
         entries = {entry["name"]: entry for entry in root.json["entries"]}
         self.assertTrue(entries["boot.py"]["protected"])
         self.assertFalse(entries["boot.py"]["writable"])
         self.assertTrue(entries["secrets.json"]["sensitive"])
+        self.assertTrue(entries["secrets.json.tmp"]["sensitive"])
+        self.assertTrue(entries["mcp.json.tmp"]["sensitive"])
         self.assertFalse(root.json["writable"])
 
         for path in ("/workspace/../secrets.json", "/a/../../secrets.json"):
@@ -1186,6 +1193,15 @@ class WebAppTests(unittest.TestCase):
             "GET", "/api/files/download", token=token,
             query={"path": "/secrets.json"}))
         self.assertEqual(403, secret_download.status)
+        for name in ("secrets.json.tmp", "mcp.json.tmp"):
+            temp_read = self.error_call(request(
+                "GET", "/api/files/read", token=token,
+                query={"path": "/" + name}))
+            self.assertEqual(403, temp_read.status)
+            temp_download = self.error_call(request(
+                "GET", "/api/files/download", token=token,
+                query={"path": "/" + name}))
+            self.assertEqual(403, temp_download.status)
 
         protected_write = self.error_call(request("POST", "/api/files/write", {
             "path": "/boot.py", "content": "print('changed')",
@@ -1246,6 +1262,20 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(200, writer.status)
         self.assertEqual(len(content), writer.json["chars"])
 
+    def test_auto_save_failure_rolls_back_memory(self):
+        token = self.token()
+        self.app.config.values["auto_run"] = False
+        self.app.config.values["auto_feedback"] = True
+        with mock.patch.object(
+                self.app.config, "save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.call(request("POST", "/api/auto", {
+                    "auto_run": True, "auto_feedback": False,
+                    "confirm": True,
+                }, token=token))
+        self.assertFalse(self.app.config.get("auto_run"))
+        self.assertTrue(self.app.config.get("auto_feedback"))
+
     def test_rewind_endpoint_by_count_and_index(self):
         token = self.token()
         self.app.agent.history = [
@@ -1272,10 +1302,10 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(2, writer.json["removed"])
         self.assertEqual([], self.app.agent.history)
 
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/rewind",
-                              {"count": 0}, token=token))
-        self.assertEqual(400, raised.exception.status)
+        writer = self.call(request("POST", "/api/rewind",
+                                   {"count": 0}, token=token))
+        self.assertEqual(400, writer.status)
+        self.assertEqual("invalid", writer.json["code"])
 
     def test_live_status_and_stream_endpoint(self):
         token = self.token()
@@ -1742,9 +1772,9 @@ class WebAppTests(unittest.TestCase):
             "url": "https://mcp.example/mcp",
             "auto": True,
         }]}
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/mcp", auto_body, token=token))
-        self.assertEqual(400, raised.exception.status)
+        writer = self.call(request("POST", "/api/mcp", auto_body, token=token))
+        self.assertEqual(400, writer.status)
+        self.assertEqual("invalid", writer.json["code"])
 
         auto_body["confirm"] = True
         writer = self.call(request("POST", "/api/mcp", auto_body, token=token))
@@ -1792,6 +1822,12 @@ class WebAppTests(unittest.TestCase):
             }, token=old_token))
             self.assertEqual(200, writer.status)
             self.assertEqual(provider, self.app.config.get("search_provider"))
+
+        for body in ({"max_tokens": 200001}, {"temperature": 2.5}):
+            with self.assertRaises(WebError) as raised:
+                self.call(request("POST", "/api/config", body,
+                                  token=old_token))
+            self.assertEqual(400, raised.exception.status)
 
         with self.assertRaises(WebError) as raised:
             self.call(request("POST", "/api/config", {
@@ -2109,6 +2145,142 @@ class WebAppTests(unittest.TestCase):
         finally:
             self.app.turn_lock.release()
 
+    def test_long_command_detaches_and_status_stays_available(self):
+        token = self.token()
+        started = []
+
+        def starter(work, writer):
+            started.append((work, writer))
+
+        self.app.web_turn_starter = starter
+        writer = FakeWriter()
+        self.web.handle(
+            request("POST", "/api/command", {"line": "/continue"},
+                    token=token),
+            writer)
+        self.assertEqual(1, len(started))
+        self.assertTrue(writer.detached)
+        self.assertFalse(writer.closed)
+
+        status = self.call(request("GET", "/api/status", token=token))
+        self.assertEqual(200, status.status)
+
+        work, turn_writer = started[0]
+        work()
+        self.assertEqual(200, turn_writer.status)
+        self.assertIn("output for /continue", turn_writer.json["output"])
+        self.assertIn("web-continue", self.app.operations)
+        self.assertFalse(self.app.is_turn_busy())
+
+        started[:] = []
+        writer = FakeWriter()
+        self.web.handle(
+            request("POST", "/api/command", {"line": "/undo"}, token=token),
+            writer)
+        self.assertEqual(1, len(started))
+        self.assertTrue(writer.detached)
+
+    def test_send_turn_error_does_not_write_after_headers(self):
+        writer = FakeWriter()
+        writer.headers_sent = True
+        self.web._send_turn_error(
+            writer, WebError("late failure", 500, "internal"))
+        self.assertIsNone(writer.status)
+        self.assertIsNone(writer.json)
+
+    def test_rewind_endpoint_detaches(self):
+        token = self.token()
+        self.app.agent.history = [
+            {"role": "user", "content": "first", "kind": "user"},
+            {"role": "assistant", "content": "one", "kind": "assistant"},
+        ]
+        started = []
+
+        def starter(work, writer):
+            started.append((work, writer))
+
+        self.app.web_turn_starter = starter
+        writer = FakeWriter()
+        self.web.handle(
+            request("POST", "/api/rewind", {"count": 1}, token=token),
+            writer)
+        self.assertEqual(1, len(started))
+        self.assertTrue(writer.detached)
+
+        status = self.call(request("GET", "/api/status", token=token))
+        self.assertEqual(200, status.status)
+
+        work, rewind_writer = started[0]
+        work()
+        self.assertEqual(200, rewind_writer.status)
+        self.assertEqual(2, rewind_writer.json["removed"])
+        # Base-snapshot persistence must run on the main thread so its
+        # chunked JSON writer can feed the watchdog.
+        self.assertEqual(1, self.app.main_calls)
+
+    def test_login_detaches_the_password_hash(self):
+        self.token()
+        started = []
+
+        def starter(work, writer):
+            started.append((work, writer))
+
+        self.app.web_turn_starter = starter
+        writer = FakeWriter()
+        self.web.handle(
+            request("POST", "/api/login", {"password": "admin-password"}),
+            writer)
+        self.assertEqual(1, len(started))
+        self.assertTrue(writer.detached)
+        work, login_writer = started[0]
+        work()
+        self.assertEqual(200, login_writer.status)
+        self.assertTrue(cookie_token(login_writer))
+        self.assertFalse(self.auth.login_lock.locked())
+
+    def test_login_is_single_flight(self):
+        self.token()
+        self.assertTrue(self.auth.login_lock.acquire(False))
+        try:
+            error = self.error_call(
+                request("POST", "/api/login", {"password": "admin-password"}))
+            self.assertEqual(429, error.status)
+        finally:
+            self.auth.login_lock.release()
+
+    def test_login_thread_start_failure_releases_the_lock(self):
+        self.token()
+        self.app.start_web_turn = mock.Mock(
+            side_effect=RuntimeError("no stack"))
+        writer = self.call(
+            request("POST", "/api/login", {"password": "admin-password"}))
+        self.assertEqual(503, writer.status)
+        self.assertFalse(self.auth.login_lock.locked())
+
+    def test_api_test_endpoint_detaches(self):
+        token = self.token()
+        started = []
+
+        def starter(work, writer):
+            started.append((work, writer))
+
+        self.app.web_turn_starter = starter
+        writer = FakeWriter()
+        self.web.handle(
+            request("POST", "/api/test", {"kind": "api"}, token=token),
+            writer)
+        self.assertEqual(1, len(started))
+        self.assertTrue(writer.detached)
+
+        status = self.call(request("GET", "/api/status", token=token))
+        self.assertEqual(200, status.status)
+
+        work, test_writer = started[0]
+        work()
+        self.assertEqual(200, test_writer.status)
+        self.assertTrue(test_writer.json["ok"])
+        self.assertEqual(2, test_writer.json["chars"])
+
     def test_chat_stream_code_and_pending_guard(self):
         token = self.token()
         self.app.config.values["auto_feedback"] = False
@@ -2297,19 +2469,17 @@ class WebAppTests(unittest.TestCase):
             "id": 7, "phase": "running", "result": None, "error": "",
             "source": "print(1)", "task": "job",
         }]
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/rewind", {"count": 1},
-                              token=token))
-        self.assertEqual(409, raised.exception.status)
-        self.assertEqual("background", raised.exception.code)
+        writer = self.call(request("POST", "/api/rewind", {"count": 1},
+                                   token=token))
+        self.assertEqual(409, writer.status)
+        self.assertEqual("background", writer.json["code"])
         self.assertEqual(2, len(self.app.agent.history))
 
         self.app.background_jobs[0]["phase"] = "ready"
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/rewind", {"count": 1},
-                              token=token))
-        self.assertEqual(409, raised.exception.status)
-        self.assertEqual("background_confirm", raised.exception.code)
+        writer = self.call(request("POST", "/api/rewind", {"count": 1},
+                                   token=token))
+        self.assertEqual(409, writer.status)
+        self.assertEqual("background_confirm", writer.json["code"])
         self.assertEqual(1, len(self.app.background_jobs))
 
         writer = self.call(request("POST", "/api/rewind", {
@@ -2318,6 +2488,42 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(200, writer.status)
         self.assertEqual([], self.app.background_jobs)
         self.assertEqual([], self.app.agent.history)
+
+    def test_rewind_rejected_target_keeps_ready_background_results(self):
+        token = self.token()
+        self.app.agent.history = [
+            {"role": "user", "content": "first", "kind": "user"},
+        ]
+        self.app.background_jobs = [{
+            "id": 7, "phase": "ready", "result": FakeResult(), "error": "",
+            "source": None, "task": "job",
+        }]
+        ready = list(self.app.background_jobs)
+        writer = self.call(request("POST", "/api/rewind", {
+            "index": "not-an-int", "confirm_background": True,
+        }, token=token))
+        self.assertEqual(400, writer.status)
+        self.assertEqual(ready, self.app.background_jobs)
+
+        with mock.patch.object(
+                self.app.agent, "rewind_to",
+                side_effect=AgentError("Rewind target is out of range")):
+            writer = self.call(request("POST", "/api/rewind", {
+                "index": 99, "confirm_background": True,
+            }, token=token))
+        self.assertEqual(409, writer.status)
+        self.assertEqual("rewind", writer.json["code"])
+        self.assertEqual(ready, self.app.background_jobs)
+
+    def test_files_read_rejects_oversized_files_before_loading(self):
+        token = self.token()
+        workspace = os.path.join(self.temp.name, "workspace")
+        with open(os.path.join(workspace, "huge.txt"), "wb") as handle:
+            handle.write(b"x" * (FILE_MAX_BYTES + 1))
+        writer = self.error_call(request(
+            "GET", "/api/files/read", token=token,
+            query={"path": "/workspace/huge.txt"}))
+        self.assertEqual(413, writer.status)
 
     def test_compact_command_is_allowed_while_background_is_running(self):
         token = self.token()
@@ -2530,16 +2736,16 @@ class WebAppTests(unittest.TestCase):
         self.assertTrue(writer.json["ok"])
         self.assertEqual(1, self.app.prepare_network_calls)
         self.assertEqual(1, self.app.prepare_calls)
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/test",
-                              {"kind": "other"}, token=token))
-        self.assertEqual(400, raised.exception.status)
+        writer = self.call(request("POST", "/api/test",
+                                   {"kind": "other"}, token=token))
+        self.assertEqual(400, writer.status)
+        self.assertEqual("invalid", writer.json["code"])
 
         self.app.prepare_error = RuntimeError("no wifi")
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/test",
-                              {"kind": "wifi"}, token=token))
-        self.assertEqual(503, raised.exception.status)
+        writer = self.call(request("POST", "/api/test",
+                                   {"kind": "wifi"}, token=token))
+        self.assertEqual(503, writer.status)
+        self.assertEqual("internal", writer.json["code"])
 
     def test_static_assets_and_unknown_routes(self):
         writer = self.call(request("GET", "/"))

@@ -127,8 +127,31 @@ def _digest_hex(data):
     return _hex(digest)
 
 
+PASSWORD_ROUNDS = 10000
+PASSWORD_HASH_PREFIX = "v2$"
+
+
 def hash_password(password, salt):
+    """Legacy single-round hash, kept to verify existing secrets.json files."""
     return _digest_hex((salt + ":" + password).encode())
+
+
+def iterated_password_hash(password, salt, rounds=PASSWORD_ROUNDS):
+    """Iterate SHA-256 to slow offline guessing if secrets.json leaks.
+
+    MicroPython's hashlib has no PBKDF2 on this port, so this is a bounded
+    iterated hash rather than a full KDF. The round count is stored in the
+    hash so a later change can still verify old credentials.
+    """
+    try:
+        import hashlib
+    except ImportError:
+        raise auth_error(
+            "hashlib is unavailable; web login is disabled", "internal", 500)
+    digest = (salt + ":" + password).encode()
+    for _ in range(max(1, int(rounds))):
+        digest = hashlib.sha256(digest).digest()
+    return _hex(digest)
 
 
 def new_salt(random_fn=None):
@@ -268,18 +291,29 @@ class LoginLimiter:
                 oldest_ip = None
                 oldest = None
                 for key, value in self.entries.items():
+                    locked_until = value.get("locked_until")
+                    if (locked_until is not None
+                            and ticks_diff(locked_until, now) > 0):
+                        # Evicting a still-locked record would let an
+                        # attacker clear a victim's lockout with a new IP.
+                        continue
                     if oldest is None or ticks_diff(value["seen"], oldest) < 0:
                         oldest_ip = key
                         oldest = value["seen"]
-                if oldest_ip is not None:
-                    del self.entries[oldest_ip]
+                if oldest_ip is None:
+                    return None
+                del self.entries[oldest_ip]
             entry = {"count": 0, "locked_until": None, "level": 0, "seen": now}
             self.entries[ip] = entry
         entry["seen"] = now
         return entry
 
     def retry_after(self, ip):
-        entry = self._entry(ip)
+        # Do not create an entry for an unknown IP. Otherwise a scan from
+        # many source addresses can evict a victim's lockout record.
+        entry = self.entries.get(ip)
+        if entry is None:
+            return 0
         now = self.clock()
         if entry["locked_until"] is None:
             return 0
@@ -291,6 +325,18 @@ class LoginLimiter:
     def failure(self, ip):
         entry = self._entry(ip)
         now = self.clock()
+        if entry is None:
+            # The table is full of active locks. Do not create an entry or
+            # evict one; report the shortest remaining lock instead.
+            waits = []
+            for value in self.entries.values():
+                locked_until = value.get("locked_until")
+                if locked_until is None:
+                    continue
+                remaining = ticks_diff(locked_until, now)
+                if remaining > 0:
+                    waits.append(remaining)
+            return max(1, (min(waits) + 999) // 1000) if waits else 1
         if entry["locked_until"] is not None:
             remaining = ticks_diff(entry["locked_until"], now)
             if remaining > 0:
@@ -320,12 +366,21 @@ class WebAuth:
             self.random_fn,
             self.clock,
         )
+        try:
+            max_ips = int(config.get("web_login_max_ips", 16))
+        except (TypeError, ValueError):
+            max_ips = 16
         self.limiter = LoginLimiter(
             config.get("web_login_fail_limit", 5),
             config.get("web_login_lock_ms", 30000),
-            8,
+            max(1, min(max_ips, 64)),
             self.clock,
         )
+        # Login hashes 10000 SHA-256 rounds in Python. Run it on a detached
+        # worker when the web app supports one, and allow only one attempt at
+        # a time so failed logins cannot create an unbounded thread pile.
+        self.login_lock = (
+            _thread.allocate_lock() if _thread is not None else None)
 
     def configured(self):
         return bool(self.config.secret("web_password_hash")
@@ -334,7 +389,10 @@ class WebAuth:
     def password_credentials(self, password):
         self._validate_password(password)
         salt = new_salt(self.random_fn)
-        return salt, hash_password(password, salt)
+        digest = "%s%d$%s" % (
+            PASSWORD_HASH_PREFIX, PASSWORD_ROUNDS,
+            iterated_password_hash(password, salt))
+        return salt, digest
 
     def password_saved(self):
         self.sessions.clear()
@@ -358,6 +416,18 @@ class WebAuth:
         digest = self.config.secret("web_password_hash")
         if not salt or not digest:
             return False
+        if digest.startswith(PASSWORD_HASH_PREFIX):
+            parts = digest.split("$")
+            if len(parts) != 3:
+                return False
+            try:
+                rounds = int(parts[1])
+            except (TypeError, ValueError):
+                return False
+            if rounds < 1 or rounds > 100000:
+                return False
+            return constant_time_equal(
+                iterated_password_hash(password, salt, rounds), parts[2])
         return constant_time_equal(hash_password(password, salt), digest)
 
     def login(self, password, ip):
@@ -367,11 +437,34 @@ class WebAuth:
         if retry:
             raise auth_error("Too many login failures", "rate_limited", 429, retry)
         if not self.verify(password):
+            # The limiter, not a blocking sleep, provides the delay. A sleep
+            # here ran on the single HTTP accept thread and let failed logins
+            # stall status/stop requests.
             retry = self.limiter.failure(ip)
-            self.sleep_fn(250)
             if retry:
                 raise auth_error("Too many login failures", "rate_limited", 429, retry)
             raise auth_error("Invalid password", "auth", 401)
+        digest = self.config.secret("web_password_hash")
+        if not digest.startswith(PASSWORD_HASH_PREFIX):
+            # Transparently upgrade a legacy single-round hash after a
+            # successful login. Keep RAM and disk consistent: if the write
+            # fails, restore the legacy value so a later login can retry
+            # against the hash that is actually on disk.
+            try:
+                salt = self.config.secret("web_password_salt")
+                upgraded = "%s%d$%s" % (
+                    PASSWORD_HASH_PREFIX, PASSWORD_ROUNDS,
+                    iterated_password_hash(password, salt))
+                self.config.set_secret(
+                    "web_password_hash", upgraded, save=False)
+                try:
+                    self.config.save_secrets()
+                except Exception:
+                    self.config.set_secret(
+                        "web_password_hash", digest, save=False)
+                    raise
+            except Exception:
+                pass
         self.limiter.success(ip)
         return self.sessions.create()
 

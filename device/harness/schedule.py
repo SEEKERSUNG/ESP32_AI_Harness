@@ -619,6 +619,25 @@ class Scheduler:
         finally:
             self._release()
 
+    def due_tasks(self, now_epoch):
+        """Return all due tasks, oldest first, without marking them running."""
+        self._acquire()
+        try:
+            tasks = []
+            for task in self.tasks:
+                if not task.get("enabled") or task.get("running_since"):
+                    continue
+                next_run = int(task.get("next_run", 0) or 0)
+                if next_run <= 0 or next_run > now_epoch:
+                    continue
+                tasks.append(dict(task))
+            tasks.sort(key=lambda item: (
+                int(item.get("next_run", 0) or 0),
+                str(item.get("id", ""))))
+            return tasks
+        finally:
+            self._release()
+
     def begin_run(self, task_id, now_epoch):
         """Mark a due task running and return a copy, or None if not due."""
         target = self._task_id(task_id)

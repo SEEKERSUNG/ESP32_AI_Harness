@@ -2,7 +2,7 @@
 
 设备内置一个可选的 HTTP 控制台：浏览器访问 ESP32 的局域网 IP 和端口（默认 `80`），登录后可以通过可收起的侧边栏进入状态、对话、任务、Skill、文件和设置。对话输入框同时接受普通消息和 `/` 命令；Wi-Fi、模型、MCP、搜索、Harness 行为、安全和恢复出厂设置都在设置分区中。串口控制台的完整能力保持不变。
 
-网页在独立后台线程运行；模型回合、前台生成代码和工作区脚本、网页压缩等长操作再交给独立的回合 worker，Web 线程立即回到 `accept`。前台代码仍回到串口主线程执行，后台任务在各自 worker 线程并发执行。网页和串口共享同一份 Agent、历史、配置和待处理项，同一时间只允许一个模型回合或变更型操作。
+网页在独立后台线程运行；模型回合、前台生成代码和工作区脚本、网页压缩以及 `/continue`、`/test`、`/search`、`/http`、`/undo`、`/rewind`、`/mcp` 非只读操作等长命令都会交给独立的 worker，Web 线程立即回到 `accept`。前台代码仍回到串口主线程执行，后台任务在各自 worker 线程并发执行。Wi-Fi 重连、AP 回退和周期 NTP 由串口主线程的空闲钩子执行，不再占用 Web accept 线程；Web 关闭时维护仍工作。网页和串口共享同一份 Agent、历史、配置和待处理项，同一时间只允许一个模型回合或变更型操作。
 
 ## 启动流程
 
@@ -41,7 +41,7 @@ AP 是 WPA2。首次设置只接受来自 AP 网段的客户端（可用 `web_se
 
 `/web reset-password` 是找回管理密码的方式；物理串口是信任边界。也可运行 `/setup`，在末尾设置网页管理密码。
 
-网页 `POST /api/command` 接受状态/历史、搜索/HTTP、Memory/Skill 写入、Workspace 写入、MCP、后台任务控制、只读 `/web`、`/run`、`/run bg`、`/workspace run` 和 `/continue`。需要确认的命令会在浏览器弹出确认框，并以 `confirm:true` 重试；`/auto on`、`/mcp auto <server> on` 也走同一确认流程。
+网页 `POST /api/command` 接受状态/历史、搜索/HTTP、Memory/Skill 写入、Workspace 写入、MCP、后台任务控制、只读 `/web`、`/run`、`/run bg`、`/workspace run` 和 `/continue`。需要确认的命令会在浏览器弹出确认框，并以 `confirm:true` 重试；`/auto on`、`/mcp auto <server> on` 也走同一确认流程。`/continue`、`/run`、`/test`、`/search`、`/http`、`/workspace run` 和 `/mcp` 的非只读操作（refresh/tools/read/prompt/add/remove/配置）会在 detached worker 中执行，执行期间状态轮询和 `/api/stop` 仍可送达；`/api/test` 和 `POST /api/mcp[/refresh]` 也采用同样的分离方式。
 
 `/run`、`/run bg`、`/workspace run` 和 `/continue` 可直接在对话输入框以 `/` 开头执行，生成/工作区代码通过主线程 handoff 运行，并在浏览器确认后继续。需要第二次输入或重启设备的命令仍使用专用网页入口：`/setup`、`/wifi`、`/model`、`/ca`、`/web reset-password` 使用设置侧边栏；`/factory-reset` 使用恢复出厂设置表单；`/repl` 仅串口可用。`/memory replace <match> => <replacement>` 可在对话框直接执行。`/peripherals` 已移除，生成代码直接使用 MicroPython 原生外设库。
 
@@ -64,8 +64,8 @@ AP 是 WPA2。首次设置只接受来自 AP 网段的客户端（可用 `web_se
 - 状态页“压缩上下文”按钮会在摘要请求期间显示“压缩中…”，禁用对话输入、发送和相关操作按钮，并在状态栏/聊天区提示进度；完成后自动刷新历史。网页 `/compact` 现在在独立回合 worker 中启动，摘要请求仍通过 `run_on_main` 交给串口主线程执行，因此压缩期间状态、设置和其他只读页面仍可打开。主线程 handoff 默认保持 `feed()` 可用；只有生成代码/工作区脚本使用 `hold_feed=True`。`Agent.compact(feed=...)` 在分片构建前后和每次摘要请求后显式喂狗，实测 291 条/135K 字符历史压缩 35.2 秒未触发看门狗复位。后台任务运行期间也允许压缩；页面的刷新按钮在模型回合和压缩期间保持可用。
 - 回合中设置：模型回合进行时，设置页仍可正常打开和保存。`POST /api/config` 返回 `deferred:true`，把改动暂存在 `ConfigDraft` 中；`GET /api/config` 和状态页显示暂存值（`config_pending:true`），但当前流式请求和自动反馈继续使用旧配置。回合结束后在 `config_lock` 下原子保存、替换内存配置并重载模型/HTTP/MCP；网页密码修改仍要求设备空闲。页面提示“已暂存，将在当前回合结束后生效”。
 - 设置：侧边栏按网络、模型、MCP、网页搜索、Harness 行为、安全、恢复出厂设置分区显示。包含 Wi-Fi、API 协议（OpenAI 兼容/Anthropic）、Base URL、Model、API Key、TLS 验证、CA 路径、CA PEM、MCP 服务器 JSON、网页搜索（启用、provider auto/bing、实际生效提供方）、公共 HTTP 抓取（`__http` 启用、明文 HTTP 开关）、NTP 服务器、显示时区偏移、自动校时间隔、管理密码、AP 密码、思考文本显示、自动反馈、后台执行、单回合工具调用上限（`max_tool_calls`，默认 128，1–128）、上下文长度（`context_tokens`，1024–2000000）、自动压缩开关与阈值（`auto_compact`、`auto_compact_tokens`，阈值需小于上下文长度）、对话持久化和恢复出厂设置。Thinking 强度和 AUTO 在输入框左侧直接操作。
-- 状态页：显示网络模式/IP/Wi-Fi/可用堆/Flash 剩余/模型/会话/版本、上下文消息数/字符数/估算 tokens/占用百分比/压缩摘要字符数、硬裁剪丢弃的未摘要消息数、当前设备回合和后台任务数；`/api/status.flash_free`/`flash_total` 来自 `os.statvfs("/")`，不可用时显示 `-`。提供“清空对话”“压缩上下文”“刷新历史”按钮。清空会删除全部历史；压缩会调用模型生成摘要，可能耗时并产生一次或多次模型请求（受 `compact_chunk_limit` 限制）。
-- 文件：侧边栏“文件”页浏览整个 MicroPython VFS，支持进入目录、下载、查看/编辑、上传 UTF-8 文本文件、新建文件夹/文本文件、重命名和删除。`/workspace` 下的文件可写；固件、启动文件、`/harness`、`/skills`、`/state` 和其他系统文件只读，界面标记“系统”；`/secrets.json` 和 `/mcp.json` 标记“敏感”，网页不读取也不下载。`/workspace` 和 `/workspace/tmp` 目录本身不能删除或重命名，但可以管理其中的内容。文件列表最多显示 200 项；文件查看/编辑/下载单次最多 512 KB，上传请求体最多 1 MB。这些是 HTTP/浏览器内存边界，不是工作区存储配额；通过 `__workspace` 或生成代码写入的文件不受该 512 KB/1 MB 限制。上传仅支持 UTF-8 文本，不支持二进制。
+- 状态页：显示网络模式/IP/Wi-Fi/可用堆/Flash 剩余/Web 栈/模型/会话/版本、上下文消息数/字符数/估算 tokens/占用百分比/压缩摘要字符数、硬裁剪丢弃的未摘要消息数、当前设备回合和后台任务数；`/api/status.flash_free`/`flash_total` 来自 `os.statvfs("/")`，不可用时显示 `-`。提供“清空对话”“压缩上下文”“刷新历史”按钮。清空会删除全部历史；压缩会调用模型生成摘要，可能耗时并产生一次或多次模型请求（受 `compact_chunk_limit` 限制）。
+- 文件：侧边栏“文件”页浏览整个 MicroPython VFS，支持进入目录、下载、查看/编辑、上传 UTF-8 文本文件、新建文件夹/文本文件、重命名和删除。`/workspace` 下的文件可写；固件、启动文件、`/harness`、`/skills`、`/state` 和其他系统文件只读，界面标记“系统”；`/secrets.json` 和 `/mcp.json` 及其根目录下的 `.tmp`/`.bak`/`.bad` 等变体标记“敏感”，网页不读取也不下载；启动时还会清理或恢复中断原子写入留下的临时文件。`/workspace` 和 `/workspace/tmp` 目录本身不能删除或重命名，但可以管理其中的内容。文件列表最多显示 200 项；文件查看/编辑/下载单次最多 512 KB，上传请求体最多 1 MB。这些是 HTTP/浏览器内存边界，不是工作区存储配额；通过 `__workspace` 或生成代码写入的文件不受该 512 KB/1 MB 限制。上传仅支持 UTF-8 文本，不支持二进制。
 - 恢复出厂设置：需勾选确认并再次输入当前管理密码；删除 `config.json`、`secrets.json`、`mcp.json`、`MEMORY.md`、待恢复代码、Skill、旧版 Tool 目录、工作区、`/state` 持久对话和 RAM 中的对话状态后重启。固件、启动文件和公共 CA 保留；Wi-Fi 配置清除后会回到设备 AP 首次设置流程。
 - CA 配置：页面明确提示“不想自定义时保持原样即可”。已检测到 CA 文件时，路径和 PEM 上传默认收在“高级：自定义 CA”折叠区；部署器会自动把全量 bundle 安装到 `/ca.pem`，通常无需替换。检测不到 CA 文件时自动展开并提示安装。折叠只简化界面，不会关闭 `tls_verify`。
 - 状态数据：STA/AP 模式、IP、AP 宽限倒计时、Wi-Fi 错误、堆、历史/上下文、待处理项、待回答问题、会话数。状态接口使用一次性 pending 快照，串口同时运行或丢弃提案不会把正常轮询变成 500。
@@ -83,21 +83,21 @@ AP 是 WPA2。首次设置只接受来自 AP 网段的客户端（可用 `web_se
 - `auto_run=true`：模型返回的安全代码自动执行；明显包含 `while True`/`while 1` 的代码仍会被阻止，需要手动运行。
 - `auto_feedback=true`（默认）：执行结果自动反馈给模型，受 `max_turns` 限制；“设置 → Harness 行为”可调整最大轮数（默认 64，范围 1–128）和单回合工具调用上限（默认 128，范围 1–128）。
 - 开启自动模式需要浏览器确认和 `/api/auto` 的 `confirm:true`；页面显示红色 AUTO 标记。聊天区 AUTO 控制 `auto_run`；`auto_feedback`、`background_execution` 和 `max_tool_calls` 保留在“设置 → Harness 行为”，不会被该开关意外重置。
-- `background_execution=true`（默认）：允许创建后台任务。AUTO 聊天里的普通安全代码块仍在设备主线程前台执行；只有代码块显式声明 `timeout=0`/`infinite`、模型调用 `__background action=start`（用户明确要求后台），或手动“后台运行”时才创建后台任务。每个任务在自己的 worker 线程执行，`/api/run` 的后台流立即结束。浏览器轮询 `/api/status.backgrounds`，按任务显示编号、备注、状态、耗时和输出。AUTO 模式且 `auto_feedback=true` 时，设备主线程在 `esp32>` 空闲时自动提交已完成结果并继续模型对话，网页不显示“继续/丢弃”选项；浏览器标签页关闭或隐藏也不影响。打开的网页会在自动继续期间轮询 `GET /api/live`，把 `content`/`reasoning` 增量追加到聊天气泡，因此回复像普通流式回合一样逐步出现；设备只保留一段有界快照（默认上限 `web_output_limit`），完成后网页刷新 `/api/history` 并以持久历史为准。自动继续不会为 Skill 提案或需要确认的 MCP 工具弹出阻塞式串口确认：Skill 提案保持待处理，非 `auto` 服务器的 MCP 工具调用被拒绝。被用户取消/停止的任务不会被自动重启；模型应报告停止结果，只有用户再次要求时才重新启动。手动模式（AUTO 关闭）仍由网页或 `/api/continue {"id":N}` 继续。最多同时运行 `background_max_jobs` 个（默认 4，“设置 → Harness 行为”可改 1–4），多余任务显示“排队中”。执行期间可以继续发送新网页对话、手动前台运行另一段代码，或再创建后台任务；新的待执行卡片有“前台运行/后台运行”两个按钮。网页模型/Harness 配置可以修改，只影响后续回合；Wi-Fi/CA、回退、`/clear`、`/repl` 和恢复出厂设置等维护操作仍返回 409。可以用每个任务的停止按钮或 AI 的 `__background stop` 请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。后台输出通过 `print()` 捕获，直接写 `sys.stdout` 可能丢失。结果观察会标注原任务和其他仍在运行的任务；若其间存在待执行代码、Skill 或问题，自动继续会等待这些项处理完毕。串口可用 `/run bg`、`/background`、`/continue [id]` 手动进入同一流程。
+- `background_execution=true`（默认）：允许创建后台任务。AUTO 聊天里的普通安全代码块仍在设备主线程前台执行；只有代码块显式声明 `timeout=0`/`infinite`、模型调用 `__background action=start`（用户明确要求后台），或手动“后台运行”时才创建后台任务。每个任务在自己的 worker 线程执行，`/api/run` 的后台流立即结束。MicroPython GIL 不能抢占纯 Python 字节码循环：多个 CPU 型后台任务或与前台 CPU 循环并行时会相互拖慢，纯 `sleep` 任务释放 GIL、影响较小；CPU 密集任务优先前台，或一次只运行一个 CPU 型后台任务。停止时 `ExecutionCancelled` 会执行 `finally`，但循环后的顶层语句不会执行，停止收尾应放在 `finally`。浏览器轮询 `/api/status.backgrounds`，按任务显示编号、备注、状态、耗时和输出。AUTO 模式且 `auto_feedback=true` 时，设备主线程在 `esp32>` 空闲时自动提交已完成结果并继续模型对话，网页不显示“继续/丢弃”选项；浏览器标签页关闭或隐藏也不影响。打开的网页会在自动继续期间轮询 `GET /api/live`，把 `content`/`reasoning` 增量追加到聊天气泡，因此回复像普通流式回合一样逐步出现；设备只保留一段有界快照（默认上限 `web_output_limit`），完成后网页刷新 `/api/history` 并以持久历史为准。自动继续不会为 Skill 提案或需要确认的 MCP 工具弹出阻塞式串口确认：Skill 提案保持待处理，非 `auto` 服务器的 MCP 工具调用被拒绝。被用户取消/停止的任务不会被自动重启；模型应报告停止结果，只有用户再次要求时才重新启动。手动模式（AUTO 关闭）仍由网页或 `/api/continue {"id":N}` 继续。最多同时运行 `background_max_jobs` 个（默认 4，“设置 → Harness 行为”可改 1–4），多余任务显示“排队中”。执行期间可以继续发送新网页对话、手动前台运行另一段代码，或再创建后台任务；新的待执行卡片有“前台运行/后台运行”两个按钮。网页模型/Harness 配置可以修改，只影响后续回合；Wi-Fi/CA、回退、`/clear`、`/repl` 和恢复出厂设置等维护操作仍返回 409。可以用每个任务的停止按钮或 AI 的 `__background stop` 请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。后台输出通过 `print()` 捕获，直接写 `sys.stdout` 可能丢失。结果观察会标注原任务和其他仍在运行的任务；若其间存在待执行代码、Skill 或问题，自动继续会等待这些项处理完毕，并发出一次有界 notice，`/api/status.pending_block` 显示原因。无人值守回合中的 `__ask` 不会留下待回答问题，而是返回“按最合理方案继续”的工具观察。串口可用 `/run bg`、`/background`、`/continue [id]` 手动进入同一流程。
 
 自动执行会产生多次计费模型请求，并让代码拥有完整 MicroPython 权限。仅在可信会话中使用。
 
 ### 上下文回退
 
-网页不再提供顶栏“回退”按钮；每条真实用户消息旁显示“回退到这里”。实时发送的消息在正常完成（`done` 事件）或手动停止后设备回合结束时补上按钮，刷新历史后同样显示。停止时会轮询设备状态，确认回合结束后刷新历史，因此不会留下没有回退按钮的实时气泡。这些按钮调用 `POST /api/rewind`，删除该用户消息及其后的全部回复，只修改对话上下文，不恢复工作区文件或设备状态。后台任务 `queued/running` 时拒绝回退，并提示先停止并丢弃；只有 `ready` 结果时，确认框会列出将被丢弃的任务编号，网页发送 `confirm_background:true` 后才继续。压缩摘要不会重建。
+网页不再提供顶栏“回退”按钮；每条真实用户消息旁显示“回退到这里”。实时发送的消息在正常完成（`done` 事件）或手动停止后设备回合结束时补上按钮，刷新历史后同样显示。停止时会轮询设备状态，确认回合结束后刷新历史，因此不会留下没有回退按钮的实时气泡。这些按钮调用 `POST /api/rewind`（在 detached worker 中执行，避免基础快照重写阻塞 accept 线程），删除该用户消息及其后的全部回复，只修改对话上下文，不恢复工作区文件或设备状态。后台任务 `queued/running` 时拒绝回退，并提示先停止并丢弃；只有 `ready` 结果时，确认框会列出将被丢弃的任务编号，网页发送 `confirm_background:true` 后才继续。设备会先校验 `index/count` 并成功截断历史，最后才丢弃 ready 结果；参数错误或 `rewind_to()` 拒绝时结果保持不变。压缩摘要不会重建。
 
 ## 并发模型
 
 - **串口主线程**：持有前台 `os.dupterm`、REPL 和看门狗喂狗权；执行串口命令、模型回合、前台生成代码和工作区脚本。
-- **Web 线程**：HTTP/1.1 服务器，单请求、一次一个连接、`Connection: close`；处理认证、静态资源、JSON/NDJSON 和短命令。长回合和网页压缩会移交给回合 worker。
-- **回合 worker 线程**：`/api/chat`、`/api/continue`、前台 `/api/run` 和 `/api/command /compact` 使用 `Application.start_web_turn()` 创建 `_thread`（`web_turn_thread_stack_kb`，默认 32 KB；失败按 24/16/12 KB 重试，仍失败退回同步执行）。Web 线程把 `WebWriter` 标记为 `detached` 并转移所有权，worker 结束时关闭连接；`_serve()` 不再关闭已 detach 的 writer。worker 内部获取 `turn_lock`、绑定 `WebTurnSink`，并调用 `end_operation()` 应用暂存设置。
+- **Web 线程**：HTTP/1.1 服务器，单请求、一次一个连接、`Connection: close`；处理认证、静态资源、JSON/NDJSON 和短命令。长回合、网页压缩和所有长命令会移交给 worker。Web 线程本身也通过 `threads.start_thread()` 启动（32/24/16 KB 栈重试，最低不再退到 8 KB），与后台/回合 worker 共用进程级 `stack_size` 锁；`start_thread()` 返回实际栈大小，状态页“Web 栈”和 `/api/status.web_stack_kb` 显示该值。
+- **回合 worker 线程**：`/api/chat`、`/api/continue`、前台 `/api/run`、`/api/command /compact` 以及 `/api/command` 中的长命令、`/api/test`、`/api/mcp` 写入和刷新使用 `Application.start_web_turn()` / `_detach()` 创建 `_thread`（`web_turn_thread_stack_kb`，默认 32 KB；失败按 24/16 KB 重试）；所有栈大小都失败时 HTTP 返回 503，不会在 accept 线程同步执行整回合。Web 线程把 `WebWriter` 标记为 `detached` 并转移所有权，worker 结束时关闭连接；`_serve()` 不再关闭已 detach 的 writer。worker 内部获取 `turn_lock`、绑定 `WebTurnSink` 或 `CommandCaptureSink`，并调用 `end_operation()` 应用暂存设置。
 - **后台 worker 线程**：每个后台任务一个 `_thread`（默认 32 KB 栈），最多 `background_max_jobs` 个同时运行；输出通过线程级 `print` 路由到任务自己的有界缓冲区，不能调用 `os.dupterm`、`machine.reset` 或喂狗。
-- Web 线程和回合 worker 不能调用 `os.dupterm`、`machine.reset`，不能直接喂狗。
+- Web 线程和回合 worker 不能调用 `os.dupterm`、`machine.reset`，不能直接喂狗。Web 服务器一次只处理一个连接；一个慢请求（包括慢速上传/下载）最多占用 accept 线程 `web_request_timeout_s`（默认 30 秒，设备端限制 1–120）秒。
 - 网页触发前台执行时，回合 worker 把可调用对象放入主线程请求槽；主线程在 `SerialUI.readline` 空闲钩子中执行，并回报结果。前台生成代码和工作区脚本的 `Executor.execute()` 都通过同一通道回到主线程。
 - 后台任务不占用主线程请求槽：`BackgroundPool` 立即创建/排队 worker，任务在状态中从 `queued` 变为 `running`、`ready`/`error`。结果在继续前写入 `/state/background.json`，重启后已完成结果可恢复，未完成记录变为 `error` 且绝不自动重跑。
 - 串口主线程在 `esp32>` 空闲时喂狗；前台代码执行期间只有 `range()`、插桩后的所有 `while` 条件、`time.sleep()` 和 `__harness_check()` 等协作钩子会喂狗，后台 worker 的喂狗调用是空操作。普通超时在 `code_timeout_s`/`timeout=` 到达时停止并返回 `status=timeout`；C/SPI 级阻塞或超长非 `range` 的 `for` 循环仍会在 `watchdog_ms`（默认 30 秒）后复位，恢复的 pending 代码不会在启动时自动执行。后台 worker 完全阻塞时主线程仍可喂狗，但该任务无法被协作停止，通常只能重启设备。
@@ -133,7 +133,7 @@ GET  /api/history?limit=N
 GET  /api/config
 POST /api/config
 POST /api/config/ca
-GET  /api/mcp           服务器公共信息、工具数和错误；不含 Header 值
+GET  /api/mcp           服务器公共信息、工具数和错误；不含 Header 值；已停用服务器不会初始化连接
 POST /api/mcp           {servers:[...], confirm?:true}；省略 headers 保留旧值
 POST /api/mcp/refresh   重新加载 MCP 工具
 POST /api/auto
@@ -148,7 +148,7 @@ GET  /api/schedules           列出完整定时任务；?id=N 返回单个任�
 POST /api/schedules           {action:"create|update|delete|enable|disable|run", id?, ...字段}
 GET  /api/skills             列出 Skill；?name=NAME 返回单个 SKILL.md
 GET  /api/files?path=/PATH   列出 VFS 目录，返回 kind/size/writable/editable/protected/sensitive
-GET  /api/files/read?path=   读取 UTF-8 文本（单次最多 524288 字符，超出标记 truncated）；敏感文件 403
+GET  /api/files/read?path=   读取 UTF-8 文本（最大 512 KB；超出返回 413，不会先加载整份文件）；敏感文件 403
 GET  /api/files/download?path= 下载原始附件（最大 512 KB）；敏感文件 403
 POST /api/files/write         {path,content}；仅 /workspace
 POST /api/files/upload        {path,content,overwrite?}；仅 /workspace，UTF-8 文本
@@ -184,7 +184,7 @@ question, response, code, background, execution, skill, feedback, done, error
 {"t":"background","id":3,"phase":"running","auto":true,"recovered":false,"timeout_s":45,"source_chars":120,"task":"draw the dashboard","note":"dashboard"}
 ```
 
-`GET /api/status` 的 `backgrounds` 数组包含每个任务的 `id`、`phase`（`queued`/`running`/`ready`/`error`）、`elapsed_ms`、`timeout_s`（`0` 表示无限）、`note`、`task`、`turns`、`stop_requested`/`stop_reason`、`discard_on_finish` 以及完成后的有界 `result`（`ok`/`timed_out`/`cancelled`/`output`/`error`/`elapsed_ms`）。`background` 保留兼容的单任务视图（优先活动任务，其次最早完成的任务），`background_active` 是布尔汇总。`turn_busy` 只表示模型回合锁；`busy` 还包含后台任务，因此后台运行期间 `busy=true`、`turn_busy=false` 仍允许发送新对话。`config_pending` 表示当前有回合中暂存、尚未落盘的设置草稿；`GET /api/config` 此时返回草稿值。
+`GET /api/status` 的 `backgrounds` 数组包含每个任务的 `id`、`phase`（`queued`/`running`/`ready`/`error`）、`elapsed_ms`、`timeout_s`（`0` 表示无限）、`note`、`task`、`turns`、`stop_requested`/`stopped_by_request`/`stop_reason`、`discard_on_finish` 以及完成后的有界 `result`（`ok`/`timed_out`/`cancelled`/`output`/`error`/`elapsed_ms`）。`stopped_by_request` 和 `stop_reason` 会随任务写入 `/state/background.json` 并在重启恢复后保留；待处理的 `stop_requested` 仅运行时有效。AUTO 交付或手动继续后任务会从该数组移除，不占记录配额；最近 4 条已交付任务仅作为内存中的 `phase=delivered` 副本保留给按 ID 的 `status` 查询，重启后清除。`background` 保留兼容的单任务视图（优先活动任务，其次最早完成的任务），`background_active` 是布尔汇总。`turn_busy` 只表示模型回合锁；`busy` 还包含后台任务，因此后台运行期间 `busy=true`、`turn_busy=false` 仍允许发送新对话。`config_pending` 表示当前有回合中暂存、尚未落盘的设置草稿；`GET /api/config` 此时返回草稿值。`pending_block` 给出待执行代码/Skill/问题导致的无人值守阻塞原因；`web_stack_kb` 是 Web 服务器实际使用的栈大小。
 
 `GET /api/status` 的 `schedules` 数组包含每个定时任务的 `id`、`name`、`type`（`prompt`/`code`）、`enabled`、`when`（`once`/`interval`/`daily`）、`delay_s`、`at_text`、`every_s`、`timeout_s`、`next_run`、`next_local`、`next_input`、`last_run`、`last_local`、`last_status`、`last_error`、`run_count`、`attempts`、`running`、`preview`（不包含完整提示词/源码）和 `when_label`。`schedule_seq` 在每次定时任务执行后递增，网页据此刷新历史。`GET /api/schedules` 返回完整提示词/源码（`?id=N` 只返回一条）；`POST /api/schedules` 支持 `action=create|update|delete|enable|disable|run`，创建/编辑代码任务必须带 `confirm:true`。`run` 只把 `next_run` 设为当前时间并排队，由串口主线程在设备空闲时执行。任务写入 `/state/schedules.json`，恢复出厂设置会删除；RTC 无效（未同步 NTP、年份异常）时不执行。
 
@@ -208,11 +208,12 @@ question, response, code, background, execution, skill, feedback, done, error
 |---|---:|---|
 | `web_enabled` | `true` | 是否启动 Web 控制台 |
 | `web_port` | `80` | HTTP 端口 |
-| `web_boot_timeout_s` | `10` | 启动时 STA 连接最长等待 |
+| `web_boot_timeout_s` | `10` | 启动时 STA 连接最长等待（1–120s） |
 | `web_session_ttl_s` | `43200` | 会话绝对有效期（12 小时） |
 | `web_max_sessions` | `8` | 最大 RAM 会话数，最旧淘汰 |
 | `web_login_fail_limit` | `5` | 每 IP 连续失败次数 |
 | `web_login_lock_ms` | `30000` | 初始锁定，指数递增到 5 分钟 |
+| `web_login_max_ips` | `16` | 限速表保留的 IP 数（1–64）；未知 IP 查询不会创建条目，表满时不会淘汰仍在锁定中的 IP |
 | `web_body_limit` | `32768` | 普通 JSON 正文上限（CA 路由 64 KB）；文件上传/写入走独立的 1 MB HTTP 请求体上限 |
 | `web_request_timeout_s` | `30` | 请求头和正文完整读取的总超时（秒，设备端限制为 1–120） |
 | `web_command_limit` | `4096` | 网页命令最大长度 |
@@ -220,7 +221,7 @@ question, response, code, background, execution, skill, feedback, done, error
 | `web_stream_batch_chars` | `32` | 流式 reasoning/正文每批发送字符数 |
 | `web_history_limit` | `200` | `/api/history` 最大消息数 |
 | `web_history_chars` | `131072` | 历史响应总字符预算 |
-| `web_turn_thread_stack_kb` | `32` | 网页回合 worker 栈大小（8–64 KB）；失败时自动尝试 24/16/12 KB 或退回同步执行 |
+| `web_turn_thread_stack_kb` | `32` | 网页回合 worker 栈大小（16–64 KB）；失败时自动尝试 24/16 KB，仍失败返回 503 |
 
 网页对话视图加载的是 `/api/history` 的**有界最近窗口**：最多 `web_history_limit` 条、`web_history_chars` 字符，单条普通正文最多 8192 字符、单条工具/执行 observation 最多 2048 字符（与实时工具结果一致，避免长输出挤掉 thinking）、单条 reasoning 最多 4096 字符。observation 记录会按“工具结果/执行结果/后台任务结果/Harness 记录”逐条渲染为独立气泡；`Local tool result for ...` 渲染为工具结果气泡，`Local ESP32 background execution result` 会开启新的 turn，与后续续答单独成组。assistant reasoning、Native tool call 和正文也按事件拆成独立气泡，按发生顺序重建。串口 `/history` 打印当前 RAM 中的完整 `agent.history`，因此条数可能明显多于网页；网页在有截断时会显示 `最近 X/Y 条` 的提示。两者都来自同一份 `agent.history`，不是两份独立上下文；差异只来自网页响应预算。需要查看更多时可通过 `POST /api/config` 提高 `web_history_limit`（1–200）或 `web_history_chars`（1024–262144），或在串口使用 `/history`、`/context`。自动压缩或 `_trim_history` 之后，网页需要刷新历史才能看到压缩后的结果。
 
@@ -229,6 +230,7 @@ question, response, code, background, execution, skill, feedback, done, error
 | `ap_grace_ms` | `300000` | STA 恢复后 AP 保留时间 |
 | `ap_fallback_enabled` | `true` | Wi-Fi 丢失后自动开 AP |
 | `wifi_lost_grace_ms` | `30000` | 断线多久后开 AP |
+| `wifi_maintain_timeout_s` | `5` | 主线程断线重连单次最长等待（1–30s），低于 `run_on_main()` 的 10s 接受窗口 |
 | `wifi_reconnect_interval` | `60000` | STA 重试间隔 |
 | `wifi_txpower_dbm` | `10` | STA 发射功率（dBm，2–20）；降低可提升天线不良板子的连通性 |
 | `web_setup_ap_only` | `true` | 首次设置仅接受 AP 客户端 |
@@ -249,11 +251,11 @@ question, response, code, background, execution, skill, feedback, done, error
 ## 安全边界
 
 - **纯 HTTP，没有服务器 TLS**。管理密码、Cookie、对话和配置在局域网内可被嗅探。只用于可信 LAN，绝不端口映射到公网。
-- 加盐 SHA-256 不是密码 KDF；设备端不保存明文密码，但物理/串口访问可以重置密码并读取 `secrets.json`。
+- 管理密码使用随机盐 + 10000 轮迭代 SHA-256；旧版单轮哈希在首次成功登录后自动升级，写盘失败会恢复 RAM 中的旧哈希，避免内存与磁盘不一致。这不是完整的 PBKDF2/Argon2，但明显提高了 `secrets.json` 泄露后的离线猜解成本；登录哈希在 detached 单飞 worker 中执行，失败登录由限速器返回 429，不再占用 Web accept 线程。物理/串口访问仍可重置密码并读取 `secrets.json`。
 - 默认 AP 密码是公开的；首次设置完成后建议在网页修改 AP 密码。附近知道默认密码的人可能抢先完成首次设置。
 - 管理员可以修改 `base_url`，这会把已保存的 API Key 发往新地址；管理员权限约等于凭据控制权。
 - 网页代码执行和串口 `/run` 一样拥有完整 MicroPython 权限；自动模式风险更高。普通超时由协作式截止时间停止，绕过所有钩子的死循环仍由看门狗复位。“停止”只停止接收和后续回合，不提供强制终止当前 Python 执行的能力。
-- 长模型回合不再占用 Web 线程：回合期间其他网页请求由 accept 线程继续处理，串口和后台任务也不受影响。请求读取有总超时，慢客户端不能无限占用连接。回合开始的最初几秒仍可能因为构建系统提示词/序列化历史而短暂延迟，AP 宽限关闭和 STA 重连时刻应理解为不早于计划时间，而不是精确定时。
+- 长模型回合和长命令不再占用 Web 线程：执行期间其他网页请求由 accept 线程继续处理，串口和后台任务也不受影响。请求读取有总超时，慢客户端不能无限占用连接；文件下载等慢 GET 仍会短暂占用 accept 线程。回合/命令开始的最初几秒仍可能因为构建系统提示词、序列化历史或解析请求而短暂延迟，AP 宽限关闭和 STA 重连时刻应理解为不早于计划时间，而不是精确定时。
 - 不实现 HTTPS、mDNS、WebSocket、Captive Portal 或端口转发；页面通过 `IP` 访问。
 
 ## 故障排查

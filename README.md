@@ -49,7 +49,7 @@
 
 - **双 API 协议与原生工具调用**：侧边栏“设置 → 模型”、`/setup` 和 `/model` 可选择 OpenAI 兼容（`chat/completions`）或 Anthropic Messages（`/v1/messages`）。内置工具优先通过原生 function calling 发送（OpenAI `tools` / Anthropic `input_schema`），端点拒绝原生工具时自动回退到文本 `tool` 块。
 - **内置工具**：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time`、`__schedule`；不再加载模型自定义可执行 Tool。
-- **Workspace 大文件与检索**：工作区不再限制单文件大小、总空间或文件数量，写入只受 VFS 剩余空间限制；`__workspace read` 支持 `offset`/`limit` 分页和 `match` 过滤，`find` 支持跨文件字面/正则搜索、行号、上下文行和明确的命中总数。网页文件页的 512 KB 查看/编辑/下载和 1 MB 上传请求体是内存边界，不是存储配额。
+- **Workspace 大文件与检索**：工作区不再限制单文件大小、总空间或文件数量，写入只受 VFS 剩余空间限制；`__workspace read` 支持 `offset`/`limit` 分页（按块流式读取）和 `match` 过滤，`find` 支持跨文件字面/正则搜索、行号、上下文行和明确的命中总数，并在读取第一个文件前检查字节预算。路径字符规则与网页文件管理器一致（允许空格/非 ASCII，拒绝控制字符、`..` 和反斜杠），`/workspace/tmp` 容器本身不能删除。网页文件页的 512 KB 查看/编辑/下载和 1 MB 上传请求体是内存边界，不是存储配额；超过 512 KB 的查看会直接返回 413。
 - **Skills 与 Memory**：Skill 是 Markdown `SKILL.md` 指令包，永不执行；`MEMORY.md` 始终加载，支持读取、追加、删除和替换。
 - **公共网络抓取**：`__http` 支持 GET/HEAD 公共 HTTPS 页面、JSON API 和小文件下载；私有、回环、链路本地、CGNAT 和保留地址在连接前及每次重定向前都会被拒绝，校验后的 DNS 地址固定用于实际连接，跨源重定向不转发调用方 Header。
 - **模型提问**：模型可通过 `__ask` 提交问题和最多 8 个选项；串口打印编号选项，网页显示问题卡，回答作为下一条用户消息发送。
@@ -131,7 +131,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-后续命令都应在**已激活该虚拟环境的同一终端**中执行；新开终端需要重新激活。激活后，`python`、`mpremote` 和部署器调用的 `mpy-cross` 均来自这个环境。如果 PowerShell 禁止执行 `Activate.ps1`，可改用 `.venv\Scripts\python -m pip ...`、`.venv\Scripts\python tools/check.py`，并把 `mpremote` 换成 `.venv\Scripts\python -m mpremote`。
+后续命令都应在**已激活该虚拟环境的同一终端**中执行；新开终端需要重新激活。激活后，`python`、`mpremote` 和部署器调用的 `mpy-cross` 均来自这个环境；部署器只通过 `sys.executable -m mpy_cross` 调用编译器，并在部署 `.mpy` 前把编译器探针的字节码版本与设备 `_mpy` 比较，不匹配时在修改设备前中止。如果 PowerShell 禁止执行 `Activate.ps1`，可改用 `.venv\Scripts\python -m pip ...`、`.venv\Scripts\python tools/check.py`，并把 `mpremote` 换成 `.venv\Scripts\python -m mpremote`。
 
 ### 3. 先刷入 MicroPython 固件（首次使用或版本不匹配时）
 
@@ -161,7 +161,9 @@ python tools/deploy.py --port COMx
 python tools/deploy.py --port COMx --clean
 ```
 
-部署器只操作 MicroPython VFS，不擦除 Flash、不修改固件或分区。默认构建并复制 `.mpy`，同时把 `certs/ca-bundle.pem` 复制为 `/ca.pem`；也可以使用 `--source` 部署源码。`--clean` 会删除设备配置和技能（公共 CA 随后重新复制），只应在明确允许时使用。
+部署器只操作 MicroPython VFS，不擦除 Flash、不修改固件或分区。默认先在主机完成全部 `.mpy` 编译和校验，确认成功后才删除设备旧模块；编译失败不会留下起不来的板子。增量清单按端口、部署模式和编译器版本保存，两块板交替部署不会把另一块板的状态当成当前状态；完整部署还会备份并清理 `/harness` 中当前源码已不存在的模块；回滚会删除本次已上传的文件并恢复 `boot.py`、`main.py`、`maintenance.flag` 和 `/ca.pem`。`--changed` 无变化时还会检查设备文件，换板或刷机后会自动改走完整部署（只有 `boot.py`/`main.py` 为必须项，私有 CA 删除 `/ca.pem` 不会误触发）；清单原子保存，损坏或非对象清单会降级为完整部署。`.mpy` 版本探针不可用时默认拒绝，错误信息会给出 `--allow-unverified-mpy` 示例。同时把 `certs/ca-bundle.pem` 复制为 `/ca.pem`；也可以使用 `--source` 部署源码。
+
+`--clean` 会先打印目标设备和 Flash 信息，把整个 VFS 备份到 `backups/vfs-<时间>/`（备份走串口，工作区较大时可能需要数分钟），再要求输入 `CLEAN` 确认（非交互环境需同时传 `--yes`，并应再次核对端口）。备份包含明文密钥和用户数据，请勿提交或外传；`vfs-*` 默认保留最近 3 份，`harness-*` 保留最近 5 份。它会删除 `config.json`、`secrets.json`、`mcp.json`、`MEMORY.md`、skills、`/workspace`、`/state`、`/harness` 以及 `boot.py`/`main.py`，随后只重新部署 Harness、启动文件和公共 CA；用户数据不会恢复。只应在明确允许时使用。
 
 如果设备已经运行 `esp32>` 控制台，先执行 `/repl` 并确认，部署器会自动清除维护标志并复位。
 
@@ -262,7 +264,7 @@ URL:  http://192.168.4.1/
 
 执行结果按配置自动反馈给模型；后续修复代码仍需 `/run` 确认，自动反馈轮数由 `max_turns` 限制（默认 64，可用 `/auto turns N` 或“设置 → Harness 行为”调整）。执行超时默认 20 秒，模型可以在代码块开围栏同一行写 `timeout=45` 选择更长的截止时间（上限 `code_timeout_max_s=300`）。超时后 Harness 返回 `status=timeout` 并让模型继续，不会因为普通超时重启设备；`range()`、所有 `while` 条件（不只 `while True`）和 `time.sleep()` 已自动插桩。遍历其他可迭代对象的超长 `for` 循环，或单次迭代内长时间阻塞的调用，仍应显式调用 `__harness_check()`。
 
-后台任务在自己的 worker 线程运行，适合长时间采集或需要与用户继续交互的场景；短程序优先使用前台。停止是协作式的：只设置取消标志，在检查点抛出 `ExecutionCancelled`，阻塞在 C/SPI 调用中的任务可能只能重启设备。“停止并丢弃”会额外丢弃结果：排队任务立即移除，运行中的任务在协作检查点结束后直接移除，不产生可继续或可丢弃的 ready 结果。`timeout=0`/`infinite` 允许后台无截止时间运行，但不暂停 30 秒看门狗。
+后台任务在自己的 worker 线程运行，适合长时间采集或需要与用户继续交互的场景；短程序优先使用前台。停止是协作式的：只设置取消标志，在检查点抛出 `ExecutionCancelled`，阻塞在 C/SPI 调用中的任务可能只能重启设备。“停止并丢弃”会额外丢弃结果：排队任务立即移除，运行中的任务在协作检查点结束后直接移除，不产生可继续或可丢弃的 ready 结果。`timeout=0`/`infinite` 允许后台无截止时间运行，但不暂停 30 秒看门狗。MicroPython 的 GIL 不抢占纯 Python 循环：多个 CPU 型后台任务会互相拖慢，也可能拖慢前台；纯 `sleep` 任务释放 GIL，影响较小。CPU 密集任务优先前台，或一次只运行一个 CPU 型后台任务。停止时 `ExecutionCancelled` 会执行 `finally`，但循环后的顶层语句不会执行，收尾逻辑应放在 `finally`。任务停止字段 `stopped_by_request` 和 `stop_reason` 会写入 `/state/background.json` 并在重启恢复后保留；`/background status ID` 与 `__background status` 都会显示 `stop_requested`、`stopped_by_request` 和 `stop_reason`。AUTO 交付或手动继续后任务会离开记录列表，但最近 4 条已交付任务仍可按 ID 用 `status` 复查（不占配额，重启后清除）。
 
 定时任务由 `__schedule` 工具或网页“任务 → 自动化任务”管理。提示词任务到点后在主线程执行一个正常 Agent 回合，生成的代码仍遵守 AUTO/确认；代码任务到点后直接创建后台任务，AI 创建/修改代码任务需要 AUTO，网页表单由管理员确认。一次性任务重启后仍保留；重复任务错过多次只补跑一次；RTC 未同步时不会执行。详见 [命令手册](docs/commands.md#定时任务)。
 
@@ -386,6 +388,7 @@ python tools/console_smoke.py --port COMx
 
 - **动态代码不是沙箱**：`/run` 和网页执行的代码拥有当前 MicroPython 进程权限，确认机制只用于避免误操作。
 - **Web 控制台是纯 HTTP**：只用于可信局域网，绝不端口映射到公网。管理密码、Cookie、对话和配置在局域网内可被嗅探。
+- **TLS 验证失败关闭**：只有显式 `tls_verify: false` 才关闭证书校验；`null`、`0`、字符串等异常值都会保持验证开启。`config.json`/`secrets.json` 损坏时会隔离为 `.bad` 并用默认值启动，恢复出厂设置会删除这些隔离文件。
 - **秘密保存在设备上**：`/secrets.json` 和 `/mcp.json` 是明文文件（MCP 的 Header 可能含 Token），串口或物理访问可读取；`/status`、`/api/status`、`/api/config` 和 `/api/mcp` 只返回 `_set` 布尔或 Header 名称。
 - **对话会落盘**：`/state/conversation.json` 及其 `.log` 追加快照保存已提交的对话和摘要，可能包含用户粘贴的敏感文本；`/state/background.json` 会保存最多 `background_max_records`（默认 8）条有界后台记录和输出，直到继续/丢弃。可在“设置 → Harness 行为”关闭持久化，`/clear` 和恢复出厂设置会删除。
 - **原生硬件直接可访问**：生成代码可以使用 `machine`/`neopixel` 操作真实引脚，错误接线、错误电压或误用 Flash/PSRAM、USB、控制台 UART、strapping 引脚可能损坏外设或导致设备无法正常启动；确认执行前请核对接线。

@@ -8,7 +8,7 @@ Harness 实现了一个面向设备约束的 MCP 客户端：只连接远程 HTT
 |---|---|
 | Streamable HTTP（2025-03-26 / 2025-06-18 / 2025-11-25） | 支持：`initialize`、`notifications/initialized`、`MCP-Session-Id`、`MCP-Protocol-Version`、JSON 或 SSE 响应、`tools/list` 分页、`tools/call` |
 | 无状态 2026-07-28 | 支持：每请求 `_meta`、`MCP-Protocol-Version`、`Mcp-Method`、`Mcp-Name`、JSON/SSE 响应 |
-| 旧版 HTTP+SSE（2024-11-05） | 不支持；服务器需提供 Streamable HTTP 端点 |
+| 旧版 HTTP+SSE（2024-11-05） | 不支持；该版本仅在 `KNOWN_PROTOCOL_VERSIONS` 中用于识别服务器声明，服务器需提供 Streamable HTTP 端点 |
 | `resources/read`、`prompts/get` | 支持串口命令和内部客户端；模型默认只看到 tools |
 | stdio MCP | 不支持：ESP32 不能启动子进程 |
 | OAuth 2.1 / DCR / PKCE | 不支持：没有浏览器授权流程；使用静态 Header |
@@ -48,8 +48,8 @@ MCP 配置保存在设备 `/mcp.json`，不会提交到 Git：
 
 - `name`：1–24 位字母、数字、`_`、`-`，唯一；用于工具前缀。
 - `url`：`http://` 或 `https://`，长度 ≤512。
-- `headers`：最多 8 个静态 Header；值 ≤1024，不能包含换行。禁止覆盖 `Host`、`Content-Length`、`Connection`、`Accept`、`Content-Type`、`MCP-Protocol-Version`、`MCP-Session-Id`、`Mcp-Method`、`Mcp-Name`。
-- `enabled`：是否加载。
+- `headers`：最多 8 个静态 Header；值 ≤1024，不能包含换行。禁止覆盖 `Host`、`Content-Length`、`Connection`、`Transfer-Encoding`、`Accept`、`Content-Type`、`MCP-Protocol-Version`、`MCP-Session-Id`、`Mcp-Method`、`Mcp-Name`。
+- `enabled`：是否加载；为 `false` 时刷新、工具调用、`/mcp read` 和 `/mcp prompt` 都不会初始化该服务器，也不会发送它的 Header。
 - `auto`：是否允许该服务器的非只读工具无确认执行。默认 `false`。
 - `timeout_s`：单次 HTTP 请求超时，5–300 秒。
 - `protocol`：`auto` / `legacy` / `2026-07-28`。
@@ -70,7 +70,7 @@ MCP 配置保存在设备 `/mcp.json`，不会提交到 Git：
 /mcp auto <name> on|off
 /mcp timeout <name> <seconds>
 /mcp protocol <name> auto|legacy|modern
-/mcp read <server> <uri>
+/mcp read <server> <uri>        # 服务器必须 enabled=true，且 mcp_enabled=true
 /mcp prompt <server> <name> [json-args]
 ```
 

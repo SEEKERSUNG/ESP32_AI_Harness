@@ -222,6 +222,11 @@ class OpenAIClient:
         self.last_tail_gap_ms = 0
         self.last_streamed = False
         self.last_tool_calls = []
+        self.last_input_tokens = 0
+        self.last_output_tokens = 0
+        self.last_cache_read_tokens = 0
+        self.last_cache_creation_tokens = 0
+        self.last_usage = {}
 
     def complete(self, messages, max_tokens=None, thinking_level=None,
                  allow_truncated=False, timeout=None, tools=None):
@@ -259,6 +264,8 @@ class OpenAIClient:
                 )
             try:
                 data = json.loads(text)
+                if isinstance(data, dict):
+                    self._capture_usage(data.get("usage"))
                 choice = data["choices"][0]
                 message = choice["message"]
                 content = message.get("content")
@@ -375,7 +382,10 @@ class OpenAIClient:
                                 raise llm_error(
                                     "SSE event idle timeout", retryable=True
                                 )
-                    line = reader.readline()
+                    # SSE data lines may carry a whole tool argument, a large
+                    # thinking signature or a coalesced content chunk. The
+                    # 8 KiB default would abort an otherwise valid paid turn.
+                    line = reader.readline(32768)
                     if not line:
                         break
                     line = line.rstrip(b"\r\n")
@@ -396,6 +406,10 @@ class OpenAIClient:
                                 "Model stream error: %s" % event["error"],
                                 retryable=_stream_error_retryable(event["error"]),
                             )
+                        # Usage may arrive in a final chunk whose choices
+                        # array is empty; capture it before skipping.
+                        if isinstance(event, dict):
+                            self._capture_usage(event.get("usage"))
                         choices = event.get("choices") or []
                         if not choices:
                             continue
@@ -460,7 +474,11 @@ class OpenAIClient:
                     raise llm_error(
                         "SSE stream ended before [DONE]", retryable=True
                     )
-                if len(result) > self.config.get("response_limit"):
+                # response_limit bounds a non-streaming body (JSON-escaped
+                # wire data); streamed content has its own larger bound so a
+                # long but legal answer is not rejected after being billed.
+                if len(result) > self.config.get(
+                        "stream_content_limit", 1048576):
                     raise LLMError("Streamed content exceeds configured limit")
                 self._validate_result(result, allow_truncated, self.last_tool_calls)
                 return result
@@ -527,6 +545,14 @@ class OpenAIClient:
                 }
                 for tool in tools
             ]
+        base_url = str(self.config.get("base_url") or "")
+        # Official OpenAI only reports token usage for a streamed response
+        # when this option is present. Compatible gateways often reject the
+        # field, so scope it to the official host.
+        if stream and (
+                base_url == "https://api.openai.com"
+                or base_url.startswith("https://api.openai.com/")):
+            payload["stream_options"] = {"include_usage": True}
         payload.update(thinking)
         endpoint = self.config.get("base_url").rstrip("/") + "/chat/completions"
         headers = {
@@ -537,11 +563,22 @@ class OpenAIClient:
 
     @staticmethod
     def _convert_messages(messages):
-        """Translate provider-neutral tool messages to chat-completions."""
+        """Translate provider-neutral tool messages to chat-completions.
+
+        OpenAI rejects tool results that do not answer a tool_call from the
+        immediately preceding assistant message. Native exchanges are paired
+        by construction, but filtering orphans here keeps a malformed or
+        truncated local history from failing the whole request.
+        """
         converted = []
+        expected = set()
         for message in messages:
             role = message.get("role")
             if role == "tool" and message.get("tool_call_id"):
+                call_id = str(message["tool_call_id"])
+                if call_id not in expected:
+                    continue
+                expected.discard(call_id)
                 converted.append({
                     "role": "tool",
                     "tool_call_id": message["tool_call_id"],
@@ -551,9 +588,12 @@ class OpenAIClient:
             calls = message.get("tool_calls")
             if role == "assistant" and calls:
                 normalized = []
+                expected = set()
                 for index, call in enumerate(calls):
+                    call_id = call.get("id") or "call_%s" % (index + 1)
+                    expected.add(str(call_id))
                     normalized.append({
-                        "id": call.get("id") or "call_%s" % (index + 1),
+                        "id": call_id,
                         "type": "function",
                         "function": {
                             "name": call.get("name", ""),
@@ -567,11 +607,51 @@ class OpenAIClient:
                 })
                 continue
             if role in ("system", "user", "assistant"):
+                expected.clear()
                 converted.append({
                     "role": role,
                     "content": message.get("content", ""),
                 })
         return converted
+
+    def _capture_usage(self, usage):
+        """Normalize OpenAI/compatible usage into the shared metadata fields."""
+        if not isinstance(usage, dict):
+            return
+
+        def number(*keys):
+            for key in keys:
+                value = usage.get(key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    return value
+            return None
+
+        prompt = number("prompt_tokens", "input_tokens")
+        completion = number("completion_tokens", "output_tokens")
+        details = usage.get("prompt_tokens_details")
+        if not isinstance(details, dict):
+            details = usage.get("input_tokens_details")
+        cached = None
+        if isinstance(details, dict):
+            cached = details.get("cached_tokens")
+            if not isinstance(cached, int) or isinstance(cached, bool):
+                cached = None
+        cache_creation = number("cache_creation_input_tokens")
+        if prompt is not None:
+            self.last_input_tokens = prompt
+        if completion is not None:
+            self.last_output_tokens = completion
+        if cached is not None:
+            self.last_cache_read_tokens = cached
+        if cache_creation is not None:
+            self.last_cache_creation_tokens = cache_creation
+        self.last_usage = {
+            "input_tokens": self.last_input_tokens,
+            "output_tokens": self.last_output_tokens,
+            "cache_read_input_tokens": self.last_cache_read_tokens,
+            "cache_creation_input_tokens":
+                self.last_cache_creation_tokens,
+        }
 
     @staticmethod
     def _normalize_tool_calls(raw):

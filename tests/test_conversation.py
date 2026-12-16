@@ -4,7 +4,11 @@ import tempfile
 import unittest
 
 from harness.agent import Agent, AgentError
-from harness.conversation import BackgroundStore, ConversationStore
+from harness.conversation import (
+    BackgroundStore,
+    ConversationStore,
+    _write_json_fed,
+)
 from harness.executor import ExecutionResult
 from harness.llm import LLMStreamCancelled, llm_error
 from tests.support import DummyBoard, DummyConfig
@@ -47,6 +51,30 @@ class ConversationStoreTests(unittest.TestCase):
         }
         values.update(overrides)
         return DummyConfig(**values)
+
+    def test_fed_writer_feeds_while_writing(self):
+        calls = []
+        path = os.path.join(self.directory.name, "fed.json")
+        _write_json_fed(path, {"text": "x" * 20000}, lambda: calls.append(1))
+        self.assertGreaterEqual(len(calls), 3)
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(20000, len(json.load(handle)["text"]))
+
+    def test_rewrite_feeds_the_watchdog(self):
+        calls = []
+        store = ConversationStore(
+            self.directory.name,
+            self.config(conversation_max_chars=20000),
+            feed=lambda: calls.append(1),
+        )
+        messages = [
+            {"role": "user", "content": "x" * 5000}
+            for _ in range(4)
+        ]
+        self.assertTrue(store.save(messages))
+        self.assertGreaterEqual(len(calls), 2)
+        state = store.load()
+        self.assertTrue(state["messages"])
 
     def test_round_trip(self):
         store = ConversationStore(self.directory.name, self.config())
@@ -114,6 +142,8 @@ class ConversationStoreTests(unittest.TestCase):
             "id": 8, "phase": "ready", "auto": True, "recovered": False,
             "driver": "web", "timeout": 0, "source_chars": 10,
             "task": "run until stopped", "turns": 1, "error": "",
+            "stop_reason": "user requested",
+            "stopped_by_request": True,
             "result": ExecutionResult(
                 False, "", "ExecutionCancelled: stop requested", 50,
                 False, False, True),
@@ -122,6 +152,9 @@ class ConversationStoreTests(unittest.TestCase):
         state = store.load()
         self.assertTrue(state["result"]["cancelled"])
         self.assertEqual(0, state["timeout"])
+        self.assertTrue(state["stopped_by_request"])
+        self.assertEqual("user requested", state["stop_reason"])
+        self.assertFalse(state["stop_requested"])
 
     def test_background_store_round_trips_multiple_jobs(self):
         store = BackgroundStore(self.directory.name, self.config())

@@ -29,6 +29,10 @@ class SerialConsoleTests(unittest.TestCase):
         echo.arm(b"")
         self.assertEqual(b"esp32> ", echo.feed(b"\r\nesp32> "))
 
+        # A real output line that shares the echo prefix must not be lost.
+        echo.arm(b"/status")
+        self.assertEqual(b"/staXXX", echo.feed(b"/staXXX"))
+
 
 if __name__ == "__main__":
     unittest.main()

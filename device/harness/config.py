@@ -26,6 +26,10 @@ DEFAULTS = {
     "thinking_print_limit": 8192,
     "response_limit": 65536,
     "stream_response_limit": 16777216,
+    # Content (not wire bytes) accumulated from one streamed answer. It must
+    # fit the configured max_tokens output; response_limit is the non-stream
+    # body bound and used to cap streamed content by mistake.
+    "stream_content_limit": 1048576,
     "history_messages": 2000,
     "history_chars": 900000,
     "persist_conversation": True,
@@ -104,6 +108,10 @@ DEFAULTS = {
     "max_turns": 64,
     "request_timeout": 120,
     "wifi_timeout": 25,
+    # Keep the main-thread reconnect attempt well below run_on_main()'s
+    # 10-second acceptance window so a narrow overlap cannot cause a handoff
+    # timeout.
+    "wifi_maintain_timeout_s": 5,
     "watchdog_ms": 30000,
     "http_trace": False,
     "auto_feedback": True,
@@ -123,6 +131,7 @@ DEFAULTS = {
     "web_max_sessions": 8,
     "web_login_fail_limit": 5,
     "web_login_lock_ms": 30000,
+    "web_login_max_ips": 16,
     "web_body_limit": 32768,
     "web_request_timeout_s": 30,
     "web_command_limit": 4096,
@@ -227,14 +236,101 @@ def _replace(source, destination):
         os.rename(source, destination)
 
 
+def cleanup_temp_files(root="/"):
+    """Remove or promote leftovers from an interrupted atomic write.
+
+    ``write_json``/``write_text`` write ``<path>.tmp`` and rename it. A power
+    loss or watchdog reset between those steps can leave a complete or partial
+    temp file behind. If the destination is missing and the temp parses as
+    JSON, promote it; otherwise remove it so secrets cannot linger in a
+    readable ``.tmp`` path.
+    """
+    for name in ("config.json", "secrets.json", "mcp.json"):
+        path = join_path(root, name)
+        temporary = path + ".tmp"
+        try:
+            os.stat(temporary)
+        except OSError:
+            continue
+        try:
+            data = read_json(temporary, None)
+        except Exception:
+            remove_file(temporary)
+            continue
+        try:
+            os.stat(path)
+            exists = True
+        except OSError:
+            exists = False
+        if not exists and data is not None:
+            try:
+                os.rename(temporary, path)
+                continue
+            except OSError:
+                pass
+        remove_file(temporary)
+
+
 class Config:
     def __init__(self, root="/"):
         self.root = root
         self.config_path = join_path(root, "config.json")
         self.secrets_path = join_path(root, "secrets.json")
-        stored = read_json(self.config_path, {})
+        # Recover or remove an interrupted atomic write before reading, so a
+        # stale secrets.json.tmp/mcp.json.tmp cannot outlive the boot.
+        cleanup_temp_files(root)
+        self.recovered = []
+        stored, _ = self._load_json_file("config.json")
         self.values = dict(DEFAULTS)
         self.values.update(stored)
+        # An invalid tls_verify value must fail closed. Only an explicit
+        # boolean false disables certificate verification; null, 0 and
+        # strings keep the secure default.
+        self.values["tls_verify"] = self.values.get("tls_verify") is not False
+        # Normalize every numeric/boolean default so a hand-edited string
+        # cannot reach int(), range() or an allocation path, then clamp the
+        # safety-relevant keys below.
+        for key, default in DEFAULTS.items():
+            value = self.values.get(key, default)
+            if isinstance(default, bool):
+                if value is not True and value is not False:
+                    if value in (0, 1):
+                        value = bool(value)
+                    else:
+                        value = default
+                self.values[key] = value
+            elif isinstance(default, float):
+                try:
+                    self.values[key] = float(value)
+                except (TypeError, ValueError):
+                    self.values[key] = default
+            elif isinstance(default, int):
+                try:
+                    self.values[key] = int(value)
+                except (TypeError, ValueError):
+                    self.values[key] = default
+            elif isinstance(default, str):
+                # A hand-edited number/object in a string setting otherwise
+                # reaches .strip()/startswith() deep inside a request path.
+                if not isinstance(value, str):
+                    self.values[key] = default
+            elif isinstance(default, list):
+                if not isinstance(value, list):
+                    self.values[key] = list(default)
+        # The only list default is a port allowlist. Normalize it here so a
+        # string or a non-numeric entry cannot reach the HTTP tool's checks.
+        ports = []
+        for value in self.values.get("http_tool_allowed_ports", []):
+            try:
+                port = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= port <= 65535 and port not in ports:
+                ports.append(port)
+        self.values["http_tool_allowed_ports"] = (
+            ports or list(DEFAULTS["http_tool_allowed_ports"]))
+        self.values["temperature"] = max(
+            0.0, min(2.0, float(self.values.get("temperature", 0.2))))
         # The old 120 s body idle limit aborted long thinking/prefill gaps that
         # are normal on queueing gateways. Migrate configs written before the
         # first-token budget existed; an explicit later 120 s choice is kept.
@@ -313,9 +409,107 @@ class Config:
             ("background_max_jobs", 4, 1, 4),
             ("background_max_records", 8, 2, 16),
             ("background_thread_stack_kb", 32, 8, 64),
-            ("web_turn_thread_stack_kb", 32, 8, 64),
+            # Match the web server's 16 KB floor; a 12 KB worker was below
+            # the stack size the HTTP server itself considers safe.
+            ("web_turn_thread_stack_kb", 32, 16, 64),
             # ESP-IDF accepts 2-21 dBm; keep one step below its maximum.
             ("wifi_txpower_dbm", 10, 2, 20),
+            ("web_login_max_ips", 16, 1, 64),
+            ("web_login_fail_limit", 5, 1, 100),
+            ("web_login_lock_ms", 30000, 1000, 3600000),
+            ("web_max_sessions", 8, 1, 64),
+            ("web_session_ttl_s", 43200, 60, 604800),
+            ("web_port", 80, 1, 65535),
+            ("web_request_timeout_s", 30, 1, 120),
+            ("web_body_limit", 32768, 1024, 1048576),
+            ("web_output_limit", 16384, 256, 65536),
+            ("web_history_limit", 200, 1, 2000),
+            ("web_history_chars", 131072, 1024, 1048576),
+            ("web_command_limit", 4096, 64, 65536),
+            ("web_stream_batch_chars", 32, 1, 4096),
+            ("watchdog_ms", 30000, 5000, 300000),
+            ("max_tokens", 32768, 1, 200000),
+            ("truncation_retry_max_tokens", 49152, 1, 200000),
+            ("stream_header_timeout", 300, 1, 3600),
+            ("stream_idle_timeout", 300, 0, 3600),
+            ("stream_event_idle_timeout", 300, 0, 3600),
+            ("stream_first_token_timeout", 600, 0, 3600),
+            ("response_limit", 65536, 1024, 1048576),
+            ("stream_response_limit", 16777216, 1024, 16777216),
+            ("stream_content_limit", 1048576, 1024, 4194304),
+            ("history_messages", 2000, 1, 20000),
+            ("history_chars", 900000, 1024, 2000000),
+            ("conversation_max_chars", 200000, 4096, 900000),
+            ("conversation_max_messages", 400, 4, 1000),
+            ("context_tokens", 200000, 1024, 2000000),
+            ("auto_compact_tokens", 150000, 1024, 2000000),
+            ("compact_keep_messages", 4, 0, 100),
+            ("compact_chunk_limit", 4, 1, 16),
+            ("summary_max_tokens", 2048, 64, 32768),
+            ("summary_char_limit", 8192, 256, 65536),
+            ("summary_input_chars", 120000, 1024, 900000),
+            ("summary_timeout", 300, 1, 3600),
+            ("max_tool_calls", 128, 1, 128),
+            ("max_format_retries", 1, 0, 5),
+            ("api_retries", 3, 0, 10),
+            ("api_retry_base_ms", 1000, 0, 300000),
+            ("api_retry_max_ms", 30000, 0, 300000),
+            ("api_retry_after_max_ms", 300000, 0, 3600000),
+            ("api_retry_jitter_pct", 25, 0, 100),
+            ("tool_output_limit", 4096, 64, 65536),
+            ("tool_args_limit", 2048, 64, 65536),
+            ("skills_in_prompt", 20, 0, 100),
+            ("skill_char_limit", 16384, 256, 65536),
+            ("skill_list_limit", 50, 1, 200),
+            ("workspace_read_limit", 131072, 1024, 1048576),
+            ("workspace_list_limit", 100, 1, 1000),
+            ("search_count", 5, 1, 20),
+            ("search_max_results", 10, 1, 50),
+            ("search_timeout", 60, 1, 300),
+            ("search_response_limit", 65536, 1024, 1048576),
+            ("search_output_limit", 8192, 256, 65536),
+            ("search_answer_limit", 2048, 64, 16384),
+            ("search_native_max_tokens", 1024, 64, 8192),
+            ("search_html_limit", 262144, 1024, 1048576),
+            ("mcp_refresh_s", 600, 0, 86400),
+            ("mcp_refresh_budget_s", 60, 0, 600),
+            ("mcp_prompt_chars", 12000, 1024, 65536),
+            ("mcp_args_limit", 8192, 256, 65536),
+            ("mcp_output_limit", 8192, 256, 65536),
+            ("mcp_response_limit", 262144, 1024, 1048576),
+            ("mcp_tool_limit", 32, 1, 128),
+            ("mcp_max_servers", 8, 1, 32),
+            ("mcp_timeout_s", 60, 1, 300),
+            ("input_limit", 2000, 64, 20000),
+            ("code_limit", 12288, 256, 65536),
+            ("output_limit", 4096, 64, 65536),
+            ("code_timeout_s", 20, 1, 300),
+            ("code_timeout_max_s", 300, 1, 3600),
+            ("max_turns", 64, 1, 128),
+            ("request_timeout", 120, 1, 3600),
+            ("wifi_timeout", 25, 1, 120),
+            ("wifi_maintain_timeout_s", 5, 1, 30),
+            # Used as an upper bound on the initial STA connection. Keep it in
+            # the same range as wifi_timeout so a hand-edited value cannot
+            # lengthen the boot freeze.
+            ("web_boot_timeout_s", 10, 1, 120),
+            ("wifi_lost_grace_ms", 30000, 0, 3600000),
+            ("wifi_reconnect_interval", 60000, 1000, 3600000),
+            ("ap_grace_ms", 300000, 0, 86400000),
+            ("ap_channel", 6, 1, 13),
+            ("ntp_sync_interval_s", 21600, 0, 86400),
+            ("timezone_offset_minutes", 480, -720, 840),
+            ("thinking_print_limit", 8192, 256, 65536),
+            ("http_tool_timeout", 30, 1, 120),
+            ("http_tool_response_limit", 262144, 1024, 1048576),
+            ("http_tool_output_limit", 8192, 256, 65536),
+            ("http_tool_download_limit", 65536, 1, 1048576),
+            ("http_tool_max_redirects", 3, 0, 10),
+            ("http_tool_max_url_chars", 512, 64, 4096),
+            ("http_tool_max_headers", 8, 0, 32),
+            ("http_tool_header_chars", 512, 16, 4096),
+            ("schedule_max_tasks", 8, 1, 64),
+            ("schedule_min_interval_s", 30, 1, 86400),
         ):
             try:
                 value = int(self.values.get(name, default))
@@ -323,10 +517,15 @@ class Config:
                 value = default
             self.values[name] = max(minimum, min(maximum, value))
         self.secrets = dict(SECRET_DEFAULTS)
-        self.secrets.update(read_json(self.secrets_path, {}))
+        stored_secrets, _ = self._load_json_file("secrets.json")
+        self.secrets.update(stored_secrets)
         # The old DeepSeek Search key has no consumer anymore. Remove it from
         # memory and rewrite the files once so it does not linger on disk.
         if self.secrets.pop("search_api_key", None) is not None:
+            legacy_config = True
+        if self.recovered:
+            # secrets.json is loaded after the first check above. Re-test here
+            # so a corrupt secrets file also writes clean default files.
             legacy_config = True
         if legacy_config:
             try:
@@ -335,10 +534,35 @@ class Config:
             except Exception:
                 pass
 
+    def _load_json_file(self, name):
+        """Read one JSON object, quarantining a corrupt file.
+
+        A truncated or hand-edited config.json/secrets.json must not prevent
+        the harness from starting. The bad file is moved to ``<name>.bad``
+        for manual recovery and defaults are used for this boot.
+        """
+        path = join_path(self.root, name)
+        try:
+            data = read_json(path, {})
+        except ConfigError:
+            data = None
+        if isinstance(data, dict):
+            return data, False
+        bad = path + ".bad"
+        try:
+            remove_file(bad)
+            os.rename(path, bad)
+        except OSError:
+            return {}, False
+        self.recovered.append((name, bad))
+        return {}, True
+
     def get(self, name, default=None):
         return self.values.get(name, default)
 
     def set(self, name, value, save=True):
+        if name == "tls_verify":
+            value = value is not False
         self.values[name] = value
         if save:
             self.save()
@@ -408,15 +632,21 @@ class Config:
             missing.append("model")
         if not self.secret("api_key"):
             missing.append("api_key")
-        if self.get("tls_verify") and not self.get("ca_file"):
+        verify = self.get("tls_verify") is not False
+        if verify and not self.get("ca_file"):
             missing.append("ca_file")
         if missing:
             raise ConfigError("Missing model settings: %s (use /model)" % ", ".join(missing))
-        if self.get("tls_verify"):
+        if verify:
+            ca_file = str(self.get("ca_file") or "")
+            if ca_file.startswith("/workspace/"):
+                raise ConfigError(
+                    "CA file must not be under /workspace; use /ca.pem or "
+                    "another system path")
             try:
-                os.stat(self.get("ca_file"))
+                os.stat(ca_file)
             except OSError:
-                raise ConfigError("CA file is missing: %s (use /ca)" % self.get("ca_file"))
+                raise ConfigError("CA file is missing: %s (use /ca)" % ca_file)
 
     def validate_wifi(self):
         if not self.secret("wifi_ssid"):
@@ -457,6 +687,8 @@ class ConfigDraft:
         return self.values.get(name, default)
 
     def set(self, name, value, save=True):
+        if name == "tls_verify":
+            value = value is not False
         self.values[name] = value
 
     def secret(self, name, default=""):

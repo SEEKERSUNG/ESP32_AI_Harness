@@ -288,11 +288,57 @@ class ContextBudgetTests(unittest.TestCase):
             "    # break is only in this comment\n"
         ))
 
+    def test_auto_source_guard_ignores_inner_loop_exits(self):
+        self.assertFalse(auto_source_is_safe(
+            "while True:\n"
+            "    for i in range(3):\n"
+            "        break\n"
+        ))
+        self.assertFalse(auto_source_is_safe(
+            "while True:\n"
+            "    for i in range(3): break\n"
+        ))
+        self.assertFalse(auto_source_is_safe(
+            "while True:\n"
+            "    def f():\n"
+            "        return 1\n"
+        ))
+        self.assertTrue(auto_source_is_safe(
+            "while True:\n"
+            "    if ready:\n"
+            "        break\n"
+        ))
+        # An inner-loop break does not exit the outer while, so this is still
+        # an obvious infinite loop.
+        self.assertFalse(auto_source_is_safe(
+            "while True:\n"
+            "    for i in range(3):\n"
+            "        if ready: break\n"
+        ))
+        self.assertTrue(auto_source_is_safe(
+            "while True:\n"
+            "    while True:\n"
+            "        return 1\n"
+        ))
+
+    def test_background_result_dedup_scans_whole_bounded_history(self):
+        agent = Agent(DummyConfig(), FakeLLM(), DummyBoard())
+        agent.history = [
+            {"role": "assistant", "content": "filler %d" % index}
+            for index in range(12)
+        ]
+        agent.history[0]["content"] = "Local background (job=7)"
+        self.assertTrue(agent.has_background_result(7))
+        self.assertFalse(agent.has_background_result(8))
+
     def test_token_estimator_handles_ascii_and_chinese(self):
         self.assertEqual(1, estimate_tokens("abcd"))
         self.assertEqual(2, estimate_tokens("你好"))
-        self.assertEqual(3, estimate_tokens("abcd你好"))
+        # Conservative upper bound: mixed text may overestimate slightly.
+        self.assertEqual(5, estimate_tokens("abcd你好"))
         self.assertEqual(1, estimate_tokens("é"))
+        self.assertEqual(4, estimate_tokens("éééé"))
+        self.assertEqual(4, estimate_tokens("абвг"))
         self.assertEqual(1, estimate_tokens("😀"))
 
     def test_history_trimming_uses_token_budget(self):
@@ -1824,6 +1870,62 @@ class AgentTests(unittest.TestCase):
             for message in llm.calls[-1]
         ))
 
+    def test_ask_tool_in_unattended_turn_continues_without_pending_question(self):
+        ask_response = (
+            "```tool\n"
+            '{"name":"__ask","args":{"question":"Which one?",'
+            '"header":"Choice","options":["A","B"]}}\n'
+            "```"
+        )
+        llm = FakeLLM(ask_response, "Done")
+        agent = Agent(DummyConfig(stream=False), llm, DummyBoard())
+        agent.unattended = True
+        explanation, has_code = agent.ask("Choose an approach")
+        self.assertEqual("Done", explanation)
+        self.assertFalse(has_code)
+        self.assertIsNone(agent.pending_question)
+        self.assertIn("Unattended turn", llm.calls[-1][-1]["content"])
+
+    def test_hand_written_question_in_unattended_turn_is_not_pending(self):
+        response = (
+            "--- question for you: 屏幕画面 ---\n"
+            "屏幕中央的彩色图案细节如何？\n"
+            "  1. 清晰\n"
+            "  2. 偏色\n"
+            "Reply with a number, an option label, or your own answer."
+        )
+        agent = Agent(
+            DummyConfig(stream=False), FakeLLM(response), DummyBoard())
+        agent.unattended = True
+        explanation, has_code = agent.ask("what did you see?")
+        self.assertFalse(has_code)
+        self.assertIsNone(agent.pending_question)
+        self.assertIn("屏幕中央", explanation)
+
+    def test_ask_user_unattended_returns_non_end_turn(self):
+        agent = Agent(DummyConfig(stream=False), FakeLLM(), DummyBoard())
+        agent.unattended = True
+        result = agent._ask_user({
+            "question": "Pick one",
+            "options": ["A", "B"],
+        })
+        self.assertTrue(result.ok)
+        self.assertFalse(result.end_turn)
+        self.assertIsNone(agent.pending_question)
+        self.assertIn("Unattended turn", result.output)
+
+    def test_unattended_ask_is_bounded(self):
+        agent = Agent(DummyConfig(stream=False), FakeLLM(), DummyBoard())
+        agent.unattended = True
+        for _ in range(3):
+            result = agent._ask_user({
+                "question": "Pick one", "options": ["A", "B"]})
+            self.assertTrue(result.ok)
+        result = agent._ask_user({
+            "question": "Pick one", "options": ["A", "B"]})
+        self.assertFalse(result.ok)
+        self.assertIn("three questions", result.error)
+
     def test_ask_tool_rejects_empty_question_and_continues(self):
         bad = (
             "```tool\n"
@@ -1956,6 +2058,36 @@ class AgentTests(unittest.TestCase):
         result = no_runner._run_background_tool({"action": "status"})
         self.assertFalse(result.ok)
         self.assertIn("unavailable", result.error)
+
+    def test_background_tool_status_reports_stop_fields(self):
+        class Runner:
+            def background_view(self, job_id=None):
+                return {
+                    "id": 5, "phase": "delivered", "task": "draw dashboard",
+                    "note": "dashboard", "elapsed_ms": 1234, "timeout_s": 0,
+                    "source_chars": 20, "driver": "agent",
+                    "stop_requested": False, "stopped_by_request": True,
+                    "stop_reason": "requested by model",
+                    "result": {
+                        "ok": False, "timed_out": False, "cancelled": True,
+                        "output": "", "error": "ExecutionCancelled",
+                        "elapsed_ms": 1234,
+                    },
+                    "error": "",
+                }
+
+        runner = Runner()
+        executor = Executor(DummyBoard())
+        executor.main_runner = runner
+        agent = Agent(
+            DummyConfig(), FakeLLM(), DummyBoard(), executor=executor)
+        result = agent._run_background_tool({"action": "status", "id": 5})
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("phase: delivered", result.output)
+        self.assertIn("stop_requested: False", result.output)
+        self.assertIn("stopped_by_request: True", result.output)
+        self.assertIn("stop_reason: requested by model", result.output)
+        self.assertIn("result: cancelled", result.output)
 
     def test_background_tool_stop_discard_drops_result(self):
         class Runner:

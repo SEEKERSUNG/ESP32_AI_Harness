@@ -388,6 +388,23 @@ class MCPManagerTests(unittest.TestCase):
         self.assertIn("cancelled", result.error)
         self.assertEqual(3, len(http.calls))
 
+    def test_disabled_server_is_not_used_by_read_or_prompt(self):
+        self.store.save([server(enabled=False)])
+        manager = MCPManager(self.config, FakeHttp([]), self.store)
+        with self.assertRaises(MCPError):
+            manager.read_resource("demo", "file:///a")
+        with self.assertRaises(MCPError):
+            manager.get_prompt("demo", "hello")
+        self.assertEqual([], manager.http.calls)
+
+    def test_globally_disabled_mcp_rejects_read_and_prompt(self):
+        config = DummyConfig(mcp_file="/mcp.json", mcp_enabled=False)
+        manager = MCPManager(config, FakeHttp([]), self.store)
+        with self.assertRaises(MCPError):
+            manager.read_resource("demo", "file:///a")
+        with self.assertRaises(MCPError):
+            manager.get_prompt("demo", "hello")
+
     def test_unknown_tool_is_reported(self):
         http = FakeHttp(init_sequence())
         manager = MCPManager(self.config, http, self.store)

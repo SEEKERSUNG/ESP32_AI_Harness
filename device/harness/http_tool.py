@@ -88,6 +88,11 @@ def is_public_ipv4(host):
         return False
     if a == 192 and b == 88 and c == 99:
         return False
+    # IETF/AS112 special-purpose ranges that are not useful public targets.
+    if a == 192 and ((b == 31 and c == 196)
+                     or (b == 52 and c == 193)
+                     or (b == 175 and c == 48)):
+        return False
     if a == 203 and b == 0 and c == 113:
         return False
     if a >= 224:
@@ -150,7 +155,13 @@ def validate_target(url, config):
         raise HttpToolError("URL exceeds %s characters" % max_url)
     if "#" in url:
         url = url.split("#", 1)[0]
-    authority = url.split("://", 1)[-1].split("/", 1)[0]
+    rest = url.split("://", 1)[-1]
+    cut = len(rest)
+    for separator in ("/", "?", "#"):
+        index = rest.find(separator)
+        if index >= 0 and index < cut:
+            cut = index
+    authority = rest[:cut]
     if "@" in authority:
         raise HttpToolError("URLs with embedded credentials are not supported")
     try:
@@ -264,7 +275,8 @@ def _header(response, name, default=""):
         return default
 
 
-def fetch(http, config, url, method="GET", headers=None, timeout=None):
+def fetch(http, config, url, method="GET", headers=None, timeout=None,
+          max_response=None):
     if http is None:
         raise HttpToolError("HTTP client is unavailable")
     max_redirects = _int_config(config, "http_tool_max_redirects", 3, 0, 10)
@@ -278,9 +290,10 @@ def fetch(http, config, url, method="GET", headers=None, timeout=None):
             request_timeout = min(request_timeout, max(1, int(timeout)))
         except (TypeError, ValueError):
             pass
-    max_response = _int_config(
-        config, "http_tool_response_limit", 262144, 1024, 1048576
-    )
+    if max_response is None:
+        max_response = _int_config(
+            config, "http_tool_response_limit", 262144, 1024, 1048576
+        )
     request_headers = headers or {}
     while True:
         scheme, host, port, _, address = validate_target(current, config)
@@ -421,8 +434,14 @@ class HttpTool:
             return HttpToolResult(
                 False, "", "Workspace is unavailable", _elapsed(started)
             )
+        limit = _int_config(
+            self.config, "http_tool_download_limit", 65536, 1, 1048576
+        )
+        # Read at most the download limit. Using the larger text-response
+        # limit here received a 64K-256K file in full and then rejected it.
         final_url, response = fetch(
-            self.http, self.config, url, "GET", headers, args.get("timeout")
+            self.http, self.config, url, "GET", headers, args.get("timeout"),
+            max_response=limit,
         )
         body = response.body or b""
         content_type = _header(response, "content-type", "")
@@ -433,9 +452,6 @@ class HttpTool:
                 "HTTP %s: %s" % (response.status, snippet),
                 _elapsed(started),
             )
-        limit = _int_config(
-            self.config, "http_tool_download_limit", 65536, 1, 1048576
-        )
         if len(body) > limit:
             return HttpToolResult(
                 False, "",

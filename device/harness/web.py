@@ -11,6 +11,8 @@ try:
 except ImportError:
     _thread = None
 
+from .threads import start_thread
+
 
 STATUS_TEXT = {
     200: "OK", 201: "Created", 204: "No Content", 302: "Found",
@@ -355,11 +357,13 @@ class WebServer:
         self.server = None
         self.alive = False
         self.running = False
+        self.stack_kb = 0
         self.error = ""
 
     def start(self):
         if _thread is None:
             self.error = "_thread is unavailable"
+            self.stack_kb = 0
             return False
         if self.alive:
             if self.running and self.server is not None:
@@ -384,17 +388,18 @@ class WebServer:
             self.running = True
             self.alive = True
             self.error = ""
-            try:
-                if hasattr(_thread, "stack_size"):
-                    _thread.stack_size(32 * 1024)
-            except Exception:
-                pass
-            _thread.start_new_thread(self._serve, ())
+            # _thread.stack_size is process-wide. The shared starter takes
+            # THREAD_LOCK and retries with smaller stacks if the ESP-IDF
+            # internal heap cannot allocate 32 KB for this thread. Keep the
+            # floor at 16 KB: the HTTP server parses headers and may format
+            # error tracebacks, so the background-job 8 KB ladder is too low.
+            self.stack_kb = start_thread(self._serve, (32, 24, 16))
             return True
         except Exception as exc:
             self.error = str(exc)
             self.alive = False
             self.running = False
+            self.stack_kb = 0
             if self.server is not None:
                 try:
                     self.server.close()
@@ -421,6 +426,8 @@ class WebServer:
                 time.sleep_ms(20)
             else:
                 time.sleep(0.02)
+        if not self.alive:
+            self.stack_kb = 0
         return not self.alive
 
     def _tick(self):

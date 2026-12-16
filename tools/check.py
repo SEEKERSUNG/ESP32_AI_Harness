@@ -22,13 +22,21 @@ QUICK_TESTS = (
     "tests.test_conversation",
     "tests.test_config",
     "tests.test_console_ui",
+    "tests.test_deploy",
     "tests.test_executor",
     "tests.test_http_client",
     "tests.test_http_tool",
     "tests.test_llm",
     "tests.test_llm_anthropic",
+    "tests.test_mcp",
+    "tests.test_ports",
+    "tests.test_schedule",
+    "tests.test_serial_console",
     "tests.test_web_app",
+    "tests.test_web_auth",
+    "tests.test_web_http",
     "tests.test_web_ui",
+    "tests.test_workspace",
 )
 
 

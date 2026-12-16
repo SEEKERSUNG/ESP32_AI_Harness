@@ -31,7 +31,7 @@ from .webui import APP_CSS, APP_JS, INDEX_HTML
 # The web file manager can browse the whole MicroPython VFS, but only
 # /workspace is user data. Everything else is system firmware, configuration
 # or harness state and must stay read-only from this interface.
-FILE_SENSITIVE_PATHS = ("/secrets.json", "/mcp.json")
+FILE_SENSITIVE_NAMES = ("secrets.json", "mcp.json")
 FILE_PROTECTED_PATHS = ("/workspace", "/workspace/tmp")
 FILE_LIST_LIMIT = 200
 # One whole workspace file in UTF-8 can be up to four bytes per character.
@@ -615,6 +615,10 @@ class WebApp:
                 "omitted_messages": usage.get("omitted_messages", 0),
             },
             "pending": pending,
+            "pending_block": (
+                self.app.pending_block_reason()
+                if getattr(self.app, "pending_block_reason", None) is not None
+                else ""),
             "question": getattr(agent, "pending_question", None),
             "background": self.app.background_view(),
             "backgrounds": self.app.background_views(result_limit=4096),
@@ -686,6 +690,8 @@ class WebApp:
                 else self.app.is_busy()
             ),
             "busy_source": self.app.busy_source,
+            "web_stack_kb": int(
+                getattr(getattr(self.app, "web", None), "stack_kb", 0) or 0),
             "config_pending": bool(
                 getattr(self.app, "pending_config", None) is not None),
         }
@@ -908,16 +914,21 @@ class WebApp:
                 if req.method == "GET":
                     writer.send_json(200, self._mcp_view())
                 else:
-                    self._update_mcp(req, writer)
+                    # merge/reload can fetch remote metadata; keep the accept
+                    # loop free for status and stop requests.
+                    self._detach_json(
+                        writer, lambda: self._update_mcp(req, writer))
                 return
             if path == "/api/mcp/refresh" and req.method == "POST":
-                self._refresh_mcp(writer)
+                self._detach_json(
+                    writer, lambda: self._refresh_mcp(writer))
                 return
             if path == "/api/auto" and req.method == "POST":
                 self._update_auto(req, writer)
                 return
             if path == "/api/rewind" and req.method == "POST":
-                self._rewind(req, writer)
+                # Rewind can rewrite the full conversation base snapshot.
+                self._detach_json(writer, lambda: self._rewind(req, writer))
                 return
             if path == "/api/stop" and req.method == "POST":
                 self._stop_turn(req, writer)
@@ -984,7 +995,8 @@ class WebApp:
                 self._wifi(req, writer)
                 return
             if path == "/api/test" and req.method == "POST":
-                self._test(req, writer)
+                # A model API test can take as long as a normal request.
+                self._detach_json(writer, lambda: self._test(req, writer))
                 return
             if path == "/api/factory-reset" and req.method == "POST":
                 self._factory_reset(req, writer)
@@ -999,14 +1011,36 @@ class WebApp:
         password = body.get("password", "")
         if not isinstance(password, str):
             raise _error("Password must be text", 400, "invalid")
-        token = self.auth.login(password, req.peer_ip)
-        status = self._status()
-        writer.send_json(200, {
-            "ok": True, "setup_required": False,
-            "mode": status.get("mode", "off"),
-            "ip": status.get("sta_ip", ""),
-            "version": __version__,
-        }, extra=[("Set-Cookie", self._cookie(token))])
+        lock = getattr(self.auth, "login_lock", None)
+        if lock is not None and not lock.acquire(False):
+            raise _error(
+                "A login attempt is already in progress", 429, "rate_limited")
+
+        def run():
+            try:
+                token = self.auth.login(password, req.peer_ip)
+                status = self._status()
+                writer.send_json(200, {
+                    "ok": True, "setup_required": False,
+                    "mode": status.get("mode", "off"),
+                    "ip": status.get("sta_ip", ""),
+                    "version": __version__,
+                }, extra=[("Set-Cookie", self._cookie(token))])
+            finally:
+                if lock is not None:
+                    try:
+                        lock.release()
+                    except Exception:
+                        pass
+
+        started = self._detach_json(writer, run)
+        # _detach() returns False only when the worker could not be started;
+        # in that case run() never executed and still owns the lock.
+        if started is False and lock is not None:
+            try:
+                lock.release()
+            except Exception:
+                pass
 
     def _setup(self, req, writer):
         if self.auth.configured():
@@ -1061,6 +1095,13 @@ class WebApp:
             except Exception:
                 self.app.config.values = values
                 self.app.config.secrets = secrets
+                try:
+                    # save_all() may already have written one or both files
+                    # before a later step (reload_llm) failed; restore disk
+                    # as well as RAM so setup is atomic.
+                    self.app.config.save_all()
+                except Exception:
+                    pass
                 raise
             token = self.auth.password_saved()
             if ssid:
@@ -1140,8 +1181,12 @@ class WebApp:
                     if key == "ntp_server" and not value:
                         raise _error("ntp_server cannot be empty", 400, "invalid")
                     if key == "ca_file" and value:
-                        if not value.startswith("/") or not value.endswith(".pem") or ".." in value:
-                            raise _error("CA path must be an absolute .pem path", 400, "invalid")
+                        if (not value.startswith("/") or not value.endswith(".pem")
+                                or ".." in value
+                                or value.startswith("/workspace/")):
+                            raise _error(
+                                "CA path must be an absolute .pem path outside "
+                                "/workspace", 400, "invalid")
                     if key in ("base_url", "model", "ca_file"):
                         draft.model_changed = True
                     draft.set(key, value, save=False)
@@ -1173,8 +1218,11 @@ class WebApp:
                         value = float(body[key]) if key == "temperature" else int(body[key])
                     except (TypeError, ValueError):
                         raise _error("Invalid %s" % key, 400, "invalid")
-                    if value < 0 or (key == "max_tokens" and value < 1):
-                        raise _error("Invalid %s" % key, 400, "invalid")
+                    if key == "temperature" and (value < 0 or value > 2):
+                        raise _error("Invalid temperature", 400, "invalid")
+                    if key == "max_tokens" and (
+                            value < 1 or value > 200000):
+                        raise _error("Invalid max_tokens", 400, "invalid")
                     draft.set(key, value, save=False)
             if "context_tokens" in body or "auto_compact_tokens" in body:
                 try:
@@ -1346,7 +1394,8 @@ class WebApp:
                 or "-----END CERTIFICATE-----" not in pem):
             raise _error("Invalid PEM certificate", 400, "invalid")
         ca_file = self.app.config.get("ca_file", "/ca.pem")
-        if not ca_file.startswith("/") or not ca_file.endswith(".pem") or ".." in ca_file:
+        if (not ca_file.startswith("/") or not ca_file.endswith(".pem")
+                or ".." in ca_file or ca_file.startswith("/workspace/")):
             raise _error("Unsafe CA path", 400, "invalid")
         if not self.app.begin_operation("web-ca"):
             raise _error("Device is busy", 409, "busy")
@@ -1365,10 +1414,17 @@ class WebApp:
             raise _error("Auto mode requires confirm=true", 400, "invalid")
         if not self.app.begin_operation("web-auto"):
             raise _error("Device is busy", 409, "busy")
+        old_run = self.app.config.get("auto_run", False)
+        old_feedback = self.app.config.get("auto_feedback", True)
         try:
             self.app.config.set("auto_run", run, save=False)
             self.app.config.set("auto_feedback", feedback, save=False)
-            self.app.config.save()
+            try:
+                self.app.config.save()
+            except Exception:
+                self.app.config.set("auto_run", old_run, save=False)
+                self.app.config.set("auto_feedback", old_feedback, save=False)
+                raise
             writer.send_json(200, {
                 "ok": True, "auto_run": run,
                 "auto_feedback": feedback,
@@ -1573,6 +1629,36 @@ class WebApp:
             return "web-run"
         return "web-command"
 
+    @staticmethod
+    def _command_is_long(line):
+        """True for commands that may block the HTTP accept thread.
+
+        Model turns, generated-code runs, network tests/fetches and MCP
+        refreshes must run on a detached worker; status/stop keep being served
+        by the accept loop. Short local commands stay synchronous.
+        """
+        parts = line.split()
+        command = parts[0].lower() if parts else ""
+        args = [part.lower() for part in parts[1:]]
+        if command in ("/test", "/search", "/http", "/run", "/continue",
+                       "/undo", "/rewind"):
+            return True
+        if command == "/workspace" and args and args[0] == "run":
+            return True
+        if command == "/mcp":
+            return bool(args) and args[0] not in ("list", "status")
+        return False
+
+    @staticmethod
+    def _command_is_turn(line):
+        """True for commands that own a conversation/code-execution turn."""
+        parts = line.split()
+        command = parts[0].lower() if parts else ""
+        args = [part.lower() for part in parts[1:]]
+        if command in ("/run", "/continue"):
+            return True
+        return command == "/workspace" and bool(args) and args[0] == "run"
+
     def _command(self, req, writer):
         body = self._json(req)
         line = str(body.get("line", "")).strip()
@@ -1596,6 +1682,16 @@ class WebApp:
             self._detach(
                 writer,
                 lambda: self._compact_worker(
+                    line, writer, confirm,
+                    int(self.app.config.get("web_output_limit", 16384))))
+            return
+        if self._command_is_long(line):
+            # /continue, /run, /test, /search, /http and workspace/MCP
+            # operations can block for seconds to minutes. Keep the accept
+            # loop free so /api/stop and status polling remain reachable.
+            self._detach(
+                writer,
+                lambda: self._command_worker(
                     line, writer, confirm,
                     int(self.app.config.get("web_output_limit", 16384))))
             return
@@ -1670,9 +1766,67 @@ class WebApp:
                     "truncated": sink.closed})
             finally:
                 self.app.ui.unbind()
+        except BaseException as exc:
+            self._send_turn_error(writer, exc)
         finally:
             if acquired:
                 self.app.end_operation()
+
+    def _command_worker(self, line, writer, confirm, output_limit):
+        """Run a long /api/command outside the HTTP accept thread."""
+        sink = CommandCaptureSink(output_limit, confirmed=confirm)
+        acquired = False
+        try:
+            source = self._command_operation_source(line)
+            if not self.app.begin_operation(
+                    source, turn=self._command_is_turn(line)):
+                self._send_turn_error(
+                    writer, WebError("Device is busy", 409, "busy"))
+                return
+            acquired = True
+            self.app.ui.bind(sink)
+            try:
+                try:
+                    self.app.command(line)
+                except WebCommandConfirm as exc:
+                    writer.send_json(400, {
+                        "ok": False, "error": str(exc), "code": "confirm",
+                        "output": sink.getvalue()})
+                    return
+                except WebCommandInteractive as exc:
+                    writer.send_json(400, {
+                        "ok": False, "error": str(exc), "code": "interactive",
+                        "output": sink.getvalue()})
+                    return
+                except Exception as exc:
+                    writer.send_json(200, {
+                        "ok": False, "error": str(exc),
+                        "output": sink.getvalue()})
+                    return
+                writer.send_json(200, {
+                    "ok": True, "output": sink.getvalue(),
+                    "truncated": sink.closed})
+            finally:
+                self.app.ui.unbind()
+        except BaseException as exc:
+            self._send_turn_error(writer, exc)
+        finally:
+            if acquired:
+                self.app.end_operation()
+
+    def _detach_json(self, writer, work):
+        """Detach a JSON handler and convert WebError to a JSON response."""
+        def run():
+            try:
+                work()
+            except WebAuthError as exc:
+                self._send_turn_error(writer, exc)
+            except WebError as exc:
+                self._send_turn_error(writer, exc)
+            except BaseException as exc:
+                self._send_turn_error(
+                    writer, WebError(str(exc), 500, "internal"))
+        return self._detach(writer, run)
 
     def _wifi(self, req, writer):
         body = self._json(req)
@@ -1778,14 +1932,13 @@ class WebApp:
                     "confirm to continue" % ids,
                     409, "background_confirm")
             try:
-                self.app.discard_all_backgrounds(record=False)
                 if "index" in body:
                     index = body["index"]
                     if (not isinstance(index, int)
                             or isinstance(index, bool)):
                         raise _error(
                             "index must be an integer", 400, "invalid")
-                    removed = agent.rewind_to(index)
+                    removed = self._rewind_on_main(agent, index)
                 else:
                     count = body.get("count", 1)
                     if (not isinstance(count, int)
@@ -1794,7 +1947,11 @@ class WebApp:
                             "count must be a positive integer",
                             400, "invalid")
                     index = agent.find_user_index(count)
-                    removed = agent.rewind_to(index)
+                    removed = self._rewind_on_main(agent, index)
+                # Discard ready results only after the context actually
+                # shrank. A rejected index or rewind_to() error must not
+                # destroy those results while leaving history unchanged.
+                self.app.discard_all_backgrounds(record=False)
             except AgentError as exc:
                 raise _error(str(exc), 409, "rewind")
             writer.send_json(200, {
@@ -1803,6 +1960,21 @@ class WebApp:
             })
         finally:
             self.app.end_operation()
+
+    def _rewind_on_main(self, agent, index):
+        """Persist the rewind on the main thread.
+
+        The base snapshot rewrite can take tens of seconds at the upper
+        conversation size. Running it on the detached rewind worker would
+        make ConversationStore's per-chunk feed a no-op; the serial main
+        thread is the only thread allowed to feed the watchdog and owns the
+        feed callback used by the JSON writer.
+        """
+        runner = getattr(self.app, "run_on_main", None)
+        rewind = lambda: agent.rewind_to(index)
+        if runner is None:
+            return rewind()
+        return runner(rewind)
 
     def _stop_turn(self, req, writer):
         """Ask a main-thread turn (serial/AUTO/schedule) to stop.
@@ -2075,9 +2247,19 @@ class WebApp:
     @staticmethod
     def _file_secret(path):
         # FAT/FATFS lookups are case-insensitive, so compare the normalized
-        # path in lower case as well.
+        # path in lower case as well. Match root-level names and their
+        # suffixes (for example secrets.json.tmp), because an interrupted
+        # atomic write must not expose the same secrets through a temp file.
         lowered = path.lower()
-        return lowered in FILE_SENSITIVE_PATHS
+        if not lowered.startswith("/"):
+            return False
+        name = lowered[1:]
+        if "/" in name:
+            return False
+        for sensitive in FILE_SENSITIVE_NAMES:
+            if name == sensitive or name.startswith(sensitive + "."):
+                return True
+        return False
 
     @staticmethod
     def _file_mutable(path):
@@ -2180,8 +2362,13 @@ class WebApp:
         state = self._file_state(path)
         if state["kind"] == "dir":
             raise _error("Cannot read a directory", 400, "files")
-        text = self._read_file_text(path)
         limit = self._file_edit_limit()
+        if state["size"] > limit:
+            # Check the stat size before read_text(); otherwise a large
+            # conversation snapshot or workspace file is allocated in full
+            # only to be cut to the editor limit.
+            raise _error("File is too large to edit", 413, "files")
+        text = self._read_file_text(path)
         truncated = len(text) > limit
         writer.send_json(200, {
             "ok": True,
@@ -2388,22 +2575,37 @@ class WebApp:
                     writer.close()
                 except Exception:
                     pass
-            return
+            return True
         try:
             starter(work, writer)
-        except Exception:
+            return True
+        except Exception as exc:
             writer.detached = False
-            raise
+            self._send_turn_error(
+                writer,
+                WebError(
+                    "The device could not start a turn thread (%s); retry "
+                    "when memory is available." % exc,
+                    503,
+                    "thread",
+                ),
+            )
+            return False
 
     @staticmethod
     def _send_turn_error(writer, exc):
+        if getattr(writer, "headers_sent", False) or getattr(
+                writer, "closed", False):
+            return
         status = getattr(exc, "status", 503)
         code = getattr(exc, "code", "internal")
         message = str(exc) or "Internal error"
+        retry = getattr(exc, "retry_after", None)
+        extra = [("Retry-After", str(retry))] if retry else None
         try:
             writer.send_json(status, {
                 "ok": False, "error": message, "code": code,
-            })
+            }, extra=extra)
         except Exception:
             pass
 

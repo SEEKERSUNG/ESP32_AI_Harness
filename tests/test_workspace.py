@@ -183,6 +183,48 @@ class WorkspaceTests(unittest.TestCase):
             workspace.clean_tmp()
             self.assertEqual([], workspace.list("tmp"))
 
+    def test_paths_match_the_web_file_manager(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            # Non-ASCII, spaces and more than four levels are valid on the
+            # device and visible in the web file manager; the tool must read
+            # and manage the same files.
+            workspace.write("tmp/中文 名字.txt", "ok")
+            self.assertEqual(
+                "ok", workspace.read("tmp/中文 名字.txt")["text"])
+            workspace.write("a/b/c/d/e/f.txt", "deep")
+            self.assertEqual(
+                "deep", workspace.read("a/b/c/d/e/f.txt")["text"])
+            with self.assertRaises(WorkspaceError):
+                workspace.write("bad\x01name.txt", "x")
+
+    def test_tmp_container_cannot_be_removed(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("tmp/x.txt", "x")
+            with self.assertRaises(WorkspaceError):
+                workspace.remove("tmp")
+            with self.assertRaises(WorkspaceError):
+                workspace.remove("/workspace/tmp")
+            workspace.remove("tmp/x.txt")
+            self.assertEqual([], workspace.list("tmp"))
+
+    def test_read_pages_utf8_and_normalizes_newlines(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            content = "ab\r\n你好\r\ncd"
+            path = os.path.join(root, "workspace", "utf8.txt")
+            with open(path, "wb") as handle:
+                handle.write(content.encode("utf-8"))
+            page = workspace.read("utf8.txt", offset=2, limit=4)
+            self.assertEqual("\n你好\n", page["text"])
+            self.assertEqual(len("ab\n你好\ncd"), page["chars"])
+            self.assertEqual(6, page["next_offset"])
+            self.assertTrue(page["truncated"])
+            full = workspace.read("utf8.txt", limit=100)
+            self.assertEqual("ab\n你好\ncd", full["text"])
+            self.assertFalse(full["truncated"])
+
     def test_default_read_and_list_limits_remain_transport_bounds(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Workspace(root, DummyConfig(), clean_tmp=False)
@@ -286,6 +328,17 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(1024 * 1024, result["scan_limit"])
             self.assertEqual(0, result["matches"])
 
+    def test_find_first_file_respects_the_byte_budget(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("big.txt", "x" * 200 + "needle")
+            with mock.patch("harness.workspace.FIND_SCAN_BYTES", 16):
+                result = workspace.find("needle")
+            self.assertTrue(result["scan_truncated"])
+            self.assertEqual(1, result["files"])
+            self.assertEqual(16, result["scan_bytes"])
+            self.assertEqual(0, result["matches"])
+
     def test_find_regex_scan_is_bounded(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Workspace(root, DummyConfig(), clean_tmp=False)
@@ -328,6 +381,10 @@ class WorkspaceTests(unittest.TestCase):
             # \S must stay uppercase when the pattern is lowercased.
             self.assertEqual(
                 2, workspace.find(r"\S+", regex=True, path="b.txt")["matches"])
+            # A line with several regex matches counts once, matching the
+            # device fallback path that has no search(pos) support.
+            workspace.write("c.txt", "aaa\naaa\n")
+            self.assertEqual(2, workspace.find("aa", regex=True)["matches"])
             with self.assertRaises(WorkspaceError):
                 workspace.find("(", regex=True)
 

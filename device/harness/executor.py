@@ -410,6 +410,42 @@ def _micropython_imports(source, index):
     return names
 
 
+def _module_import_aliases(source, index):
+    """Return aliases from ``import micropython as X`` at ``index``.
+
+    ``@mp.viper`` is equivalent to ``@micropython.viper`` but was not
+    recognized, so the scanner injected ``__h_tick`` into a viper function and
+    the compiler raised ViperTypeError.
+    """
+    end = index + 6
+    length = len(source)
+    while end < length and source[end] not in "\n;":
+        end += 1
+    text = source[index + 6:end]
+    comment = text.find("#")
+    if comment >= 0:
+        text = text[:comment]
+    aliases = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part.startswith("micropython"):
+            continue
+        rest = part[len("micropython"):].strip()
+        if not rest.startswith("as "):
+            continue
+        alias = rest[3:].strip()
+        if not alias or "0" <= alias[0] <= "9":
+            continue
+        valid = True
+        for char in alias:
+            if not _is_identifier_char(char):
+                valid = False
+                break
+        if valid:
+            aliases.append(alias)
+    return aliases
+
+
 def _viper_block_end(source, index, names):
     """Return the end of a @micropython.viper/native decorated function.
 
@@ -481,6 +517,17 @@ def _source_mentions_viper(source):
                     or not _is_identifier_char(lowered[cursor])):
                 return True
             start = lowered.find(marker, cursor)
+    probe = 0
+    while True:
+        probe = source.find("import", probe)
+        if probe < 0:
+            break
+        if _line_starts_blank(source, probe):
+            for alias in _module_import_aliases(source, probe):
+                for kind in ("viper", "native"):
+                    if ("@%s.%s" % (alias.lower(), kind)) in lowered:
+                        return True
+        probe += 6
     return False
 
 
@@ -799,6 +846,14 @@ def instrument_source(source):
             imported = _micropython_imports(source, index)
             if imported:
                 for name in imported:
+                    if name not in viper_names:
+                        viper_names.append(name)
+        if (char == "i"
+                and source.startswith("import", index)
+                and _line_starts_blank(source, index)):
+            for alias in _module_import_aliases(source, index):
+                for suffix in (".viper", ".native"):
+                    name = alias + suffix
                     if name not in viper_names:
                         viper_names.append(name)
         if char == "@" and _line_starts_blank(source, index):
@@ -1213,6 +1268,22 @@ class Executor:
             def clock_diff(left, right):
                 return left - right
 
+        # Sub-millisecond sleeps need a finer clock; ticks_ms alone would
+        # round a 500 us delay up to 1 ms and a 1500 us delay down to 1 ms.
+        if (hasattr(real_time, "ticks_us")
+                and hasattr(real_time, "ticks_diff")):
+            micro_now = real_time.ticks_us
+            micro_diff = real_time.ticks_diff
+        elif hasattr(real_time, "monotonic_ns"):
+            def micro_now():
+                return real_time.monotonic_ns() // 1000
+
+            def micro_diff(left, right):
+                return left - right
+        else:
+            micro_now = None
+            micro_diff = None
+
         cancel = self.cancel_check
         feed = self.feed
         cancel_poll_ms = 25
@@ -1318,6 +1389,26 @@ class Executor:
                 return None
             return sleep_ms(int(float(seconds) * 1000))
 
+        def busy_sleep_us(microseconds):
+            # Poll about every 100 us so stop/deadline/watchdog stay
+            # responsive without turning a short hardware pulse into a
+            # full scheduler round trip.
+            if micro_now is None:
+                if original_sleep_us is not None:
+                    original_sleep_us(microseconds)
+                elif original_sleep is not None:
+                    original_sleep(microseconds / 1000000.0)
+                poll()
+                return None
+            started_us = micro_now()
+            last_poll = started_us
+            while micro_diff(micro_now(), started_us) < microseconds:
+                moment = micro_now()
+                if micro_diff(moment, last_poll) >= 100:
+                    poll()
+                    last_poll = moment
+            return None
+
         def sleep_us(microseconds):
             poll()
             if deadline is None and self.cancel_check is None:
@@ -1326,7 +1417,18 @@ class Executor:
                 if original_sleep is not None:
                     return original_sleep(float(microseconds) / 1000000.0)
                 return None
-            return sleep_ms(max(1, int(microseconds) // 1000))
+            total_us = int(microseconds)
+            if total_us <= 0:
+                return None
+            # Whole milliseconds go through sleep_ms() (deadline-aware chunks);
+            # the remainder busy-waits at microsecond precision. The old code
+            # rounded both directions to 1 ms and broke 1-Wire/DHT timing.
+            whole_ms, rem_us = divmod(total_us, 1000)
+            if whole_ms:
+                sleep_ms(whole_ms)
+            if rem_us:
+                busy_sleep_us(rem_us)
+            return None
 
         instrumented = deadline is not None or self.cancel_check is not None
         if instrumented:

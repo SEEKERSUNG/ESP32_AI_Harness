@@ -22,6 +22,8 @@ from .threads import THREAD_LOCK
 
 ACTIVE_PHASES = ("queued", "running")
 FINISHED_PHASES = ("ready", "error")
+DELIVERED_LIMIT = 4
+DELIVERED_OUTPUT_LIMIT = 2048
 
 EMPTY_VIEW = {
     "active": False,
@@ -41,6 +43,7 @@ EMPTY_VIEW = {
     "finished_ms": 0,
     "elapsed_ms": 0,
     "stop_requested": False,
+    "stopped_by_request": False,
     "stop_reason": "",
     "discard_on_finish": False,
     "error": "",
@@ -92,6 +95,7 @@ class BackgroundPool:
         self.lock = _thread.allocate_lock() if _thread is not None else None
         self.save_lock = _thread.allocate_lock() if _thread is not None else None
         self.jobs = []
+        self.delivered = []
         self.seq = 0
         self.max_jobs = _bounded_int(
             config.get("background_max_jobs", 4), 4, 1, 4)
@@ -184,6 +188,7 @@ class BackgroundPool:
                 "started_ms": 0,
                 "finished_ms": 0,
                 "stop_requested": False,
+                "stopped_by_request": False,
                 "stop_reason": "",
                 "discard_on_finish": False,
                 "result": None,
@@ -268,10 +273,14 @@ class BackgroundPool:
                 self.jobs.remove(job)
                 discarded = True
             else:
+                was_stop_requested = bool(job.get("stop_requested"))
                 job["result"] = result
                 job["phase"] = "ready"
                 job["finished_ms"] = self.clock()
                 job["stop_requested"] = False
+                if (getattr(result, "cancelled", False)
+                        and (was_stop_requested or job.get("stop_reason"))):
+                    job["stopped_by_request"] = True
                 job["source"] = None
         finally:
             self._release()
@@ -520,6 +529,8 @@ class BackgroundPool:
                         job["phase"] = "ready"
                         job["finished_ms"] = now
                         job["stop_requested"] = False
+                        job["stopped_by_request"] = True
+                        job["stop_reason"] = _clip(reason, 120)
                         job["source"] = None
                         cancel_queued.append(job)
                 else:
@@ -566,13 +577,35 @@ class BackgroundPool:
                             "Background job #%s is not ready (phase=%s)"
                             % (target, other.get("phase", "?")))
                 raise RuntimeError("No completed background execution")
-            # Commit while the job is still in the table and the result file
-            # still exists. A crash after this point is deduplicated by the
-            # persisted (job=token) marker on the next boot.
+            if job.get("committing"):
+                raise RuntimeError(
+                    "Background job #%s is already being committed"
+                    % job.get("id", "?"))
+            # Mark it under the lock, but run the commit (which may rewrite a
+            # large conversation snapshot) outside the pool lock so worker
+            # _finish/stop/status calls are not blocked for seconds.
+            job["committing"] = True
+        finally:
+            self._release()
+        try:
+            # The job stays in the table until the commit succeeds; a crash
+            # after this point is deduplicated by the persisted (job=token)
+            # marker on the next boot.
             if commit is not None:
                 commit(job)
+        except BaseException:
+            self._acquire()
+            try:
+                if job in self.jobs:
+                    job.pop("committing", None)
+            finally:
+                self._release()
+            raise
+        self._acquire()
+        try:
             if job in self.jobs:
                 self.jobs.remove(job)
+                self._archive_delivered_locked(job)
         finally:
             self._release()
         self.save()
@@ -587,7 +620,8 @@ class BackgroundPool:
         try:
             finished = [
                 job for job in self.jobs
-                if job.get("phase") in FINISHED_PHASES]
+                if job.get("phase") in FINISHED_PHASES
+                and not job.get("committing")]
             if target is not None:
                 for job in finished:
                     if job.get("id") == target:
@@ -641,6 +675,9 @@ class BackgroundPool:
                 # The user stopped-and-discarded this job; a reboot must not
                 # resurface its result or an error record.
                 continue
+            # A crash during commit restores the record for a retry; never
+            # carry the transient marker across a reboot.
+            job.pop("committing", None)
             token = job.get("token") or job.get("id")
             if committed is not None and committed(token):
                 continue
@@ -659,6 +696,7 @@ class BackgroundPool:
                 job["result"] = None
             job["source"] = None
             job["stop_requested"] = False
+            job.setdefault("stopped_by_request", False)
             try:
                 job_id = int(job.get("id", 0) or 0)
             except (TypeError, ValueError):
@@ -686,6 +724,7 @@ class BackgroundPool:
         self._acquire()
         try:
             self.jobs = restored
+            self.delivered = []
             if highest > self.seq:
                 self.seq = highest
         finally:
@@ -705,6 +744,7 @@ class BackgroundPool:
         self._acquire()
         try:
             self.jobs = []
+            self.delivered = []
         finally:
             self._release()
         try:
@@ -713,11 +753,53 @@ class BackgroundPool:
             pass
 
     # -- views -----------------------------------------------------------
+    def _archive_delivered_locked(self, job):
+        archived = dict(job)
+        archived.pop("committing", None)
+        archived["phase"] = "delivered"
+        archived["source"] = None
+        archived["stop_requested"] = False
+        result = job.get("result")
+        if result is not None:
+            output = getattr(result, "output", "") or ""
+            error = getattr(result, "error", "") or ""
+            archived["result"] = ExecutionResult(
+                bool(getattr(result, "ok", False)),
+                output[-DELIVERED_OUTPUT_LIMIT:],
+                _clip(error, 1024),
+                int(getattr(result, "elapsed_ms", 0) or 0),
+                False,
+                bool(getattr(result, "timed_out", False)),
+                bool(getattr(result, "cancelled", False)),
+            )
+        archived_id = archived.get("id")
+        self.delivered = [
+            item for item in self.delivered
+            if item.get("id") != archived_id]
+        self.delivered.append(archived)
+        while len(self.delivered) > DELIVERED_LIMIT:
+            self.delivered.pop(0)
+
+    def _delivered_job(self, job_id):
+        target = self._job_id(job_id)
+        if target is None:
+            return None
+        self._acquire()
+        try:
+            for job in self.delivered:
+                if job.get("id") == target:
+                    return job
+            return None
+        finally:
+            self._release()
+
     def view(self, job_id=None, result_limit=4096):
         if job_id is None:
             job = self.primary()
         else:
             job = self.get(job_id)
+            if job is None:
+                job = self._delivered_job(job_id)
         if job is None:
             return dict(EMPTY_VIEW)
         return self._view(job, result_limit)
@@ -755,6 +837,7 @@ class BackgroundPool:
             "finished_ms": int(job.get("finished_ms", 0) or 0),
             "elapsed_ms": max(0, elapsed_ms),
             "stop_requested": bool(job.get("stop_requested")),
+            "stopped_by_request": bool(job.get("stopped_by_request")),
             "stop_reason": _clip(job.get("stop_reason", ""), 120),
             "discard_on_finish": bool(job.get("discard_on_finish")),
             "error": _clip(job.get("error", ""), 1024),
@@ -838,7 +921,9 @@ class BackgroundPool:
             line = "#%s %s elapsed=%sms timeout=%s note=%s" % (
                 job.get("id", "?"), phase, max(0, elapsed),
                 self.timeout_label(job.get("timeout")), _clip(note, 120))
-            if phase in ACTIVE_PHASES and job.get("stop_requested"):
+            if (job.get("stopped_by_request")
+                    or (phase in ACTIVE_PHASES
+                        and job.get("stop_requested"))):
                 line += " stop=requested"
             if phase in ACTIVE_PHASES and job.get("discard_on_finish"):
                 line += " discard=requested"

@@ -79,7 +79,8 @@ class UrlValidationTests(unittest.TestCase):
             "192.168.1.1", "169.254.169.254", "100.64.0.1",
             "0.0.0.0", "224.0.0.1", "255.255.255.255",
             "192.0.0.9", "192.0.2.1", "192.88.99.1", "198.18.0.1",
-            "198.51.100.1", "203.0.113.1",
+            "198.51.100.1", "203.0.113.1", "192.31.196.1",
+            "192.52.193.1", "192.175.48.1",
         ):
             self.assertFalse(is_public_ipv4(value), value)
 
@@ -105,6 +106,39 @@ class UrlValidationTests(unittest.TestCase):
             ("http", "1.1.1.1", 80, "/"),
             validate_url("http://1.1.1.1/", config(http_tool_allow_http=True)),
         )
+        # A query with '@' but no path slash is not an embedded credential.
+        self.assertEqual(
+            ("https", "1.1.1.1", 443, "/?q=a@b"),
+            validate_url("https://1.1.1.1?q=a@b", cfg),
+        )
+        with self.assertRaises(HttpToolError):
+            validate_url("https://1.1.1.1/a b", cfg)
+
+    def test_ipv6_literals_are_rejected(self):
+        with self.assertRaises(HttpToolError):
+            validate_url("https://[::1]/", config())
+
+    def test_redirect_revalidates_and_pins_each_dns_answer(self):
+        http = FakeHttp([
+            HTTPResponse(
+                302, {"location": "https://example.org/next"}, b""),
+            HTTPResponse(200, {"content-type": "text/plain"}, b"ok"),
+        ])
+
+        def fake_getaddrinfo(host, port):
+            address = "93.184.216.34" if "example.com" in host else "93.184.216.35"
+            return [(2, 1, 6, "", (address, port))]
+
+        with mock.patch("harness.http_tool.socket.getaddrinfo",
+                        side_effect=fake_getaddrinfo):
+            result = HttpTool(config(), http).run({
+                "action": "get", "url": "https://example.com/page",
+            })
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(("93.184.216.34", 443),
+                         http.calls[0]["connect_address"])
+        self.assertEqual(("93.184.216.35", 443),
+                         http.calls[1]["connect_address"])
 
     def test_dns_resolution_blocks_private_addresses(self):
         private = [(2, 1, 6, "", ("192.168.1.10", 443))]
@@ -265,6 +299,8 @@ class HttpToolTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         self.assertEqual("downloads/file.bin", workspace.writes[0][0])
         self.assertEqual(b"abc", workspace.writes[0][1])
+        # Download must not first receive the larger text-response budget.
+        self.assertEqual(65536, http.calls[0]["max_response"])
         http = FakeHttp([
             HTTPResponse(200, {"content-type": "text/plain"}, b"x" * 20),
         ])
@@ -275,6 +311,7 @@ class HttpToolTests(unittest.TestCase):
         })
         self.assertFalse(result.ok)
         self.assertIn("limit is 5 bytes", result.error)
+        self.assertEqual(5, http.calls[0]["max_response"])
 
     def test_disabled_tool(self):
         result = HttpTool(config(http_tool_enabled=False), FakeHttp([])).run({

@@ -85,6 +85,44 @@ class WebAuthTests(unittest.TestCase):
         auth.set_password("12345678")
         self.assertTrue(auth.verify("12345678"))
 
+    def test_password_hash_is_iterated_and_legacy_hash_upgrades(self):
+        auth = self.auth()
+        auth.set_password("a-good-password")
+        stored = self.config.secret("web_password_hash")
+        self.assertTrue(stored.startswith("v2$"))
+        # Simulate a secrets.json written by the old single-round version.
+        salt = self.config.secret("web_password_salt")
+        legacy = hash_password("a-good-password", salt)
+        self.config.set_secret("web_password_hash", legacy, save=False)
+        self.assertTrue(auth.verify("a-good-password"))
+        token = auth.login("a-good-password", "192.168.4.2")
+        self.assertTrue(auth.valid(token))
+        self.assertTrue(
+            self.config.secret("web_password_hash").startswith("v2$"))
+
+    def test_failed_login_does_not_sleep_on_the_accept_thread(self):
+        sleeps = []
+        auth = WebAuth(
+            self.config,
+            random_fn=self.random,
+            clock=self.clock,
+            sleep_fn=lambda ms: sleeps.append(ms),
+        )
+        auth.set_password("a-good-password")
+        with self.assertRaises(WebAuthError):
+            auth.login("bad", "192.168.4.2")
+        self.assertEqual([], sleeps)
+
+    def test_retry_after_does_not_create_limiter_entries(self):
+        limiter = LoginLimiter(
+            limit=1, lock_ms=1000, max_ips=2, clock=Clock())
+        self.assertEqual(0, limiter.retry_after("new-ip"))
+        self.assertEqual({}, limiter.entries)
+
+    def test_login_max_ips_is_configurable(self):
+        auth = self.auth(web_login_max_ips=2)
+        self.assertEqual(2, auth.limiter.max_ips)
+
     def test_login_rate_limit_and_retry_after(self):
         auth = self.auth(web_login_fail_limit=2, web_login_lock_ms=30000)
         auth.set_password("a-good-password")
@@ -117,6 +155,15 @@ class WebAuthTests(unittest.TestCase):
         limiter.failure("c")
         self.assertEqual(2, len(limiter.entries))
         self.assertNotIn("a", limiter.entries)
+
+    def test_full_table_does_not_evict_an_active_lock(self):
+        clock = Clock()
+        limiter = LoginLimiter(limit=1, lock_ms=1000, max_ips=1, clock=clock)
+        self.assertEqual(1, limiter.failure("victim"))
+        self.assertIn("victim", limiter.entries)
+        self.assertGreaterEqual(limiter.failure("attacker"), 1)
+        self.assertIn("victim", limiter.entries)
+        self.assertNotIn("attacker", limiter.entries)
 
     def test_sessions_expire_migrate_and_logout(self):
         clock = Clock()

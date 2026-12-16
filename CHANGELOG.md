@@ -1,5 +1,125 @@
 # Changelog
 
+## 0.6.13 - 2026-12-16
+
+### Fixed
+
+- `/state/background.json` 持久化白名单补上 `stopped_by_request`：`BackgroundStore._serialize_job()`/`_normalize_job()` 现在保存并恢复 `stopped_by_request` 与 `stop_reason`，Web/模型/串口停止后的任务在重启恢复后仍能区分“已请求停止的取消”；`stop_requested` 仍是仅运行时的待处理标志，重启后清零；
+- `__background status` 输出补上 `stopped_by_request` 和 `stop_reason` 字段；串口 `/background status ID` 改为显式输出 `stop_requested`、`stopped_by_request` 和 `stop_reason`，未设置时显示 `<none>`；
+- AUTO 交付或手动继续后，`BackgroundPool.take()` 会把已交付任务移出配额和 `/api/status.backgrounds` 列表，但在内存中保留最近 4 条 `phase=delivered` 的有界副本（输出尾部最多 2048 字符，不占 `background_max_records`，重启后清除）；`/background status ID` 和 `__background status` 仍可按 ID 复查已交付任务的停止信息和输出尾部；
+- 文档同步持久化字段、状态输出和已交付任务复查行为；版本升至 `0.6.13`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.12 - 2026-12-15
+
+### Fixed
+
+- 后台任务 `task` 为空导致 `/background status` 显示 `<unknown>`：`--create_background_job` 在 `Agent.ask()` 尚未填写 `last_user_index` 时回退到 `last_task`，再回退到最近真实用户消息；AI 在模型回合内启动的后台任务现在也能保留原任务摘要；
+- 后台停止可观测性：新增 `stopped_by_request` 字段并保留 `stop_reason`；任务停止完成后 `stop_requested` 仍清除，但 `/background status`、`/api/status.backgrounds` 和摘要行会标明这是已请求停止的取消，并显示原因；
+- 文档补充 MicroPython GIL 限制：纯 Python CPU 循环不可抢占，多个 CPU 型后台任务或与前台 CPU 循环并行时会相互拖慢，纯 sleep 任务释放 GIL；CPU 密集任务应优先前台或一次只运行一个后台 CPU 任务；
+- 文档补充协作停止语义：`ExecutionCancelled` 会执行 `try/finally`，但循环后的顶层语句不会执行，停止收尾必须放在 `finally`；
+- 版本升至 `0.6.12`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.11 - 2026-12-14
+
+### Fixed
+
+- 新增 `wifi_maintain_timeout_s`（默认 5s，1–30s），主线程断线重连的单次等待低于 `run_on_main()` 的 10s 接受窗口；重连前若已有排队的 main-thread handoff 则直接跳过本次维护，避免窄窗口内 handoff 超时；
+- 版本升至 `0.6.11`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.10 - 2026-12-14
+
+### Fixed
+
+- `load_manifest()` 拒绝合法 JSON 但非对象的清单（如 `[1,2]`），不再在 `--changed` 比较时抛 `AttributeError`；此类清单会降级为完整部署；
+- `save_manifest()` 改为同目录 `.tmp + os.replace()` 原子替换，失败时清理临时文件并保留旧清单；
+- `prune_backups()` 在比较保护备份前统一 `resolve()`，修复 Windows 8.3 短名下 `--changed` 备份清理多保留一份的问题；
+- `device_is_fully_installed()` 只要求 `boot.py`/`main.py`；使用私有 CA 路径并删除 `/ca.pem` 时，`--changed` 空跑不再误触发完整部署；
+- `.mpy` 版本探针失败关闭的错误信息加入可直接执行的 `python tools/deploy.py --port <PORT> --allow-unverified-mpy` 示例；
+- 版本升至 `0.6.10`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.9 - 2026-12-12
+
+### Fixed
+
+- 串口主线程网络维护：`service_network()` 在有待处理串口输入（含未完成行）时跳过重连；Wi-Fi 维护和 NTP 分别持有 turn lock，NTP 在后台任务/回合期间不运行；`web_boot_timeout_s` 加入 1–120s 钳制；网络维护外层增加异常保护和每分钟一次的提示节流；`_query_status()` 的 `sta.isconnected()` 不再把驱动异常抛进 `idle()`；
+- `/api/rewind` 在 detached worker 中接收请求，但基础快照重写通过 `run_on_main()` 交给串口主线程，900K 对话重写期间分块 `feed()` 正常工作；
+- 部署回滚闭环：备份 `/ca.pem`；回滚先删除本次已上传的文件，再恢复原文件；`--changed` 无变化时检查设备清单产物，换板/刷机/恢复出厂后自动改走完整部署；`.mpy` 版本探针不可用时默认失败关闭，新增 `--allow-unverified-mpy`，首次 exec 与提示符竞争时自动重试一次；备份清理按 `YYYYMMDD-HHMMSS` 精确匹配、按 mtime 排序并保护本次新建备份，不再删除 `backups/harness-notes` 等用户目录；
+- Web 登录：密码哈希改在 detached 单飞 worker 中执行，accept 线程不再承担 10000 轮 SHA-256；旧单轮哈希升级写盘失败时恢复 RAM 中的旧值；限速表满时不再淘汰仍在锁定中的 IP；
+- Web 配置：`max_tokens` 和 `temperature` 的网页写入补齐上限；`_compact_worker` 增加外层异常响应；Web server 启动失败或线程异常退出时清除过期的 `stack_kb`；网页回合 worker 栈下限提高到 16 KB，与 Web server 一致；
+- 配置加载归一化字符串/列表默认值，`http_tool_allowed_ports` 会过滤非法端口；`_query_status()` 防御驱动异常；
+- 工作区 `_walk()`/`_remove_tree()` 改为显式栈，移除深度限制后不再受 Python 递归上限影响；返回值增加 `delta_unit`，文本写入/替换为 `chars`，删除/清空/二进制为 `bytes`；
+- OpenAI 官方 endpoint 的流式请求加入 `stream_options.include_usage`，兼容网关不受影响；`parse_tool_call()` 用原始 fenced body 做上限检查，避免为多 MiB 参数再 `json.dumps()` 一份；
+- 无人值守 `__ask` 最多连续 3 次，超过后返回“自行假设继续”；定时任务阻塞提示会带出其他到期任务数量；
+- `tools/check.py --quick` 加入 `test_ports` 和 `test_serial_console`；快速设备冒烟更新 `/smoke`、后台线程和 20 µs 阈值的说明；
+- 文档同步网络维护/重写交接/部署回滚/登录 worker/栈下限/配置归一化和测试数量；版本升至 `0.6.9`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.8 - 2026-12-10
+
+### Fixed
+
+- `estimate_tokens()` 改为保守上界：额外 UTF-8 字节按 1 token 计，2 字节的拉丁/西里尔/希腊文不再被明显低估；混合 ASCII/CJK 可能略高估；
+- Web 登录密码改为随机盐 + 10000 轮迭代 SHA-256，旧单轮哈希在首次成功登录后自动升级；失败登录不再在 accept 线程 sleep；限速表新增 `web_login_max_ips`（默认 16），`retry_after()` 不再为未知 IP 创建条目；
+- 串口输入保留 Tab；非法/截断 UTF-8 以替换字符显示而不是静默丢字；`serial_console` 的回显过滤在流不匹配时重新输出已匹配前缀，避免吞掉真实输出；
+- `clean_tmp()` 删除文件时立即失效模块缓存，并用删除过程累计的字节数计算 delta，不再遍历整个工作区两次；
+- 加载配置时归一化所有数值/布尔默认值并钳制安全相关范围（`max_tokens`、`web_port`、`stream_content_limit`、`max_turns`、`web_login_max_ips` 等）；`ca_file` 禁止位于 `/workspace`，避免模型通过 `__workspace` 改写 TLS 信任根；
+- `ConversationStore` 增加内部锁，save/load/clear 不再完全依赖 `Application.turn_lock`；
+- OpenAI 兼容流式/非流式响应采集 `usage`（prompt/completion/cached tokens）到共享模型元数据；`_convert_messages()` 丢弃不匹配任何前置 `tool_calls` 的孤立 tool 结果；Anthropic 移除未使用的 `last_usage` 字典；
+- 正则 `find` 两条路径统一按匹配行计数；MCP `tools/list` 检测重复 cursor，`_read_json` 允许恰好等于上限的正文，收窄 `_looks_modern` 判定；
+- `split_url` 正确处理无斜杠的 query（`https://host?q=a@b`）并拒绝空格；HTTP 头解码改为替换非法字节；`is_public_ipv4` 补充 IETF/AS112 特殊段；
+- `/api/setup` 在后续步骤失败时同时回滚磁盘配置；`/api/auto` 保存失败恢复内存旧值；`web_turn_thread_stack_kb` 在启动线程前再次钳制 8–64；Web 单连接慢请求占用 accept 线程的时间明确记录在文档；
+- `--changed` 无源码变化时也会清除 `/maintenance.flag`，不再把维护模式留在设备上；
+- 部署测试补上默认 `.mpy` 成功路径；`--quick` 测试列表加入 deploy/workspace/mcp/schedule/web_auth/web_http；新增真实 `Application` 的 `ConfigDraft` 原子应用测试；
+- 文档同步：README.en `max_turns` 64/1–128、SECURITY.md 版本与 detached worker/所有 `while` 描述、architecture/development/safety 的响应头超时差异、safety 内置工具清单与工作区配额措辞、commands 的 `/workspace run` 与下载配额、mcp 保留头和协议版本说明、workspace 正则 `matches` 语义、web/setup 的迭代哈希/CA 路径/数值钳制说明；
+- 版本升至 `0.6.8`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.7 - 2026-12-10
+
+### Fixed
+
+- 网页回退先校验并成功截断历史，最后才丢弃 ready 后台结果；`index/count` 非法或 `rewind_to()` 拒绝时结果保持不变；
+- 网页回合线程创建失败（栈分配耗尽）时返回可重试的 503，不再退回 accept 线程同步执行整回合；
+- Wi-Fi 重连、AP 回退和周期 NTP 移到串口主线程的 `idle()`（最多每秒一次），不再由 Web accept 线程执行；`web_enabled=false` 或 Web 启动失败时维护仍然工作，重连不再阻塞 HTTP；`web_enabled=false` 时不启动恢复 AP；
+- 流式正文改用独立的 `stream_content_limit`（默认 1 MiB 字符），不再用非流式的 `response_limit`（64 KiB）在完整输出并计费后拒绝长回答；SSE 单行上限从 8 KiB 提高到 32768 字节，避免大工具参数/签名被误判为协议错误；
+- `time.sleep_us()` 在插桩执行中保留微秒精度：整毫秒走 `sleep_ms()`，余数忙等并定期 poll，不再把亚毫秒延时放大/截短到 1 ms；
+- 执行器识别 `import micropython as mp` 的 `@mp.viper`/`@mp.native`，不再向 viper 函数注入 `__h_tick`；
+- `auto_source_is_safe()` 按缩进区分循环/函数出口，内层 `for` 的 `break` 和嵌套 `def` 的 `return` 不再被当作外层 `while True` 的退出；
+- `BackgroundPool.take()` 只在锁内标记 `committing`，提交回调（可能重写对话）在锁外执行；提交失败清除标记并保留 job；后台结果去重扫描整个有界历史，不再只看最近 8 条；
+- 对话基础快照重写通过分块写入器每 8 KB 调用 `feed()`，900K 重写（约 34 秒）不会再触发 30 秒看门狗；
+- `__workspace read` 按 8 KB 块流式扫描，只保留请求窗口和总字符数；`find` 在读取第一个文件前检查字节预算，超预算文件只读取剩余预算前缀；
+- Workspace 路径规则与网页文件管理器统一：允许空格和非 ASCII，不再限制目录层数；拒绝删除 `/workspace/tmp` 容器；网页文件查看在超过 512 KB 时直接返回 413，不再先加载整份文件；
+- 损坏的 `config.json`/`secrets.json` 会改名为 `<name>.bad` 并用默认值继续启动，串口打印警告；`tls_verify` 采用失败关闭语义，只有显式 `false` 才关闭证书校验；
+- MCP `read_resource`/`get_prompt` 复用启用判断：`mcp_enabled=false` 或服务器 `enabled=false` 时拒绝初始化，不再发送其鉴权头；
+- `__http download` 直接把 `http_tool_download_limit` 作为 HTTP 读取上限，64K–256K 的文件不再被完整接收后才拒绝；
+- 部署清单改为 `build/manifests/<端口>-<mpy|src>-<编译器版本>.json`，两块板/恢复出厂/模式切换不再误判“无变化”；完整部署备份并清理 `/harness` 中源码已不存在的模块；mpy-cross 只通过 `sys.executable -m mpy_cross` 调用，并在部署前把探针字节码版本与设备 `_mpy` 比较；
+- 版本升至 `0.6.7`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.6 - 2026-12-09
+
+### Fixed
+
+- 无人值守停摆可见化：定时/AUTO 回合遇到待执行代码、Skill 提案或待回答问题时会发出一次有界 notice，并在 `/api/status.pending_block` 暴露原因；`__ask` 在无人值守回合不再创建 `pending_question`，而是返回“按最合理方案继续”的工具观察；手写问题块也不会转成 pending question；
+- 部署回滚只在设备真正被修改后执行：新增 `device_touched`，备份/确认阶段失败或 Ctrl-C 不会触发无意义的全量恢复；回滚异常不会吞掉原始错误；
+- `/maintenance.flag` 纳入普通部署备份，并把删除标志移到所有复制和目录检查之后；失败时板子保持维护模式，不会用不完整的新代码启动；
+- `--clean` 的 VFS 备份会打印明文密钥警告并尽量限制目录权限；新增备份保留策略（`vfs-*` 保留 3 份，`harness-*` 保留 5 份）；
+- `/undo`、`/rewind` 和 `/api/rewind` 也移出 accept 线程，避免基础快照重写阻塞状态/停止请求；
+- `_send_turn_error` 增加已发送/已关闭保护，避免同一连接写第二个响应头；
+- Web 服务器栈改为 32/24/16 KB 重试，`start_thread()` 返回实际栈大小，状态页新增“Web 栈”并显示 `/api/status.web_stack_kb`；
+- 设备目录清单改用 JSON 编码，文件名包含 `|` 或换行时不再解析错误；
+- `docs/setup.md` 补充 `--clean --yes` 会跳过确认、执行前必须核对端口的警告；
+- 版本升至 `0.6.6`；User-Agent 仍为 `esp32-harness/0.6`。
+
+## 0.6.5 - 2026-12-09
+
+### Fixed
+
+- 无人值守回合不再阻塞串口确认：新增 `Application.unattended_turn()` 统一判断 AUTO 续跑和定时提示词回合；Workspace 脚本确认补上同一判断（之前完全没有检查，AUTO 续跑也会卡住），非 `auto` MCP 调用和工作区脚本直接取消，Skill 提案保持待处理，不再占着 `turn_lock` 让后续定时/网页/串口回合全部 busy；
+- 网页长命令移出 accept 线程：`/api/command` 的 `/continue`、`/run`、`/test`、`/search`、`/http`、`/workspace run`、`/mcp` 非只读操作现在使用 detached worker；`/api/test`、`POST /api/mcp` 写入和 `/api/mcp/refresh` 也分离执行。执行期间状态轮询、`/api/stop` 和后台停止仍可达，长命令按回合语义暂存设置；
+- 部署器先编译后动设备：`build_mpy()` 和产物校验移到任何设备删除之前，`mpy-cross` 缺失或编译失败时板子保持原样；删除前把 `/harness`、`boot.py`、`main.py` 备份到 `backups/harness-<时间>/`，复制失败自动回滚；
+- `--clean` 加固：执行前打印目标设备和 Flash 信息，把整个 VFS 备份到 `backups/vfs-<时间>/`，要求输入 `CLEAN`（非交互需 `--yes`）；README/docs 明确说明会删除配置、密钥、MCP、`MEMORY.md`、技能、工作区、会话/定时状态和启动文件，随后只重新部署 Harness、启动文件和公共 CA；
+- 敏感文件保护覆盖原子写临时文件：`/secrets.json.tmp`、`/mcp.json.tmp` 及根目录下同类变体不再可读/下载，列表标记为敏感；启动时对 `config.json.tmp`/`secrets.json.tmp`/`mcp.json.tmp` 尝试恢复或清理，避免掉电/看门狗复位后泄露 API Key、Wi-Fi 密码或 MCP Header；
+- Web 服务器线程改用 `threads.start_thread()`：与后台/回合 worker 共用 `_thread.stack_size` 锁，并按 32/24/16/12/8 KB 重试，避免并发启动时拿到错误栈大小或 32 KB 分配失败后 Web 服务起不来；
+- 版本升至 `0.6.5`；User-Agent 仍为 `esp32-harness/0.6`。
+
 ## 0.6.4 - 2026-12-06
 
 ### Changed

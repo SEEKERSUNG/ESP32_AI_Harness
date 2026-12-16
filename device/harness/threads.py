@@ -17,7 +17,10 @@ THREAD_LOCK = _thread.allocate_lock() if _thread is not None else None
 
 
 def start_thread(func, stacks):
-    """Start ``func`` with the first stack size (KB) that succeeds."""
+    """Start ``func`` with the first stack size (KB) that succeeds.
+
+    Returns the stack size in KB that was actually used.
+    """
     if _thread is None:
         raise RuntimeError("_thread is unavailable")
     last_error = None
@@ -37,7 +40,7 @@ def start_thread(func, stacks):
             except Exception:
                 pass
             _thread.start_new_thread(func, ())
-            return True
+            return stack_kb
         except Exception as exc:
             last_error = exc
         finally:

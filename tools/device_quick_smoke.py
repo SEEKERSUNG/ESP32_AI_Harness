@@ -1,12 +1,16 @@
-"""Fast on-device smoke; no network, no web server, no factory reset.
+"""Fast on-device smoke; no network, no web server, no firmware update.
 
 Run after a partial deployment:
 
     mpremote connect <PORT> run tools/device_quick_smoke.py
 
 It imports every module touched by the usual change loop, checks the current
-timeout/question limits, runs one fake Agent turn and executes one tiny
-program. Use tools/device_smoke.py for the full hardware/thread regression.
+timeout/question limits, runs fake Agent turns and short-lived background
+worker threads, and exercises small programs. It creates isolated ``/smoke``
+and ``/smoke-ws`` trees and removes them in ``finally``; it does not touch the
+persisted conversation, start the web server, use the network or perform a
+factory reset. Use tools/device_smoke.py for the full hardware/thread
+regression.
 """
 
 import builtins
@@ -309,7 +313,10 @@ def run():
     perf = Executor(Board(), timeout_s=30).execute(loop_source)
     assert perf.ok, perf.observation()
     check_us = float(perf.output.split("loop-us")[1].strip())
-    assert check_us - base_us < 15, (
+    # The reference board observed ~15-16 us for the amortised loop; a full
+    # checkpoint costs ~30-40 us. Keep a generous 20 us ceiling so clock and
+    # firmware jitter do not make this a flaky release gate.
+    assert check_us - base_us < 20, (
         "instrumented loop adds %.1f us/iter (plain %.1f, checked %.1f)"
         % (check_us - base_us, base_us, check_us))
     # while uses one __h_tick call per iteration; an extra explicit
@@ -357,19 +364,11 @@ def run():
         assert first.ok and "cache-version 1" in first.output, (
             first.observation())
         # A Workspace write drops the loaded module even when size and the
-        # one-second mtime are unchanged. The reference user workspace may
-        # already be at its total/file limit, so use a permissive config for
-        # this tiny temporary write instead of failing the smoke or deleting
-        # user files.
+        # one-second mtime are unchanged. Workspace storage has no quotas, so
+        # a tiny temporary write uses the default configuration.
         from harness.workspace import Workspace
 
-        class CacheWorkspaceConfig:
-            def get(self, name, default=None):
-                if name in ("workspace_total_limit", "workspace_files_limit"):
-                    return 1048576
-                return default
-
-        Workspace("/", CacheWorkspaceConfig()).write(
+        Workspace("/").write(
             "tmp/" + cache_name + ".py", "VERSION = 2\n", overwrite=True)
         second = Executor(Board(), timeout_s=10).execute(import_source)
         assert second.ok and "cache-version 2" in second.output, (

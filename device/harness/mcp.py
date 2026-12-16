@@ -306,6 +306,7 @@ class MCPClient:
         self._ensure_initialized()
         tools = []
         cursor = None
+        seen_cursors = []
         pages = 0
         while pages < 4 and len(tools) < self.max_tools:
             pages += 1
@@ -333,8 +334,9 @@ class MCPClient:
                 if len(tools) >= self.max_tools:
                     break
             cursor = result.get("nextCursor") if isinstance(result, dict) else None
-            if not cursor:
+            if not cursor or cursor in seen_cursors:
                 break
+            seen_cursors.append(cursor)
         return tools
 
     def call_tool(self, name, arguments):
@@ -409,8 +411,7 @@ class MCPClient:
         if error.code == -32022 or "protocol version" in message:
             return True
         if error.status == 404 and (
-                error.code == -32601 or "method not found" in message
-                or "initialize" in message):
+                error.code == -32601 or "method not found" in message):
             return True
         return False
 
@@ -491,8 +492,10 @@ class MCPClient:
 
     def _read_json(self, reader, request_id):
         limit = self._int_config("mcp_response_limit", 262144)
-        body = reader.read_all(limit)
-        if len(body) >= limit:
+        # Read one extra byte so a body exactly at the limit is accepted while
+        # an oversized body is still detected.
+        body = reader.read_all(limit + 1)
+        if len(body) > limit:
             raise MCPError("MCP response exceeds configured limit")
         try:
             message = json.loads(body)
@@ -832,12 +835,20 @@ class MCPManager:
         return client.get_prompt(name, arguments)
 
     def _client(self, server_name):
+        if not self.enabled():
+            raise MCPError("MCP is disabled")
         client = self.clients.get(server_name)
         if client is not None:
             return client
         servers = self.store.load()
         for server in servers:
             if server["name"] == server_name:
+                if not server.get("enabled", True):
+                    # refresh() never initializes a disabled server; explicit
+                    # read/prompt helpers must apply the same rule so a
+                    # disabled server's auth headers are not sent.
+                    raise MCPError(
+                        "MCP server is disabled: %s" % server_name)
                 client = MCPClient(server, self.config, self.http)
                 client.initialize()
                 self.clients[server_name] = client

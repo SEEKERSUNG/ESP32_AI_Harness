@@ -8,11 +8,52 @@ recovery.py and is never auto-run.
 import json
 import os
 
+try:
+    import _thread
+except ImportError:
+    _thread = None
+
 from .config import ConfigError, join_path, read_json, remove_file, write_json
 
 
 DEFAULT_PATH = "/state/conversation.json"
 DEFAULT_BACKGROUND_PATH = "/state/background.json"
+FEED_CHUNK_CHARS = 8192
+
+
+def _write_json_fed(path, value, feed):
+    """Atomically write JSON in bounded chunks while feeding the watchdog.
+
+    MicroPython's ``json.dump`` serializes the whole object and performs one
+    large ``write``, so feeding inside a stream wrapper would only run after
+    the slow FAT write. Serialize explicitly and write 8 KB chunks instead.
+    """
+    try:
+        feed()
+    except Exception:
+        pass
+    text = json.dumps(value)
+    try:
+        feed()
+    except Exception:
+        pass
+    temporary = path + ".tmp"
+    with open(temporary, "w") as handle:
+        for start in range(0, len(text), FEED_CHUNK_CHARS):
+            handle.write(text[start:start + FEED_CHUNK_CHARS])
+            try:
+                feed()
+            except Exception:
+                pass
+    try:
+        os.rename(temporary, path)
+    except OSError:
+        remove_file(path)
+        os.rename(temporary, path)
+    try:
+        feed()
+    except Exception:
+        pass
 
 
 class ConversationStore:
@@ -33,8 +74,13 @@ class ConversationStore:
     JOURNAL_RECORDS = 64
     JOURNAL_SUFFIX = ".log"
 
-    def __init__(self, root="/", config=None):
+    def __init__(self, root="/", config=None, feed=None):
         self.config = config
+        self.feed = feed or (lambda: None)
+        # Save/load/clear are serialized by the application turn lock today,
+        # but the journal's seq/base invariants must also survive any future
+        # caller outside an operation.
+        self.lock = _thread.allocate_lock() if _thread is not None else None
         self.enabled = True
         self.max_chars = 200000
         self.max_messages = 400
@@ -73,7 +119,22 @@ class ConversationStore:
         self._journal_records = 0
         self._journal_broken = False
 
+    def _acquire(self):
+        if self.lock is not None:
+            self.lock.acquire()
+
+    def _release(self):
+        if self.lock is not None:
+            self.lock.release()
+
     def load(self):
+        self._acquire()
+        try:
+            return self._load_locked()
+        finally:
+            self._release()
+
+    def _load_locked(self):
         if not self.enabled:
             return None
         try:
@@ -180,6 +241,14 @@ class ConversationStore:
         }
 
     def save(self, messages, summary="", original_request=""):
+        self._acquire()
+        try:
+            return self._save_locked(
+                messages, summary, original_request)
+        finally:
+            self._release()
+
+    def _save_locked(self, messages, summary="", original_request=""):
         if not self.enabled:
             return False
         if not isinstance(summary, str):
@@ -192,6 +261,13 @@ class ConversationStore:
         return self._rewrite(messages, summary, original_request)
 
     def clear(self):
+        self._acquire()
+        try:
+            self._clear_locked()
+        finally:
+            self._release()
+
+    def _clear_locked(self):
         remove_file(self.path)
         remove_file(self.log_path)
         self.last_messages = 0
@@ -348,7 +424,7 @@ class ConversationStore:
         }
         self._ensure_directory()
         try:
-            write_json(self.path, payload)
+            _write_json_fed(self.path, payload, self.feed)
         except Exception:
             self.last_dropped_messages = previous_dropped
             raise
@@ -536,6 +612,7 @@ class BackgroundStore:
             "started_ms": int(job.get("started_ms", 0) or 0),
             "finished_ms": int(job.get("finished_ms", 0) or 0),
             "stop_reason": str(job.get("stop_reason", ""))[:120],
+            "stopped_by_request": bool(job.get("stopped_by_request", False)),
             "discard_on_finish": bool(job.get("discard_on_finish", False)),
             "error": str(job.get("error", ""))[:self.ERROR_LIMIT],
             "result": self._serialize_result(job.get("result")),
@@ -577,6 +654,7 @@ class BackgroundStore:
             "started_ms": 0,
             "finished_ms": 0,
             "stop_requested": False,
+            "stopped_by_request": bool(job.get("stopped_by_request", False)),
             "stop_reason": str(job.get("stop_reason", ""))[:120],
             "discard_on_finish": bool(job.get("discard_on_finish", False)),
             "error": error,

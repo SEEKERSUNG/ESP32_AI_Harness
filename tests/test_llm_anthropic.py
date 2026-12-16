@@ -16,7 +16,7 @@ class FakeStreamReader:
         self.bytes_read = len(raw)
         self.closed = False
 
-    def readline(self):
+    def readline(self, max_line=8192):
         if self.lines:
             return self.lines.pop(0)
         return b""
@@ -488,7 +488,6 @@ class AnthropicTests(unittest.TestCase):
         self.assertEqual(42, client.last_output_tokens)
         self.assertEqual(100, client.last_cache_read_tokens)
         self.assertEqual(20, client.last_cache_creation_tokens)
-        self.assertEqual(42, client.last_usage["output_tokens"])
 
     def test_max_tokens_stop_reason_is_truncation(self):
         lines = text_stream("partial", stop_reason="max_tokens")

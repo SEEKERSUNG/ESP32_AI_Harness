@@ -30,8 +30,10 @@ class FakeStreamReader:
         self.headers = headers or {}
         self.bytes_read = sum(len(line) for line in lines)
         self.closed = False
+        self.max_lines = []
 
-    def readline(self):
+    def readline(self, max_line=8192):
+        self.max_lines.append(max_line)
         if self.lines:
             return self.lines.pop(0)
         return b""
@@ -133,6 +135,68 @@ class LLMTests(unittest.TestCase):
             converted[1]["tool_calls"][0]["function"]["arguments"])
         self.assertEqual("tool", converted[2]["role"])
         self.assertEqual("c1", converted[2]["tool_call_id"])
+
+    def test_nonstream_usage_is_captured(self):
+        body = json.dumps({
+            "choices": [{"message": {"content": "hi"},
+                         "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 12,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 4},
+            },
+        }).encode()
+        client = OpenAIClient(
+            DummyConfig(), FakeHttp(HTTPResponse(200, {}, body)))
+        client.complete([])
+        self.assertEqual(12, client.last_input_tokens)
+        self.assertEqual(3, client.last_output_tokens)
+        self.assertEqual(4, client.last_cache_read_tokens)
+
+    def test_stream_usage_chunk_is_captured(self):
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"ok"},'
+            b'"finish_reason":"stop"}],"usage":{"prompt_tokens":7,'
+            b'"completion_tokens":2}}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        client = OpenAIClient(DummyConfig(), FakeStreamHttp(lines))
+        client.complete_stream([])
+        self.assertEqual(7, client.last_input_tokens)
+        self.assertEqual(2, client.last_output_tokens)
+
+    def test_official_openai_stream_requests_usage(self):
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"ok"},'
+            b'"finish_reason":"stop"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        http = FakeStreamHttp(lines)
+        client = OpenAIClient(
+            DummyConfig(base_url="https://api.openai.com/v1"), http)
+        client.complete_stream([])
+        self.assertEqual(
+            {"include_usage": True}, http.calls[0][1]["stream_options"])
+        http = FakeStreamHttp(lines)
+        client = OpenAIClient(
+            DummyConfig(base_url="https://api.example.com/v1"), http)
+        client.complete_stream([])
+        self.assertNotIn("stream_options", http.calls[0][1])
+
+    def test_orphan_tool_results_are_dropped(self):
+        converted = OpenAIClient._convert_messages([
+            {"role": "assistant", "content": "",
+             "tool_calls": [{"id": "c1", "name": "x", "args": {}}]},
+            {"role": "tool", "tool_call_id": "c2", "content": "orphan"},
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        ])
+        self.assertEqual(["assistant", "tool"],
+                         [item["role"] for item in converted])
+        self.assertEqual("c1", converted[1]["tool_call_id"])
 
     def test_streamed_native_tool_arguments_are_accumulated(self):
         lines = [
@@ -302,6 +366,30 @@ class LLMTests(unittest.TestCase):
         self.assertEqual(300, http.calls[0][3]["idle_timeout"])
         self.assertEqual(600, http.calls[0][3]["first_byte_timeout"])
         self.assertEqual(16777216, http.calls[0][3]["max_response"])
+        # Larger than the HttpReader default so a coalesced data line is not
+        # treated as a fatal protocol error.
+        self.assertEqual(32768, http.reader.max_lines[0])
+
+    def test_streamed_content_uses_the_stream_content_limit(self):
+        content = "x" * 40
+        lines = [
+            ('data: {"choices":[{"delta":{"content":"%s"},'
+             '"finish_reason":"stop"}]}\n' % content).encode(),
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        client = OpenAIClient(
+            DummyConfig(response_limit=10, stream_content_limit=100),
+            FakeStreamHttp(lines))
+        self.assertEqual(content, client.complete_stream([]))
+
+        client = OpenAIClient(
+            DummyConfig(response_limit=100, stream_content_limit=10),
+            FakeStreamHttp(lines))
+        with self.assertRaises(LLMError) as caught:
+            client.complete_stream([])
+        self.assertIn("Streamed content", str(caught.exception))
 
     def test_stream_callback_cancellation_propagates(self):
         lines = [
@@ -357,9 +445,9 @@ class LLMTests(unittest.TestCase):
         ticks = [0]
 
         class PingReader(FakeStreamReader):
-            def readline(self):
+            def readline(self, max_line=8192):
                 ticks[0] += 200000
-                return FakeStreamReader.readline(self)
+                return FakeStreamReader.readline(self, max_line)
 
         lines = [
             b": ping\n", b"\n",

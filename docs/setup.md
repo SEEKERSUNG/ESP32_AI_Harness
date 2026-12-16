@@ -47,7 +47,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-后续命令都在这个已激活的终端中执行；新开终端需要重新激活。`requirements.txt` 包含 `mpremote`、`pyserial` 和 `mpy-cross`。`mpy-cross` 版本必须与设备 `_mpy` 匹配；当前固件为 `11014`。部署器通过当前 Python 环境运行 `mpremote`，不会回退到系统 PATH 中的另一份安装。
+后续命令都在这个已激活的终端中执行；新开终端需要重新激活。`requirements.txt` 包含 `mpremote`、`pyserial` 和 `mpy-cross`。`mpy-cross` 版本必须与设备 `_mpy` 匹配；当前固件为 `11014`。部署器通过当前 Python 环境运行 `mpremote`，并且只通过 `sys.executable -m mpy_cross` 调用编译器，不会回退到 PATH 中的另一份安装；部署 `.mpy` 前还会编译探针并把字节码版本与设备 `sys.implementation._mpy` 比较，不匹配时在修改设备前中止。
 
 ## 3. 更新 MicroPython 固件
 
@@ -80,8 +80,10 @@ esptool --port <PORT> --baud 460800 write-flash 0 build\firmware\<firmware>.bin
 
 ## 4. 部署并做本地烟雾测试
 
+`--yes` 会跳过 `CLEAN` 交互确认；执行前务必确认 `--port` 指向正确的板子。`--clean` 的 VFS 备份位于 `backups/vfs-*`，包含明文密钥和用户数据，请勿提交或外传。
+
 ```powershell
-python tools/deploy.py --port <PORT> --clean --no-reset
+python tools/deploy.py --port <PORT> --clean --yes --no-reset
 mpremote connect <PORT> run tools/device_smoke.py
 mpremote connect <PORT> reset
 python tools/console_smoke.py --port <PORT>
@@ -96,7 +98,9 @@ CONSOLE_SMOKE_OK
 
 设备烟雾测试还覆盖 Web 认证、localhost HTTP、静态资源、`_thread` 32 KB 栈和 `os.dupterm` 主线程 handoff。
 
-部署器会把 `certs/ca-bundle.pem` 复制为设备 `/ca.pem`：完整部署、`--clean` 和首次增量部署都会复制，`--changed` 只在 bundle 内容变化时更新。
+部署器会把 `certs/ca-bundle.pem` 复制为设备 `/ca.pem`：完整部署、`--clean` 和首次增量部署都会复制，`--changed` 只在 bundle 内容变化时更新。增量清单保存在 `build/manifests/<端口>-<mpy|src>-<编译器版本>.json`，按端口、模式和编译器分开；两块板交替部署或板子恢复出厂后，`--changed` 不会仅凭清单误判“无变化”：它还会检查设备上的清单产物，缺文件时改走完整部署；只有 `boot.py`/`main.py` 是必须项，使用私有 CA 并删除 `/ca.pem` 不会触发完整部署。清单必须是 JSON 对象并原子替换，损坏清单会降级为完整部署。完整部署还会清理 `/harness` 中当前源码已不存在的模块（清理前已备份；回滚会先删除本次上传的文件）。`.mpy` 版本探针不可用时部署器默认拒绝，并打印带 `--allow-unverified-mpy` 的可执行示例。
+
+`--clean` 会先编译并校验全部 `.mpy`，再打印目标设备和 Flash 信息，把整个 VFS 备份到 `backups/vfs-<时间>/`（串口备份，工作区较大时可能需要数分钟），然后要求输入 `CLEAN`（非交互环境需 `--yes`）。它会删除配置、`secrets.json`、`mcp.json`、`MEMORY.md`、skills、`/workspace`、`/state`、`/harness` 和启动文件，随后只重新部署 Harness、启动文件和公共 CA；不会恢复用户数据。
 
 中文输入测试：
 
@@ -110,7 +114,7 @@ python tools/input_smoke.py --port <PORT>
 python tools/maintenance_smoke.py --port <PORT>
 ```
 
-普通增量升级不要使用 `--clean`，否则会删除设备配置和技能（`/ca.pem` 会由部署器重新复制）：
+普通增量升级不要使用 `--clean`，否则会删除设备配置、密钥、技能、工作区和会话状态（`/ca.pem` 会由部署器重新复制）：
 
 ```powershell
 python tools/deploy.py --port <PORT>
@@ -143,7 +147,7 @@ python tools/serial_console.py --port <PORT>
 - Wi-Fi 密码：空输入保留旧值，`-` 清除；
 - API Key：空输入保留旧值，`-` 清除；
 - Base URL：不要附加 `/chat/completions`；
-- CA 路径：默认 `/ca.pem`；部署器会自动安装全量 bundle，直接回车保留即可；
+- CA 路径：默认 `/ca.pem`；必须是 `/workspace` 之外的绝对 `.pem` 路径，部署器会自动安装全量 bundle，直接回车保留即可；
 - TLS 验证：建议保持开启。
 
 联网成功后 Harness 会自动用 `pool.ntp.org` 校时，启动时同步一次，之后默认每 6 小时刷新；设备 RTC 保存 UTC。网页“设置 → 行为”可修改 NTP 服务器、自动校时间隔和显示时区偏移（默认 `480`，即 UTC+8）。模型需要当前日期/时间时可调用内置 `__time`，不需要生成代码读取 RTC。
@@ -234,7 +238,7 @@ SSID:     ESP32-Harness-XXXX
 `/web` 显示监听状态、STA/AP URL、端口和会话数。浏览器访问 `http://<设备IP>/`。
 
 - 网页与串口共享同一份历史和 Agent；模型回合互斥；
-- 网页回合运行在独立 worker 线程（`web_turn_thread_stack_kb`，默认 32 KB），Web 线程继续服务状态、设置、历史和 `/api/stop`；回合中的设置保存暂存到回合结束生效，输入框保持禁用；
+- 网页回合运行在独立 worker 线程（`web_turn_thread_stack_kb`，默认 32 KB，最低 16 KB），Web 线程继续服务状态、设置、历史和 `/api/stop`；回合中的设置保存暂存到回合结束生效，输入框保持禁用；
 - 网页触发的代码执行回到串口主线程，看门狗仍有效；
 - 串口只读命令在网页回合期间仍可用；
 - 忘记管理密码：串口执行 `/web reset-password`，确认后清除密码和会话并启动 AP；
@@ -262,7 +266,7 @@ SSID:     ESP32-Harness-XXXX
 - `/context` 查看近似 token 使用、自动压缩阈值以及硬裁剪丢弃的未摘要消息数；`/compact` 手动压缩较早历史，`/summary` 查看摘要。
 - 生成代码直接使用 MicroPython 的 `machine`、`neopixel`、`framebuf` 等模块；没有 `/peripherals` 配置步骤，也没有 `api` 对象。接线和引脚由用户提供，可用 `I2C.scan()` 确认设备地址（例如 SSD1306 的 `0x3C`）。
 - `/auto run on` 自动执行生成代码并自动反馈；默认关闭，建议只在可信会话开启。
-- 网页“设置 → Harness 行为”可关闭 `background_execution`（默认开启），并调整 `background_max_jobs`（默认 4，范围 1–4）和 `max_tool_calls`（默认 128，范围 1–128）。开启后允许创建后台任务，但普通代码块仍在前台执行；只有用户明确要求、代码块声明 `timeout=0`/`infinite` 或模型调用 `__background action=start` 时才进入后台。网页可同时运行多个后台任务、继续发消息或前台运行其他代码；每个任务显示编号、备注和耗时，可分别停止。AUTO 模式且 `auto_feedback` 开启时，设备主线程会自动继续完成的后台结果，不要求用户选择“继续/丢弃”，也不依赖网页保持打开；手动模式仍显示继续/丢弃按钮。AI 或网页按钮可请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。串口可用 `/run bg [备注]`、`/background` 和 `/continue [id]`。`background_thread_stack_kb`（默认 32）、`web_turn_thread_stack_kb`（默认 32）和 `background_max_records`（默认 8）通常无需修改。它不改变确认、超时或权限规则。
+- 网页“设置 → Harness 行为”可关闭 `background_execution`（默认开启），并调整 `background_max_jobs`（默认 4，范围 1–4）和 `max_tool_calls`（默认 128，范围 1–128）。开启后允许创建后台任务，但普通代码块仍在前台执行；只有用户明确要求、代码块声明 `timeout=0`/`infinite` 或模型调用 `__background action=start` 时才进入后台。网页可同时运行多个后台任务、继续发消息或前台运行其他代码；每个任务显示编号、备注和耗时，可分别停止。AUTO 模式且 `auto_feedback` 开启时，设备主线程会自动继续完成的后台结果，不要求用户选择“继续/丢弃”，也不依赖网页保持打开；手动模式仍显示继续/丢弃按钮。AI 或网页按钮可请求停止；`timeout=0`/`infinite` 可让后台任务无截止时间运行，但停止仍依赖协作检查点。串口可用 `/run bg [备注]`、`/background` 和 `/continue [id]`。`background_thread_stack_kb`（默认 32）、`web_turn_thread_stack_kb`（默认 32，最低 16）和 `background_max_records`（默认 8）通常无需修改。它不改变确认、超时或权限规则。
 - 定时任务在网页“任务 → 自动化任务”和 `/schedule` 中管理，保存在 `/state/schedules.json`。提示词任务到点后发起 Agent 回合，代码任务到点后创建后台任务；RTC 需已由 NTP 校准。`schedule_max_tasks`（默认 8）和 `schedule_min_interval_s`（默认 30）通常无需修改；时区由 `timezone_offset_minutes` 决定。
 
 ## 9. 设备文件
@@ -270,7 +274,7 @@ SSID:     ESP32-Harness-XXXX
 | 文件 | 内容 |
 |---|---|
 | `config.json` | 非秘密运行参数 |
-| `secrets.json` | Wi-Fi 密码、API Key、网页密码加盐哈希和 AP 密码（明文/哈希） |
+| `secrets.json` | Wi-Fi 密码、API Key、网页密码加盐迭代哈希和 AP 密码（明文/哈希） |
 | `ca.pem` | 部署器自动安装的全量 CA bundle；自定义 CA 可替换 |
 | `MEMORY.md` | 始终加载的项目上下文 |
 | `skills/<name>/SKILL.md` | 显式保存的 Skill 指令包 |
@@ -278,4 +282,6 @@ SSID:     ESP32-Harness-XXXX
 | `recovery.py` / `recovery.json` | 生成代码执行中的恢复数据 |
 | `maintenance.flag` | 维护模式标志 |
 
-真实配置不纳入 Git。设备文件系统没有系统级用户权限隔离，能访问串口或物理设备的人可能读取秘密。
+真实配置不纳入 Git。设备文件系统没有系统级用户权限隔离，能访问串口或物理设备的人可能读取秘密。启动时会归一化数值/布尔配置并把越界值钳制到安全范围；`max_tokens`、`web_port`、`stream_content_limit` 等手写脏值不会原样进入运行时或 `/status`。
+
+启动时若 `config.json` 或 `secrets.json` 不是有效 JSON 对象，Harness 会把它改名为 `config.json.bad`/`secrets.json.bad`，用默认值继续启动并在串口打印警告；敏感文件 API 仍会拦截 `secrets.json.*` 变体。`tls_verify` 采用失败关闭语义：只有显式 JSON `false` 才关闭证书校验，`null`、`0`、字符串等异常值都会回退为开启，并在串口提示配置已恢复。
