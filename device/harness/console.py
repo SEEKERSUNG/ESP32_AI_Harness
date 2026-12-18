@@ -21,7 +21,7 @@ from .agent import (
 )
 from .background import BackgroundPool
 from .clock import TimeSync
-from .config import Config, join_path, write_text
+from .config import Config, ConfigError, join_path, validate_ca_path, write_text
 from .conversation import BackgroundStore, ConversationStore
 from .device import Board, Network
 from .executor import ExecutionResult, Executor, warm_viper_compiler
@@ -142,6 +142,7 @@ FACTORY_RESET_FILES = (
     "config.json", "secrets.json", "MEMORY.md",
     "recovery.json", "recovery.py", "mcp.json",
     "config.json.tmp", "secrets.json.tmp", "mcp.json.tmp",
+    "config.json.bak", "secrets.json.bak", "mcp.json.bak",
     "config.json.bad", "secrets.json.bad", "mcp.json.bad",
     "maintenance.flag",
 )
@@ -739,8 +740,19 @@ class Application:
         self.drain_notices()
         self.feed()
         serial = getattr(self, "_serial_ui", None)
-        if (getattr(self, "_at_prompt", False)
-                and (serial is None or not serial.has_pending_line())):
+        serial_pending = False
+        if serial is not None:
+            for name in ("has_pending_line", "has_pending_input"):
+                check = getattr(serial, name, None)
+                if check is None:
+                    continue
+                try:
+                    if check():
+                        serial_pending = True
+                        break
+                except Exception:
+                    pass
+        if getattr(self, "_at_prompt", False) and not serial_pending:
             self.service_schedules()
             self.auto_continue_background()
         self._service_reboot()
@@ -1961,6 +1973,8 @@ class Application:
         elif command == "/context":
             self.show_context()
         elif command == "/compact":
+            if args:
+                raise ValueError("Usage: /compact")
             if not self.agent.history:
                 self.ui.line("Conversation is empty.")
             elif len(self.agent.history) <= 1:
@@ -3268,7 +3282,10 @@ class Application:
         if action == "read":
             if len(args) != 3:
                 raise ValueError("Usage: /mcp read <server> <uri>")
-            self.ui.line(self.mcp.read_resource(args[1].lower(), args[2]))
+            self.feed()
+            self.ui.line(self._clip_serial_output(
+                self.mcp.read_resource(args[1].lower(), args[2])))
+            self.feed()
             return
         if action == "prompt":
             if len(args) < 3:
@@ -3282,8 +3299,10 @@ class Application:
                     raise ValueError("Prompt arguments must be a JSON object")
                 if not isinstance(prompt_args, dict):
                     raise ValueError("Prompt arguments must be a JSON object")
-            self.ui.line(self.mcp.get_prompt(
-                args[1].lower(), args[2], prompt_args))
+            self.feed()
+            self.ui.line(self._clip_serial_output(self.mcp.get_prompt(
+                args[1].lower(), args[2], prompt_args)))
+            self.feed()
             return
         raise ValueError(
             "Usage: /mcp [list|status|refresh|tools [server]|"
@@ -3550,6 +3569,10 @@ class Application:
         except OSError:
             self.ui.line("No CA file currently exists at %s; install the public bundle before verified HTTPS." % self.config.get("ca_file"))
         ca_file = self.ui.readline("CA PEM path [%s]: " % self.config.get("ca_file")) or self.config.get("ca_file")
+        try:
+            ca_file = validate_ca_path(ca_file)
+        except ConfigError as exc:
+            raise ValueError(str(exc))
         verify = self.ui.ask_yes_no("Verify TLS certificate?", self.config.get("tls_verify"))
         self.config.set("api_provider", provider, save=False)
         self.config.set("base_url", base_url.rstrip("/"), save=False)
@@ -3578,9 +3601,13 @@ class Application:
         pem = "\n".join(lines) + "\n"
         if "-----BEGIN CERTIFICATE-----" not in pem:
             raise ValueError("Invalid PEM certificate")
-        write_text(self.config.get("ca_file"), pem)
+        try:
+            ca_file = validate_ca_path(self.config.get("ca_file", "/ca.pem"))
+        except ConfigError as exc:
+            raise ValueError(str(exc))
+        write_text(ca_file, pem)
         self.http.close()
-        self.ui.line("CA certificate saved to %s" % self.config.get("ca_file"))
+        self.ui.line("CA certificate saved to %s" % ca_file)
 
     def show_status(self):
         info = self.board.info()
@@ -3718,8 +3745,62 @@ class Application:
         if not self.agent.history:
             self.ui.line("History is empty.")
             return
-        for index, message in enumerate(self.agent.history):
-            self.ui.line("[%s] %s: %s" % (index, message["role"], message["content"]))
+        history = self.agent.history
+        total = len(history)
+        try:
+            limit = int(self.config.get("web_history_limit", 200) or 200)
+        except (TypeError, ValueError):
+            limit = 200
+        limit = max(1, min(limit, 20))
+        start = max(0, total - limit)
+        budget = self._serial_output_limit()
+        used = 0
+        if start:
+            self.ui.line(
+                "... %s older message(s) omitted; showing the last %s."
+                % (start, total - start))
+        for index in range(start, total):
+            self.feed()
+            message = history[index]
+            content = message.get("content", "")
+            if not isinstance(content, str):
+                content = str(content)
+            line = "[%s] %s: %s" % (
+                index, message.get("role", "?"), content)
+            remaining = budget - used
+            if remaining <= 0:
+                self.ui.line(
+                    "...[history output truncated at %s chars; %s messages "
+                    "total]" % (budget, total))
+                break
+            if len(line) > remaining:
+                marker = "\n...[message truncated]"
+                if remaining > len(marker):
+                    line = line[:remaining - len(marker)] + marker
+                else:
+                    line = line[:remaining]
+                self.ui.line(line)
+                self.ui.line(
+                    "...[history output truncated at %s chars; %s messages "
+                    "total]" % (budget, total))
+                break
+            self.ui.line(line)
+            used += len(line)
+
+    def _serial_output_limit(self):
+        try:
+            limit = int(self.config.get("web_output_limit", 16384) or 16384)
+        except (TypeError, ValueError):
+            limit = 16384
+        return max(512, limit)
+
+    def _clip_serial_output(self, text):
+        text = "" if text is None else str(text)
+        limit = self._serial_output_limit()
+        if len(text) <= limit:
+            return text
+        marker = "\n...[output truncated; %s chars total]" % len(text)
+        return text[:max(0, limit - len(marker))] + marker
 
     def show_context(self):
         usage = self.agent.context_usage(fresh=True)
@@ -3870,8 +3951,10 @@ class Application:
     def memory_command(self, args):
         if not args:
             bundle = self.memory.bundle()
+            self.feed()
             self.ui.line("MEMORY.md: %s chars" % bundle["chars"])
-            self.ui.line(bundle["content"])
+            self.ui.line(self._clip_serial_output(bundle["content"]))
+            self.feed()
             return
         action = args[0].lower()
         if action == "append":

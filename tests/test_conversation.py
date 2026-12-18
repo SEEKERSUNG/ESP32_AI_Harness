@@ -91,6 +91,48 @@ class ConversationStoreTests(unittest.TestCase):
         self.assertTrue(store.exists())
         self.assertEqual(2, store.status()["messages"])
 
+    def test_interrupted_base_write_recovers_temp_or_backup(self):
+        for suffix in (".tmp", ".bak"):
+            with self.subTest(suffix=suffix):
+                with tempfile.TemporaryDirectory() as root:
+                    directory = os.path.join(root, "state")
+                    os.makedirs(directory)
+                    path = os.path.join(directory, "conversation.json")
+                    with open(path + suffix, "w", encoding="utf-8") as handle:
+                        json.dump({
+                            "seq": 1,
+                            "messages": [{
+                                "role": "user", "content": "recovered",
+                            }],
+                        }, handle)
+                    store = ConversationStore(root, self.config())
+                    state = store.load()
+                    self.assertIsNotNone(state)
+                    self.assertEqual("recovered",
+                                     state["messages"][0]["content"])
+                    self.assertTrue(os.path.exists(path))
+                    self.assertFalse(os.path.exists(path + suffix))
+
+    def test_background_store_recovers_interrupted_write(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = os.path.join(root, "state")
+            os.makedirs(directory)
+            path = os.path.join(directory, "background.json")
+            with open(path + ".tmp", "w", encoding="utf-8") as handle:
+                json.dump({
+                    "version": 2,
+                    "jobs": [{
+                        "id": 1, "phase": "ready",
+                        "result": {"ok": True, "output": "done"},
+                    }],
+                }, handle)
+            store = BackgroundStore(root, self.config())
+            jobs = store.load_jobs()
+            self.assertEqual(1, len(jobs))
+            self.assertEqual("done", jobs[0]["result"]["output"])
+            self.assertTrue(os.path.exists(path))
+            self.assertFalse(os.path.exists(path + ".tmp"))
+
     def test_round_trip_preserves_message_kind(self):
         store = ConversationStore(self.directory.name, self.config())
         messages = [

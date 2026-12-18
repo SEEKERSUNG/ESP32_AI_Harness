@@ -296,6 +296,10 @@ def read_request(conn, peer_ip, body_limit=65536, timeout=30):
     method = method.upper()
     if method not in ("GET", "POST"):
         raise WebError("Method not allowed", 405, "invalid")
+    for char in target:
+        code = ord(char)
+        if code < 32 or code == 127:
+            raise WebError("Invalid request target", 400, "invalid")
     if not version.startswith("HTTP/1."):
         raise WebError("Unsupported HTTP version", 400, "invalid")
     headers = {}
@@ -307,10 +311,20 @@ def read_request(conn, peer_ip, body_limit=65536, timeout=30):
         name, separator, value = line.partition(":")
         if not separator:
             raise WebError("Invalid header", 400, "invalid")
-        name = name.strip().lower()
+        if not name or name != name.strip():
+            raise WebError("Invalid header", 400, "invalid")
+        name = name.lower()
+        for char in name:
+            if not ("a" <= char <= "z" or "0" <= char <= "9"
+                    or char in "!#$%&'*+-.^_`|~"):
+                raise WebError("Invalid header", 400, "invalid")
         value = value.strip()
-        if name == "content-length" and name in headers:
-            raise WebError("Duplicate Content-Length", 400, "invalid")
+        for char in value:
+            code = ord(char)
+            if code < 32 or code == 127:
+                raise WebError("Invalid header value", 400, "invalid")
+        if name in headers:
+            raise WebError("Duplicate header", 400, "invalid")
         if name == "transfer-encoding":
             raise WebError("Chunked request bodies are not supported", 411, "invalid")
         headers[name] = value
@@ -370,6 +384,8 @@ class WebServer:
                 return True
             self.error = "previous web server thread is still stopping"
             return False
+        server = None
+        self.stack_kb = 0
         try:
             server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
@@ -400,12 +416,13 @@ class WebServer:
             self.alive = False
             self.running = False
             self.stack_kb = 0
-            if self.server is not None:
+            stale = self.server if self.server is not None else server
+            if stale is not None:
                 try:
-                    self.server.close()
+                    stale.close()
                 except OSError:
                     pass
-                self.server = None
+            self.server = None
             return False
 
     def stop(self):
@@ -498,6 +515,7 @@ class WebServer:
         finally:
             self.alive = False
             self.running = False
+            self.stack_kb = 0
             if self.server is not None:
                 try:
                     self.server.close()

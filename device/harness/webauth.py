@@ -381,6 +381,19 @@ class WebAuth:
         # a time so failed logins cannot create an unbounded thread pile.
         self.login_lock = (
             _thread.allocate_lock() if _thread is not None else None)
+        # Serialize credential changes with login/session creation. Without
+        # this, a login that verified the previous password can create a
+        # session after a password rotation cleared every session.
+        self.password_lock = (
+            _thread.allocate_lock() if _thread is not None else None)
+
+    def lock_password(self):
+        if self.password_lock is not None:
+            self.password_lock.acquire()
+
+    def unlock_password(self):
+        if self.password_lock is not None:
+            self.password_lock.release()
 
     def configured(self):
         return bool(self.config.secret("web_password_hash")
@@ -395,21 +408,36 @@ class WebAuth:
         return salt, digest
 
     def password_saved(self):
+        self.lock_password()
+        try:
+            return self._password_saved_locked()
+        finally:
+            self.unlock_password()
+
+    def _password_saved_locked(self):
         self.sessions.clear()
         return self.sessions.create()
 
     def set_password(self, password):
         salt, digest = self.password_credentials(password)
-        self.config.set_secret("web_password_salt", salt, save=False)
-        self.config.set_secret("web_password_hash", digest, save=False)
-        self.config.save_secrets()
-        return self.password_saved()
+        self.lock_password()
+        try:
+            self.config.set_secret("web_password_salt", salt, save=False)
+            self.config.set_secret("web_password_hash", digest, save=False)
+            self.config.save_secrets()
+            return self._password_saved_locked()
+        finally:
+            self.unlock_password()
 
     def clear_password(self):
-        self.config.set_secret("web_password_hash", "", save=False)
-        self.config.set_secret("web_password_salt", "", save=False)
-        self.config.save_secrets()
-        self.sessions.clear()
+        self.lock_password()
+        try:
+            self.config.set_secret("web_password_hash", "", save=False)
+            self.config.set_secret("web_password_salt", "", save=False)
+            self.config.save_secrets()
+            self.sessions.clear()
+        finally:
+            self.unlock_password()
 
     def verify(self, password):
         salt = self.config.secret("web_password_salt")
@@ -436,37 +464,41 @@ class WebAuth:
         retry = self.limiter.retry_after(ip)
         if retry:
             raise auth_error("Too many login failures", "rate_limited", 429, retry)
-        if not self.verify(password):
-            # The limiter, not a blocking sleep, provides the delay. A sleep
-            # here ran on the single HTTP accept thread and let failed logins
-            # stall status/stop requests.
-            retry = self.limiter.failure(ip)
-            if retry:
-                raise auth_error("Too many login failures", "rate_limited", 429, retry)
-            raise auth_error("Invalid password", "auth", 401)
-        digest = self.config.secret("web_password_hash")
-        if not digest.startswith(PASSWORD_HASH_PREFIX):
-            # Transparently upgrade a legacy single-round hash after a
-            # successful login. Keep RAM and disk consistent: if the write
-            # fails, restore the legacy value so a later login can retry
-            # against the hash that is actually on disk.
-            try:
-                salt = self.config.secret("web_password_salt")
-                upgraded = "%s%d$%s" % (
-                    PASSWORD_HASH_PREFIX, PASSWORD_ROUNDS,
-                    iterated_password_hash(password, salt))
-                self.config.set_secret(
-                    "web_password_hash", upgraded, save=False)
+        self.lock_password()
+        try:
+            if not self.verify(password):
+                # The limiter, not a blocking sleep, provides the delay. A sleep
+                # here ran on the single HTTP accept thread and let failed logins
+                # stall status/stop requests.
+                retry = self.limiter.failure(ip)
+                if retry:
+                    raise auth_error("Too many login failures", "rate_limited", 429, retry)
+                raise auth_error("Invalid password", "auth", 401)
+            digest = self.config.secret("web_password_hash")
+            if not digest.startswith(PASSWORD_HASH_PREFIX):
+                # Transparently upgrade a legacy single-round hash after a
+                # successful login. Keep RAM and disk consistent: if the write
+                # fails, restore the legacy value so a later login can retry
+                # against the hash that is actually on disk.
                 try:
-                    self.config.save_secrets()
-                except Exception:
+                    salt = self.config.secret("web_password_salt")
+                    upgraded = "%s%d$%s" % (
+                        PASSWORD_HASH_PREFIX, PASSWORD_ROUNDS,
+                        iterated_password_hash(password, salt))
                     self.config.set_secret(
-                        "web_password_hash", digest, save=False)
-                    raise
-            except Exception:
-                pass
-        self.limiter.success(ip)
-        return self.sessions.create()
+                        "web_password_hash", upgraded, save=False)
+                    try:
+                        self.config.save_secrets()
+                    except Exception:
+                        self.config.set_secret(
+                            "web_password_hash", digest, save=False)
+                        raise
+                except Exception:
+                    pass
+            self.limiter.success(ip)
+            return self.sessions.create()
+        finally:
+            self.unlock_password()
 
     def logout(self, token):
         self.sessions.remove(token)

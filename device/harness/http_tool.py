@@ -149,6 +149,9 @@ def validate_target(url, config):
     """Validate a URL and return a DNS-pinned connection address."""
     if not isinstance(url, str) or not url.strip():
         raise HttpToolError("url is required")
+    for char in url:
+        if ord(char) < 32 or ord(char) == 127:
+            raise HttpToolError("URL contains control characters")
     url = url.strip()
     max_url = _int_config(config, "http_tool_max_url_chars", 512, 64, 4096)
     if len(url) > max_url:
@@ -233,13 +236,20 @@ def validate_headers(value, config):
 
 
 def _resolve_location(base_url, location):
-    location = str(location or "").strip()
+    location = str(location or "")
+    for char in location:
+        if ord(char) < 32 or ord(char) == 127:
+            raise HttpToolError(
+                "Redirect Location contains control characters")
+    location = location.strip()
     if not location:
         raise HttpToolError("Redirect is missing a Location header")
     if location.startswith("http://") or location.startswith("https://"):
         return location
     scheme, host, port, path = split_url(base_url)
-    authority = host if port in (80, 443) else "%s:%s" % (host, port)
+    default_port = 443 if scheme == "https" else 80
+    authority = (host if port == default_port
+                 else "%s:%s" % (host, port))
     if location.startswith("//"):
         return scheme + ":" + location
     if location.startswith("/"):
@@ -281,7 +291,11 @@ def fetch(http, config, url, method="GET", headers=None, timeout=None,
         raise HttpToolError("HTTP client is unavailable")
     max_redirects = _int_config(config, "http_tool_max_redirects", 3, 0, 10)
     redirects = 0
-    current = str(url or "").strip().split("#", 1)[0]
+    current = str(url or "")
+    for char in current:
+        if ord(char) < 32 or ord(char) == 127:
+            raise HttpToolError("URL contains control characters")
+    current = current.strip().split("#", 1)[0]
     request_timeout = _int_config(
         config, "http_tool_timeout", 30, 1, 120
     )

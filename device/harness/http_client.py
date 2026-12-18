@@ -24,6 +24,26 @@ class HTTPResponse:
 # poll also yields to the web thread while a serial model turn is waiting
 # for TLS data; otherwise status requests can stall for many seconds.
 SOCKET_POLL_S = 1
+_HEADER_NAME_CHARS = (
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789!#$%&'*+-.^_`|~"
+)
+
+
+def _header_line(name, value):
+    if not isinstance(name, str) or not name:
+        raise HTTPError("Invalid HTTP header name")
+    for char in name:
+        if char not in _HEADER_NAME_CHARS:
+            raise HTTPError("Invalid HTTP header name")
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        value = str(value)
+    for char in value:
+        if ord(char) < 32 or ord(char) == 127:
+            raise HTTPError("Invalid HTTP header value")
+    return "%s: %s" % (name, value)
 
 
 class HTTPBodyReader:
@@ -52,6 +72,8 @@ class HTTPBodyReader:
         self.last_data = self._ticks()
         self.eof = False
         self.bytes_read = len(initial)
+        if self.bytes_read > max_response:
+            raise HTTPError("SSE response exceeds configured limit")
         try:
             stream.settimeout(max(1, min(idle_timeout, SOCKET_POLL_S)))
         except (AttributeError, OSError):
@@ -83,10 +105,14 @@ class HTTPBodyReader:
         while True:
             index = self.body.find(b"\n")
             if index >= 0:
+                if index + 1 > max_line:
+                    raise HTTPError("SSE line exceeds limit")
                 line = bytes(self.body[:index + 1])
                 self.body = bytearray(self.body[index + 1:])
                 return line
             if index < 0 and self.body and self.eof:
+                if len(self.body) > max_line:
+                    raise HTTPError("SSE line exceeds limit")
                 line = bytes(self.body)
                 self.body = bytearray()
                 return line
@@ -231,7 +257,7 @@ class HTTPBodyReader:
         self.last_data = self._ticks()
         self.bytes_read += len(data)
         self.raw.extend(data)
-        if self.bytes_read > self.max_response + 65536:
+        if self.bytes_read > self.max_response:
             raise HTTPError("SSE response exceeds configured limit")
         return True
 
@@ -284,6 +310,8 @@ def split_url(url):
         path = rest[cut:]
         if path[0] in "?#":
             path = "/" + path
+    if "#" in path:
+        path = path.split("#", 1)[0] or "/"
     if not authority or authority.startswith("[") or authority.count(":") > 1:
         raise HTTPError("Only IPv4/DNS HTTP endpoints are supported")
     if ":" in authority:
@@ -297,6 +325,8 @@ def split_url(url):
         port = default_port
     if not host:
         raise HTTPError("URL host is empty")
+    if port < 1 or port > 65535:
+        raise HTTPError("Invalid URL port")
     return scheme, host, port, path
 
 
@@ -390,8 +420,10 @@ class HttpClient:
         scheme, host, port, path = split_url(url)
         if isinstance(body, str):
             body = body.encode()
+        default_port = 443 if scheme == "https" else 80
         request_headers = {
-            "Host": host if port in (80, 443) else "%s:%s" % (host, port),
+            "Host": (host if port == default_port
+                     else "%s:%s" % (host, port)),
             "Content-Length": str(len(body)),
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
@@ -402,7 +434,7 @@ class HttpClient:
         request_headers.update(headers or {})
         lines = ["POST %s HTTP/1.1" % path]
         for name in request_headers:
-            lines.append("%s: %s" % (name, request_headers[name]))
+            lines.append(_header_line(name, request_headers[name]))
         head = ("\r\n".join(lines) + "\r\n\r\n").encode()
 
         self.close()
@@ -473,8 +505,10 @@ class HttpClient:
         scheme, host, port, path = split_url(url)
         if isinstance(body, str):
             body = body.encode()
+        default_port = 443 if scheme == "https" else 80
         request_headers = {
-            "Host": host if port in (80, 443) else "%s:%s" % (host, port),
+            "Host": (host if port == default_port
+                     else "%s:%s" % (host, port)),
             "Content-Length": str(len(body)),
             "Accept": "application/json",
             "Accept-Encoding": "identity",
@@ -493,12 +527,13 @@ class HttpClient:
         key = (scheme, host, port, tls_verify, ca_file, connect_address)
         lines = ["%s %s HTTP/1.1" % (method, path)]
         for name in headers:
-            lines.append("%s: %s" % (name, headers[name]))
+            lines.append(_header_line(name, headers[name]))
         head = ("\r\n".join(lines) + "\r\n\r\n").encode()
 
         last_error = None
         for attempt in range(2):
             reused = self.stream is not None and self.connection_key == key
+            progress = [0]
             try:
                 if not reused:
                     self._open_connection(
@@ -512,6 +547,7 @@ class HttpClient:
                 raw, reusable = self._receive(
                     self.stream, timeout, max_response,
                     header_only=(method == "HEAD"),
+                    progress=progress,
                 )
                 response = self._parse_response(
                     raw, max_response, header_only=(method == "HEAD")
@@ -525,7 +561,10 @@ class HttpClient:
             except Exception as exc:
                 last_error = exc
                 self.close()
-                if reused and attempt == 0:
+                # Retry a reused connection only when no response bytes
+                # arrived. Once the server started answering, resending a
+                # non-idempotent POST could duplicate its side effects.
+                if reused and attempt == 0 and progress[0] == 0:
                     self.trace("HTTP stale keep-alive; reconnecting")
                     continue
                 break
@@ -599,7 +638,8 @@ class HttpClient:
             sent += count
             self.feed()
 
-    def _receive(self, stream, timeout, max_response, header_only=False):
+    def _receive(self, stream, timeout, max_response, header_only=False,
+                 progress=None):
         raw = bytearray()
         started = self._ticks()
         header_end = -1
@@ -626,6 +666,8 @@ class HttpClient:
                 break
             self.trace("HTTP recv %s" % len(data))
             raw.extend(data)
+            if progress is not None:
+                progress[0] = len(raw)
             if len(raw) > wire_limit:
                 raise HTTPError("HTTP response exceeds configured limit")
             if header_end < 0:

@@ -143,6 +143,13 @@ class DeadlineRange:
     def __init__(self, check, *args):
         self._check = check
         self._range = range(*args)
+        if len(args) == 1:
+            self.start, self.stop, self.step = 0, args[0], 1
+        elif len(args) == 2:
+            self.start, self.stop = args
+            self.step = 1
+        else:
+            self.start, self.stop, self.step = args[:3]
 
     def __iter__(self):
         index = 0
@@ -165,7 +172,7 @@ class DeadlineRange:
         return value in self._range
 
     def __repr__(self):
-        return "range(%s)" % self._range
+        return repr(self._range)
 
 
 def _is_identifier_char(char):
@@ -254,7 +261,12 @@ def _find_while_colon(source, index):
             continue
         if char == "\\" and cursor + 1 < length:
             # Explicit line continuation inside a while header.
-            cursor += 2
+            if (source[cursor + 1] == "\r"
+                    and cursor + 2 < length
+                    and source[cursor + 2] == "\n"):
+                cursor += 3
+            else:
+                cursor += 2
             continue
         if char in "([{":
             depth += 1
@@ -384,12 +396,16 @@ def _micropython_imports(source, index):
                 depth -= 1
         end += 1
     text = source[cursor:end]
-    comment = text.find("#")
-    if comment >= 0:
-        text = text[:comment]
-    semi = text.find(";")
-    if semi >= 0:
-        text = text[:semi]
+    cleaned = []
+    for line in text.split("\n"):
+        comment = line.find("#")
+        if comment >= 0:
+            line = line[:comment]
+        semi = line.find(";")
+        if semi >= 0:
+            line = line[:semi]
+        cleaned.append(line)
+    text = " ".join(cleaned)
     names = []
     for part in text.split(","):
         part = part.strip().strip("()").strip()
@@ -446,6 +462,24 @@ def _module_import_aliases(source, index):
     return aliases
 
 
+def _def_block_end(source, index, indent):
+    """Return the end of a function block whose ``def`` starts at index."""
+    colon = _find_while_colon(source, index)
+    if colon is None:
+        return None
+    end = source.find("\n", colon)
+    if end < 0:
+        return len(source)
+    tail = source[colon + 1:end]
+    comment = tail.find("#")
+    if comment >= 0:
+        tail = tail[:comment]
+    if tail.strip():
+        # One-line suite: the function body ends on the same line.
+        return end + 1
+    return _block_end(source, end + 1, indent)
+
+
 def _viper_block_end(source, index, names):
     """Return the end of a @micropython.viper/native decorated function.
 
@@ -499,7 +533,7 @@ def _viper_block_end(source, index, names):
         if (stripped.startswith("def ")
                 or stripped.startswith("async def ")
                 or stripped.startswith("def(")):
-            return _block_end(source, end + 1, indent)
+            return _def_block_end(source, cursor, indent)
         return None
     return None
 
@@ -651,6 +685,20 @@ def warm_viper_compiler():
 # once per run is the safe fallback). Tests patch the root to a temp dir.
 _WORKSPACE_ROOT = "/workspace"
 _WORKSPACE_STAMPS = {}
+_WORKSPACE_MODULE_LOCK = (
+    _thread.allocate_lock() if _thread is not None else None)
+
+
+def _workspace_cache_locked(function):
+    def wrapper(*args):
+        if _WORKSPACE_MODULE_LOCK is not None:
+            _WORKSPACE_MODULE_LOCK.acquire()
+        try:
+            return function(*args)
+        finally:
+            if _WORKSPACE_MODULE_LOCK is not None:
+                _WORKSPACE_MODULE_LOCK.release()
+    return wrapper
 
 
 def _workspace_file(path):
@@ -697,6 +745,7 @@ def _loaded_workspace_file(module):
     return _workspace_file(filename)
 
 
+@_workspace_cache_locked
 def invalidate_workspace_modules():
     """Drop workspace modules whose source changed since the last run."""
     modules = sys.modules
@@ -724,6 +773,7 @@ def invalidate_workspace_modules():
     return changed
 
 
+@_workspace_cache_locked
 def remember_workspace_modules():
     """Record stat stamps for workspace modules after an execution."""
     modules = sys.modules
@@ -746,6 +796,7 @@ def remember_workspace_modules():
             stamps[name] = stamp
 
 
+@_workspace_cache_locked
 def forget_workspace_module(path):
     """Drop a loaded workspace module after its file was written/removed."""
     target = _workspace_file(path)
@@ -1157,13 +1208,23 @@ class ExecutionRuntime:
 
 
 _RUNTIME = None
+_RUNTIME_LOCK = _thread.allocate_lock() if _thread is not None else None
 
 
 def execution_runtime():
     global _RUNTIME
-    if _RUNTIME is None:
-        _RUNTIME = ExecutionRuntime()
-    return _RUNTIME
+    runtime = _RUNTIME
+    if runtime is not None:
+        return runtime
+    if _RUNTIME_LOCK is not None:
+        _RUNTIME_LOCK.acquire()
+    try:
+        if _RUNTIME is None:
+            _RUNTIME = ExecutionRuntime()
+        return _RUNTIME
+    finally:
+        if _RUNTIME_LOCK is not None:
+            _RUNTIME_LOCK.release()
 
 
 def _writer_print(writer):
@@ -1387,7 +1448,15 @@ class Executor:
                 if original_sleep is not None:
                     return original_sleep(seconds)
                 return None
-            return sleep_ms(int(float(seconds) * 1000))
+            total_us = int(float(seconds) * 1000000)
+            if total_us <= 0:
+                return None
+            whole_ms, rem_us = divmod(total_us, 1000)
+            if whole_ms:
+                sleep_ms(whole_ms)
+            if rem_us:
+                busy_sleep_us(rem_us)
+            return None
 
         def busy_sleep_us(microseconds):
             # Poll about every 100 us so stop/deadline/watchdog stay
@@ -1431,27 +1500,34 @@ class Executor:
             return None
 
         instrumented = deadline is not None or self.cancel_check is not None
-        if instrumented:
-            context = {
-                "check": check,
-                "sleep": sleep,
-                "sleep_ms": sleep_ms,
-                "sleep_us": sleep_us,
-                "print": _writer_print(writer) if isolated else None,
-            }
-            try:
-                runtime.register(context)
-                registered = True
-            except Exception:
-                registered = False
-
-        if duplicate_terminal:
-            previous_terminal = os.dupterm(writer)
-        elif not isolated:
-            sys.stdout = writer
-            sys.stderr = writer
         compile_stage = False
+        context = None
+        registered = False
+        dupterm_installed = False
+        stdout_swapped = False
+        previous_terminal = None
         try:
+            if instrumented:
+                context = {
+                    "check": check,
+                    "sleep": sleep,
+                    "sleep_ms": sleep_ms,
+                    "sleep_us": sleep_us,
+                    "print": _writer_print(writer) if isolated else None,
+                }
+                try:
+                    runtime.register(context)
+                    registered = True
+                except Exception:
+                    registered = False
+
+            if duplicate_terminal:
+                previous_terminal = os.dupterm(writer)
+                dupterm_installed = True
+            elif not isolated:
+                stdout_swapped = True
+                sys.stdout = writer
+                sys.stderr = writer
             try:
                 # Drop cached /workspace modules before compiling or running:
                 # MicroPython never revalidates them, so a driver edited since
@@ -1506,13 +1582,27 @@ class Executor:
                     error = error[:max(0, error_limit - 22)] + "\n...[error truncated]"
                 self._print_exception(exc, writer)
         finally:
+            # Every cleanup step is independent: one failing restore must not
+            # skip the others or mask the execution result.
             if marked and self.recovery is not None:
-                self.recovery.end()
-            if duplicate_terminal:
-                os.dupterm(previous_terminal)
-            elif not isolated:
-                sys.stdout = original_stdout
-                sys.stderr = original_stderr
+                try:
+                    self.recovery.end()
+                except Exception:
+                    pass
+            if dupterm_installed:
+                try:
+                    os.dupterm(previous_terminal)
+                except Exception:
+                    pass
+            elif stdout_swapped:
+                try:
+                    sys.stdout = original_stdout
+                except Exception:
+                    pass
+                try:
+                    sys.stderr = original_stderr
+                except Exception:
+                    pass
             if registered:
                 try:
                     runtime.unregister(context)
@@ -1524,7 +1614,10 @@ class Executor:
                 remember_workspace_modules()
             except Exception:
                 pass
-            gc.collect()
+            try:
+                gc.collect()
+            except Exception:
+                pass
         return ExecutionResult(
             ok,
             writer.getvalue(),

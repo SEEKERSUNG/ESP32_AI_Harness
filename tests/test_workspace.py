@@ -42,6 +42,20 @@ class WorkspaceTests(unittest.TestCase):
             dirs = [entry for entry in root_entries if entry["kind"] == "dir"]
             self.assertTrue(all(entry["size"] == 0 for entry in dirs))
 
+    def test_failed_find_reads_consume_scan_budget(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            for index in range(3):
+                workspace.write("f%d.txt" % index, "x" * 50)
+            with mock.patch("harness.workspace.FIND_SCAN_BYTES", 100), \
+                    mock.patch("harness.workspace.read_text",
+                               side_effect=OSError("unreadable")):
+                result = workspace.find("x")
+            self.assertEqual(2, result["skipped"])
+            self.assertEqual(0, result["files"])
+            self.assertEqual(100, result["scan_bytes"])
+            self.assertTrue(result["scan_truncated"])
+
     def test_append_and_replace_edit_only_the_changed_fragment(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Workspace(root, DummyConfig(), clean_tmp=False)
@@ -99,6 +113,33 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(len("print(1)\n"), result["chars"])
             self.assertEqual(
                 "print(1)\n", workspace.read("tmp/new.py")["text"])
+
+    def test_append_writes_in_place_and_mkdir_verifies_result(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("log.txt", "a")
+            with mock.patch.object(
+                    workspace, "write",
+                    side_effect=AssertionError("append must not rewrite")):
+                result = workspace.append("log.txt", "b")
+            self.assertEqual(2, result["chars"])
+            self.assertEqual(1, result["delta"])
+            self.assertEqual("ab", workspace.read("log.txt")["text"])
+            workspace.write("blocker", "x")
+            with self.assertRaises(WorkspaceError):
+                workspace.mkdir("blocker/child")
+
+    def test_list_sorts_and_filters_before_truncating(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(
+                root, DummyConfig(workspace_list_limit=2), clean_tmp=False)
+            for name in ("c.txt", "a.txt", "b.txt"):
+                workspace.write(name, "x")
+            entries = workspace.list("")
+            self.assertEqual(
+                ["/workspace/a.txt", "/workspace/b.txt"],
+                [entry["path"] for entry in entries])
+            self.assertTrue(workspace.last_list_truncated)
 
     def test_write_bytes_and_optional_caller_limit(self):
         with tempfile.TemporaryDirectory() as root:

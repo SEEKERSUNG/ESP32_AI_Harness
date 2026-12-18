@@ -1,4 +1,12 @@
-from .config import join_path, read_json, read_text, remove_file, write_json, write_text
+from .config import (
+    ConfigError,
+    join_path,
+    read_json,
+    read_text,
+    remove_file,
+    write_json,
+    write_text,
+)
 
 
 class Recovery:
@@ -15,12 +23,21 @@ class Recovery:
         remove_file(self.source_path)
 
     def consume(self):
-        metadata = read_json(self.marker_path, {})
+        try:
+            metadata = read_json(self.marker_path, {})
+        except (ConfigError, ValueError, TypeError, OSError):
+            metadata = None
+        if not isinstance(metadata, dict):
+            # A corrupt marker must never prevent the device from booting.
+            # Drop the unusable pair instead of leaving stale recovery files.
+            remove_file(self.marker_path)
+            remove_file(self.source_path)
+            return None
         if not metadata.get("running"):
             return None
         try:
             source = read_text(self.source_path)
-        except OSError:
+        except Exception:
             source = ""
         remove_file(self.marker_path)
         remove_file(self.source_path)

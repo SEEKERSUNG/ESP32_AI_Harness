@@ -82,6 +82,21 @@ def _brief(value, limit=200):
     return text[:limit]
 
 
+def _header_text_ok(value, limit):
+    if not isinstance(value, str) or not value or len(value) > limit:
+        return False
+    for char in value:
+        if ord(char) < 32 or ord(char) == 127:
+            return False
+    return True
+
+
+def _safe_header_text(value, label, limit=256):
+    if not _header_text_ok(value, limit):
+        raise MCPError("%s is invalid" % label)
+    return value
+
+
 def _sanitize_name(value, fallback="tool", limit=48):
     out = []
     for char in str(value or ""):
@@ -268,6 +283,7 @@ class MCPClient:
         self.max_tools = int(server.get("max_tools", 32))
         self.protocol_mode = server.get("protocol", "auto")
         self.modern = self.protocol_mode == "2026-07-28"
+        self.last_tools_truncated = False
         self.protocol_version = None
         self.session_id = None
         self.initialized = False
@@ -304,6 +320,7 @@ class MCPClient:
 
     def list_tools(self):
         self._ensure_initialized()
+        self.last_tools_truncated = False
         tools = []
         cursor = None
         seen_cursors = []
@@ -321,6 +338,8 @@ class MCPClient:
                 name = item.get("name")
                 if not isinstance(name, str) or not name:
                     continue
+                if not _header_text_ok(name, 256):
+                    continue
                 schema = item.get("inputSchema")
                 if not isinstance(schema, dict):
                     schema = {"type": "object", "properties": {}}
@@ -332,14 +351,18 @@ class MCPClient:
                     if isinstance(item.get("annotations"), dict) else {},
                 })
                 if len(tools) >= self.max_tools:
+                    self.last_tools_truncated = True
                     break
             cursor = result.get("nextCursor") if isinstance(result, dict) else None
             if not cursor or cursor in seen_cursors:
                 break
             seen_cursors.append(cursor)
+        if (cursor and pages >= 4 and cursor not in seen_cursors):
+            self.last_tools_truncated = True
         return tools
 
     def call_tool(self, name, arguments):
+        name = _safe_header_text(name, "MCP tool name", 256)
         self._ensure_initialized()
         started = _ticks()
         result = self._request("tools/call", {
@@ -348,6 +371,8 @@ class MCPClient:
         })
         if isinstance(result, dict) and result.get("resultType") == "input_required":
             raise MCPError("MCP tool requires additional input; this client does not support it")
+        if result is None:
+            raise MCPError("MCP tool returned no result")
         is_error, text = self._format_content(result)
         limit = self._int_config("mcp_output_limit", 8192)
         if len(text) > limit:
@@ -361,6 +386,7 @@ class MCPClient:
         )
 
     def read_resource(self, uri):
+        uri = _safe_header_text(uri, "MCP resource URI", 2048)
         self._ensure_initialized()
         result = self._request("resources/read", {"uri": uri})
         contents = result.get("contents") if isinstance(result, dict) else None
@@ -381,6 +407,7 @@ class MCPClient:
         return "\n".join(lines) or "<empty resource>"
 
     def get_prompt(self, name, arguments=None):
+        name = _safe_header_text(name, "MCP prompt name", 256)
         self._ensure_initialized()
         result = self._request("prompts/get", {
             "name": name,
@@ -467,9 +494,15 @@ class MCPClient:
             response_headers = reader.headers or {}
             session = response_headers.get("mcp-session-id")
             if session:
+                if not _header_text_ok(session, 1024):
+                    raise MCPError("MCP session ID is invalid")
                 self.session_id = session
             if status == 202:
-                return None
+                if notification:
+                    return None
+                raise MCPError(
+                    "MCP server accepted the request asynchronously "
+                    "(HTTP 202) without returning a result")
             if status == 404 and self.session_id and retry_session:
                 self.reset()
                 self.initialize()
@@ -658,6 +691,7 @@ class MCPManager:
         self.errors = {}
         self.loaded = False
         self.last_refresh = None
+        self.tools_truncated = False
 
     def enabled(self):
         return bool(self.config.get("mcp_enabled", True))
@@ -666,6 +700,7 @@ class MCPManager:
         self.clients = {}
         self.tools = []
         self.errors = {}
+        self.tools_truncated = False
         if not self.enabled():
             self.loaded = True
             self.last_refresh = _ticks()
@@ -683,16 +718,24 @@ class MCPManager:
                 self.errors[name] = "MCP refresh budget exceeded"
                 continue
             client_server = server
+            capped = False
             if budget_ms > 0:
                 remaining_s = max(5, (budget_ms - _elapsed(started)) // 1000)
                 if int(server.get("timeout_s", 60)) > remaining_s:
                     client_server = dict(server)
                     client_server["timeout_s"] = remaining_s
+                    capped = True
             try:
                 client = MCPClient(client_server, self.config, self.http)
                 client.initialize()
                 tools = client.list_tools()
-                self.clients[name] = client
+                if getattr(client, "last_tools_truncated", False):
+                    self.tools_truncated = True
+                # Do not cache a refresh client whose timeout was shortened to
+                # fit the refresh budget; later calls must use the configured
+                # server timeout and initialize lazily.
+                if not capped:
+                    self.clients[name] = client
                 for tool in tools:
                     exposed = "mcp__%s__%s" % (
                         _sanitize_name(name, "server", 24),
@@ -711,6 +754,7 @@ class MCPManager:
                         "server_config": server,
                     })
                     if len(self.tools) >= limit:
+                        self.tools_truncated = True
                         break
             except Exception as exc:
                 self.errors[name] = _brief(exc, 300)
@@ -861,6 +905,7 @@ class MCPManager:
             "loaded": self.loaded,
             "servers": self.store.public(),
             "tools": len(self.tools),
+            "tools_truncated": self.tools_truncated,
             "tool_names": [tool["exposed"] for tool in self.tools],
             "errors": dict(self.errors),
             "last_refresh_s": (
@@ -874,6 +919,7 @@ class MCPManager:
         self.clients = {}
         self.tools = []
         self.errors = {}
+        self.tools_truncated = False
 
     def clear_file(self):
         remove_file(self.store.path)

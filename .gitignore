@@ -20,6 +20,9 @@ Thumbs.db
 .env.*
 .claude/settings.local.json
 
+# Local fix tracking document (may contain device/port notes).
+FIX_PLAN.local.md
+
 # Generated artifacts and firmware images.
 dist/
 *.bin

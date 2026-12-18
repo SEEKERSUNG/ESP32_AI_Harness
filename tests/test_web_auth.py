@@ -1,6 +1,7 @@
 import json
 import pathlib
 import tempfile
+import threading
 import unittest
 
 from harness.config import Config
@@ -199,6 +200,51 @@ class WebAuthTests(unittest.TestCase):
         self.assertFalse(auth.configured())
         self.assertFalse(auth.valid(second))
         self.assertEqual(0, auth.session_count())
+
+    def test_password_rotation_waits_for_inflight_login(self):
+        auth = self.auth()
+        auth.set_password("old-password")
+        entered = threading.Event()
+        release = threading.Event()
+        original_verify = auth.verify
+
+        def slow_verify(password):
+            result = original_verify(password)
+            if password == "old-password":
+                entered.set()
+                release.wait(5)
+            return result
+
+        auth.verify = slow_verify
+        login_result = {}
+
+        def do_login():
+            try:
+                login_result["token"] = auth.login(
+                    "old-password", "192.168.4.2")
+            except Exception as exc:
+                login_result["error"] = exc
+
+        login_worker = threading.Thread(target=do_login)
+        login_worker.start()
+        self.assertTrue(entered.wait(2))
+        rotated = {}
+
+        def rotate():
+            rotated["token"] = auth.password_saved()
+
+        rotate_worker = threading.Thread(target=rotate)
+        rotate_worker.start()
+        rotate_worker.join(0.2)
+        self.assertTrue(rotate_worker.is_alive())
+        release.set()
+        login_worker.join(2)
+        rotate_worker.join(2)
+        self.assertFalse(login_worker.is_alive())
+        self.assertFalse(rotate_worker.is_alive())
+        self.assertIn("token", login_result)
+        self.assertFalse(auth.valid(login_result["token"]))
+        self.assertTrue(auth.valid(rotated["token"]))
 
     def test_cookie_helpers(self):
         header = cookie_header("a" * 32, 120)

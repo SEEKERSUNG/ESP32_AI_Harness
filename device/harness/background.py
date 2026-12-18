@@ -227,6 +227,8 @@ class BackgroundPool:
     def _launch(self, job):
         self._acquire()
         try:
+            if job not in self.jobs:
+                return False
             if job.get("phase") != "queued":
                 return False
             if self._running_count_locked() >= self.max_jobs:
@@ -467,14 +469,18 @@ class BackgroundPool:
     def ready_jobs(self):
         self._acquire()
         try:
-            return [job for job in self.jobs if job.get("phase") == "ready"]
+            return [job for job in self.jobs
+                    if job.get("phase") == "ready"
+                    and not job.get("committing")]
         finally:
             self._release()
 
     def error_jobs(self):
         self._acquire()
         try:
-            return [job for job in self.jobs if job.get("phase") == "error"]
+            return [job for job in self.jobs
+                    if job.get("phase") == "error"
+                    and not job.get("committing")]
         finally:
             self._release()
 
@@ -484,7 +490,8 @@ class BackgroundPool:
         try:
             for phase_group in (ACTIVE_PHASES, ("ready",), ("error",)):
                 for job in self.jobs:
-                    if job.get("phase") in phase_group:
+                    if (job.get("phase") in phase_group
+                            and not job.get("committing")):
                         return job
             return None
         finally:
@@ -603,6 +610,7 @@ class BackgroundPool:
             raise
         self._acquire()
         try:
+            job.pop("committing", None)
             if job in self.jobs:
                 self.jobs.remove(job)
                 self._archive_delivered_locked(job)
@@ -656,7 +664,12 @@ class BackgroundPool:
     def save(self):
         self._save_acquire()
         try:
-            self.store.save_jobs(self.snapshot())
+            self._acquire()
+            try:
+                jobs = [dict(job) for job in self.jobs]
+            finally:
+                self._release()
+            self.store.save_jobs(jobs)
         except Exception as exc:
             try:
                 self.store.last_error = str(exc)
@@ -741,16 +754,20 @@ class BackgroundPool:
         return restored
 
     def clear(self):
-        self._acquire()
+        self._save_acquire()
         try:
-            self.jobs = []
-            self.delivered = []
+            self._acquire()
+            try:
+                self.jobs = []
+                self.delivered = []
+            finally:
+                self._release()
+            try:
+                self.store.clear()
+            except Exception:
+                pass
         finally:
-            self._release()
-        try:
-            self.store.clear()
-        except Exception:
-            pass
+            self._save_release()
 
     # -- views -----------------------------------------------------------
     def _archive_delivered_locked(self, job):

@@ -58,6 +58,7 @@ class WebUiTests(unittest.TestCase):
         # Raw HTML from the model must be escaped before Markdown formatting.
         self.assertIn("function escapeHtmlText", APP_JS)
         self.assertIn(".replace(/</g,'&lt;')", APP_JS)
+        self.assertIn("String.fromCharCode(92)", APP_JS)
         # Streaming chunks coalesce re-renders instead of appending raw text.
         self.assertIn("function scheduleAssistantRender", APP_JS)
         self.assertIn("bubble assistant answer-bubble", APP_JS)
@@ -189,6 +190,7 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("前台运行", APP_JS)
         self.assertIn("deviceAuto", APP_JS)
         self.assertIn("无需手动选择", APP_JS)
+        self.assertNotIn("autoContinueBackground(autoJob.id)", APP_JS)
         self.assertIn("continue_seq", APP_JS)
         self.assertIn("busy_source==='auto-continue'", APP_JS)
         self.assertIn("function startLivePoll", APP_JS)

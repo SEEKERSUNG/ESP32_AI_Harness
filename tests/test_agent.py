@@ -393,6 +393,30 @@ class ContextBudgetTests(unittest.TestCase):
                             for text in notices))
         self.assertEqual(4, len(agent.history))
 
+    def test_message_budget_counts_anthropic_thinking_blocks(self):
+        plain = {
+            "role": "assistant",
+            "content": "MARKER",
+            "tool_calls": [{
+                "id": "c1", "name": "__workspace",
+                "args": {"action": "list"},
+            }],
+        }
+        rich = dict(plain)
+        rich["assistant_blocks"] = [
+            {"type": "thinking", "thinking": "t" * 4000,
+             "signature": "s" * 4000},
+            {"type": "text", "text": "MARKER"},
+            {"type": "tool_use", "id": "c1", "name": "__workspace",
+             "input": {"action": "list"}},
+        ]
+        plain_tokens = Agent._messages_tokens([plain])
+        rich_tokens = Agent._messages_tokens([rich])
+        self.assertGreater(rich_tokens, plain_tokens + 1000)
+        text = Agent._message_text(rich)
+        self.assertEqual(1, text.count("MARKER"))
+        self.assertIn("signature", text)
+
 
 class CompactionTests(unittest.TestCase):
     def test_manual_compaction_summarizes_and_keeps_recent_messages(self):
@@ -569,11 +593,12 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(2, len(llm.calls))
 
     def test_auto_compaction_shrinks_the_keep_window_for_few_large_messages(self):
-        llm = FakeLLM("Auto summary", "Auto summary", "Auto summary")
+        llm = FakeLLM(*(["Auto summary"] * 8))
         config = DummyConfig(
             auto_compact=True,
             auto_compact_tokens=1000,
             compact_keep_messages=4,
+            compact_chunk_limit=8,
             context_tokens=120000,
             max_tokens=32768,
             history_messages=20,
@@ -589,14 +614,16 @@ class CompactionTests(unittest.TestCase):
         self.assertTrue(agent._maybe_auto_compact([]))
         self.assertEqual("Auto summary", agent.summary)
         self.assertEqual(1, len(agent.history))
-        self.assertIn(
-            "message truncated for compaction", llm.calls[0][1]["content"])
+        self.assertGreater(len(llm.calls), 1)
+        joined = "\n".join(call[1]["content"] for call in llm.calls)
+        self.assertNotIn("message truncated for compaction", joined)
 
     def test_manual_compaction_shrinks_the_keep_window_for_few_large_messages(self):
-        llm = FakeLLM("Manual summary", "Manual summary", "Manual summary")
+        llm = FakeLLM(*(["Manual summary"] * 8))
         config = DummyConfig(
             auto_compact=False,
             compact_keep_messages=4,
+            compact_chunk_limit=8,
             context_tokens=120000,
             max_tokens=32768,
             history_messages=20,
@@ -613,8 +640,190 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual("Manual summary", agent.summary)
         self.assertLess(len(agent.history), 4)
         self.assertGreaterEqual(len(agent.history), 1)
-        self.assertIn(
-            "message truncated for compaction", llm.calls[0][1]["content"])
+        self.assertGreater(len(llm.calls), 1)
+        joined = "\n".join(call[1]["content"] for call in llm.calls)
+        self.assertNotIn("message truncated for compaction", joined)
+
+    def test_oversized_message_is_windowed_without_losing_its_tail(self):
+        llm = ChunkSummaryLLM()
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=1,
+            compact_chunk_limit=8,
+            summary_input_chars=1200,
+            summary_char_limit=300,
+            history_messages=100,
+            history_chars=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        huge = "HEAD-MARKER|" + ("m" * 2500) + "|TAIL-MARKER"
+        agent.history = [
+            {"role": "user", "content": "start task"},
+            {"role": "assistant", "content": huge},
+            {"role": "user", "content": "recent question"},
+        ]
+        self.assertTrue(agent.compact())
+        self.assertEqual(["recent question"],
+                         [message["content"] for message in agent.history])
+        joined = "\n".join(call[1]["content"] for call in llm.calls)
+        self.assertIn("HEAD-MARKER", joined)
+        self.assertIn("|TAIL-MARKER", joined)
+        self.assertNotIn("message truncated for compaction", joined)
+        self.assertGreater(len(llm.calls), 1)
+        for call in llm.calls:
+            self.assertLessEqual(len(call[1]["content"]), 1200)
+
+    def test_oversized_message_window_resumes_across_compaction_calls(self):
+        llm = ChunkSummaryLLM()
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=1,
+            compact_chunk_limit=1,
+            summary_input_chars=600,
+            summary_char_limit=200,
+            history_messages=100,
+            history_chars=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        huge = "BEGIN|" + ("q" * 1600) + "|FINISH"
+        agent.history = [
+            {"role": "assistant", "content": huge},
+            {"role": "user", "content": "recent"},
+        ]
+        self.assertTrue(agent.compact())
+        self.assertEqual(2, len(agent.history))
+        self.assertIsNotNone(agent._compact_resume)
+        first_offset = agent._compact_resume["offset"]
+        self.assertGreater(first_offset, 0)
+        self.assertIn("BEGIN|", llm.calls[0][1]["content"])
+        calls = 1
+        while agent._compact_resume is not None and calls < 20:
+            self.assertTrue(agent.compact())
+            calls += 1
+        self.assertIsNone(agent._compact_resume)
+        self.assertEqual(1, len(agent.history))
+        self.assertEqual("recent", agent.history[0]["content"])
+        joined = "\n".join(call[1]["content"] for call in llm.calls)
+        self.assertIn("|FINISH", joined)
+        self.assertGreater(calls, 1)
+
+    def test_oversized_window_failure_keeps_full_message(self):
+        llm = PartialSummaryLLM()
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=1,
+            compact_chunk_limit=4,
+            summary_input_chars=600,
+            summary_char_limit=200,
+            history_messages=100,
+            history_chars=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        huge = "BEGIN|" + ("q" * 2000) + "|TAIL"
+        agent.history = [
+            {"role": "assistant", "content": huge},
+            {"role": "user", "content": "recent"},
+        ]
+        with self.assertRaises(RuntimeError):
+            agent.compact()
+        self.assertEqual("", agent.summary)
+        self.assertIsNone(agent._compact_resume)
+        self.assertEqual(2, len(agent.history))
+        self.assertEqual(huge, agent.history[0]["content"])
+
+    def test_summary_view_includes_tool_calls_and_readable_thinking(self):
+        llm = ChunkSummaryLLM()
+        config = DummyConfig(
+            auto_compact=False,
+            compact_keep_messages=1,
+            compact_chunk_limit=4,
+            summary_input_chars=4000,
+            summary_char_limit=400,
+            history_messages=100,
+            history_chars=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        agent.history = [
+            {
+                "role": "assistant",
+                "content": "visible",
+                "tool_calls": [{
+                    "id": "call-1",
+                    "name": "__workspace",
+                    "args": {"action": "list", "path": "notes"},
+                }],
+                "assistant_blocks": [
+                    {"type": "thinking", "thinking": "THINK-TEXT-MARKER",
+                     "signature": "SIGNATURE-MUST-NOT-APPEAR"},
+                    {"type": "redacted_thinking",
+                     "data": "REDACTED-DATA-MUST-NOT-APPEAR"},
+                    {"type": "text", "text": "visible"},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "done",
+                "reasoning": "REASONING-FALLBACK-MARKER",
+            },
+            {"role": "user", "content": "recent"},
+        ]
+        self.assertTrue(agent.compact())
+        joined = "\n".join(call[1]["content"] for call in llm.calls)
+        self.assertIn("Tool calls:", joined)
+        self.assertIn("__workspace", joined)
+        self.assertIn("THINK-TEXT-MARKER", joined)
+        self.assertIn("redacted thinking omitted", joined)
+        self.assertIn("REASONING-FALLBACK-MARKER", joined)
+        self.assertNotIn("SIGNATURE-MUST-NOT-APPEAR", joined)
+        self.assertNotIn("REDACTED-DATA-MUST-NOT-APPEAR", joined)
+        self.assertEqual(["recent"],
+                         [message["content"] for message in agent.history])
+
+    def test_auto_compaction_resumes_partial_oversized_message(self):
+        llm = ChunkSummaryLLM()
+        config = DummyConfig(
+            auto_compact=True,
+            auto_compact_tokens=100,
+            compact_keep_messages=1,
+            compact_chunk_limit=1,
+            summary_input_chars=1200,
+            summary_char_limit=200,
+            history_messages=100,
+            history_chars=100000,
+            context_tokens=100000,
+        )
+        agent = Agent(config, llm, DummyBoard())
+        huge = "BEGIN|" + ("q" * 1800) + "|FINISH"
+        agent.history = [
+            {"role": "assistant", "content": huge},
+            {"role": "user", "content": "recent"},
+        ]
+        for _ in range(20):
+            agent._maybe_auto_compact([])
+            if len(agent.history) == 1:
+                break
+        self.assertIsNone(agent._compact_resume)
+        self.assertEqual(["recent"],
+                         [message["content"] for message in agent.history])
+        joined = "\n".join(call[1]["content"] for call in llm.calls)
+        self.assertIn("|FINISH", joined)
+
+    def test_partial_window_message_is_not_dropped_by_hard_trim(self):
+        config = DummyConfig(
+            history_messages=2,
+            history_chars=1000000,
+        )
+        agent = Agent(config, FakeLLM("summary"), DummyBoard())
+        huge = {"role": "assistant", "content": "partial message"}
+        agent.history = [huge] + [
+            {"role": "user", "content": "message-%s" % index}
+            for index in range(5)
+        ]
+        agent._compact_resume = {"message": huge, "offset": 10}
+        agent._trim_history()
+        self.assertEqual(6, len(agent.history))
+        self.assertIs(huge, agent.history[0])
+        self.assertIsNotNone(agent._compact_resume)
 
     def test_auto_compaction_triggers_on_message_pressure(self):
         llm = FakeLLM("Message summary")
@@ -919,6 +1128,38 @@ class CompactionTests(unittest.TestCase):
         agent.clear()
         self.assertEqual(1, llm.rotations)
 
+    def test_auto_compaction_rechecks_budget_inside_tool_loop(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Workspace(root, DummyConfig(), clean_tmp=False)
+            workspace.write("note.txt", "hello")
+            tool = (
+                "```tool\n"
+                '{"name":"__workspace","args":{"action":"read","path":"note.txt"}}\n'
+                "```"
+            )
+            llm = FakeLLM(tool, "Summary of old messages", "Done")
+            notices = []
+            config = DummyConfig(
+                stream=False, auto_compact=True,
+                auto_compact_tokens=1000000, compact_keep_messages=4,
+                context_tokens=1000000, max_tokens=1000,
+                history_messages=10, max_tool_calls=1,
+                history_chars=1000000,
+            )
+            agent = Agent(config, llm, DummyBoard(), workspace=workspace)
+            agent.on_notice = notices.append
+            agent.history = [
+                {"role": "user", "content": "old one"},
+                {"role": "assistant", "content": "old two"},
+            ]
+            explanation, has_code = agent.ask("read note")
+            self.assertFalse(has_code)
+            self.assertEqual("Done", explanation)
+            self.assertEqual("Summary of old messages", agent.summary)
+            self.assertEqual(3, len(llm.calls))
+            self.assertTrue(any("compacting history" in text
+                                for text in notices))
+
 
 class ResponseParsingTests(unittest.TestCase):
     def test_extracts_python_and_explanation(self):
@@ -1142,6 +1383,25 @@ class ApiRetryTests(unittest.TestCase):
             agent.ask("hello")
         self.assertEqual(1, llm.calls)
         self.assertEqual([], results)
+
+    def test_search_requests_propagate_cancellation(self):
+        class CancelHTTP:
+            def post(self, *args, **kwargs):
+                raise LLMStreamCancelled()
+
+            def request(self, *args, **kwargs):
+                raise LLMStreamCancelled()
+
+        agent = Agent(
+            DummyConfig(stream=True),
+            FakeLLM(),
+            DummyBoard(),
+            http=CancelHTTP(),
+        )
+        with self.assertRaises(LLMStreamCancelled):
+            agent._search_post("https://api.example.test/search", {}, {})
+        with self.assertRaises(LLMStreamCancelled):
+            agent._bing_fetch("https://www.bing.com/search?q=test")
 
     def test_partial_stream_output_is_not_retried(self):
         class PartialLLM:

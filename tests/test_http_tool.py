@@ -10,9 +10,11 @@ from harness.http_client import HTTPResponse
 from harness.http_tool import (
     HttpTool,
     HttpToolError,
+    _resolve_location,
     is_public_ipv4,
     resolve_public_host,
     validate_headers,
+    validate_target,
     validate_url,
 )
 from tests.support import DummyBoard, DummyConfig
@@ -168,6 +170,33 @@ class UrlValidationTests(unittest.TestCase):
         ):
             with self.assertRaises(HttpToolError):
                 validate_headers(value, cfg)
+
+    def test_urls_strip_fragments_and_reject_controls_before_trim(self):
+        cfg = config()
+        with mock.patch("harness.http_tool.resolve_public_host",
+                        return_value=["1.1.1.1"]):
+            self.assertEqual(
+                ("https", "1.1.1.1", 443, "/p?q=1"),
+                validate_url("https://1.1.1.1/p?q=1#frag", cfg),
+            )
+            for value in (
+                " https://1.1.1.1/\n",
+                "https://1.1.1.1/\x01",
+                "\thttps://1.1.1.1/",
+            ):
+                with self.assertRaises(HttpToolError):
+                    validate_target(value, cfg)
+        self.assertEqual(
+            "https://example.com:80/next",
+            _resolve_location("https://example.com:80/start", "/next"),
+        )
+        self.assertEqual(
+            "https://example.com/next",
+            _resolve_location("https://example.com/start", "/next"),
+        )
+        with self.assertRaises(HttpToolError):
+            _resolve_location(
+                "https://example.com/start", "/next\r\nX-Injected: 1")
 
 
 class HttpToolTests(unittest.TestCase):

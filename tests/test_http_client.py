@@ -38,6 +38,25 @@ class BodyReaderTests(unittest.TestCase):
         self.assertEqual(b"def", reader.readline())
         self.assertEqual(b"", reader.readline())
 
+    def test_body_reader_enforces_line_and_total_byte_limits(self):
+        def make_reader(payload, max_response=1000):
+            return HTTPBodyReader(
+                BodyStream(payload),
+                {"_status_line": "HTTP/1.1 200 OK",
+                 "content-length": str(len(payload))},
+                b"",
+                max_response=max_response,
+                idle_timeout=5,
+                feed=lambda: None,
+                trace=lambda message: None,
+            )
+
+        with self.assertRaises(HTTPError):
+            make_reader(b"x" * 200 + b"\n").readline(max_line=100)
+        reader = make_reader(b"y" * 150, max_response=100)
+        with self.assertRaises(HTTPError):
+            reader.read_all(200)
+
     def test_socket_poll_timeout_stays_below_watchdog(self):
         # The idle timeout may be minutes, but the socket must wake often
         # enough for the serial main thread to feed the watchdog.
@@ -207,6 +226,34 @@ class URLTests(unittest.TestCase):
             with self.assertRaises(HTTPError):
                 split_url(value)
 
+    def test_url_strips_fragment_and_validates_port_range(self):
+        self.assertEqual(
+            ("https", "example.com", 443, "/p?q=1"),
+            split_url("https://example.com/p?q=1#fragment"),
+        )
+        self.assertEqual(
+            ("https", "example.com", 443, "/"),
+            split_url("https://example.com#fragment"),
+        )
+        for value in (
+            "https://example.com:0/",
+            "https://example.com:65536/",
+            "https://example.com:99999/",
+        ):
+            with self.assertRaises(HTTPError):
+                split_url(value)
+
+    def test_http_client_rejects_header_injection(self):
+        client = HttpClient()
+        with self.assertRaises(HTTPError):
+            client.request("GET", "https://example.com/", headers={
+                "X-Test": "ok\r\nX-Evil: 1",
+            })
+        with self.assertRaises(HTTPError):
+            client.request("GET", "https://example.com/", headers={
+                "X-Test\r\nX-Evil": "ok",
+            })
+
 
 class FlakyStream:
     def __init__(self, payload):
@@ -371,6 +418,69 @@ class ResponseFramingTests(unittest.TestCase):
         self.assertEqual(1, len(opens))
         self.assertEqual(4, stream.sent)
         self.assertFalse(stream.closed)
+
+    def test_truncated_keepalive_response_does_not_resend_post(self):
+        good = (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+            b"Connection: keep-alive\r\n\r\nOK"
+        )
+        truncated = (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n"
+            b"Connection: keep-alive\r\n\r\nshort"
+        )
+
+        class TruncatingStream(KeepAliveStream):
+            def recv(self, size):
+                if not self.responses:
+                    return b""
+                response = self.responses.pop(0)
+                return response[:size] if len(response) > size else response
+
+        stream = TruncatingStream([good, truncated])
+        client = HttpClient()
+        opens = []
+
+        def fake_open(scheme, host, port, tls_verify, ca_file,
+                      connect_address=None):
+            opens.append((host, port))
+            client.stream = stream
+
+        client._open_connection = fake_open
+        first = client.post("https://example.com/v1/chat/completions", b"{}", {})
+        self.assertEqual(b"OK", first.body)
+        with self.assertRaises(HTTPError):
+            client.post("https://example.com/v1/chat/completions", b"{}", {})
+        self.assertEqual(1, len(opens))
+        self.assertEqual(4, stream.sent)
+
+    def test_host_header_follows_scheme_default_port(self):
+        for url, expected in (
+            ("https://example.com:80/", b"Host: example.com:80\r\n"),
+            ("http://example.com:443/", b"Host: example.com:443\r\n"),
+            ("https://example.com:443/", b"Host: example.com\r\n"),
+            ("http://example.com:80/", b"Host: example.com\r\n"),
+        ):
+            response = (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            )
+            stream = KeepAliveStream([response])
+            sent = []
+            original_send = stream.send
+
+            def capture(data, _stream=stream, _sent=sent):
+                _sent.append(bytes(data))
+                return original_send(data)
+
+            stream.send = capture
+            client = HttpClient()
+
+            def fake_open(scheme, host, port, tls_verify, ca_file,
+                          connect_address=None):
+                client.stream = stream
+
+            client._open_connection = fake_open
+            client.request("GET", url, headers={})
+            self.assertIn(expected, b"".join(sent))
 
 
 if __name__ == "__main__":

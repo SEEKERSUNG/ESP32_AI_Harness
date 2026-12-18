@@ -113,6 +113,17 @@ class ParseTests(unittest.TestCase):
             read_request(FakeConn(raw), "x")
         self.assertEqual(400, raised.exception.status)
 
+    def test_duplicate_headers_and_control_characters_rejected(self):
+        for raw in (
+            (b"GET / HTTP/1.1\r\nHost: x\r\nX-A: 1\r\nX-A: 2\r\n\r\n"),
+            (b"GET / HTTP/1.1\r\nHost: x\r\nX-A: bad\x01value\r\n\r\n"),
+            (b"GET / HTTP/1.1\r\nHost: x\r\nX A: 1\r\n\r\n"),
+            (b"GET /\x01 HTTP/1.1\r\nHost: x\r\n\r\n"),
+        ):
+            with self.assertRaises(WebError) as raised:
+                read_request(FakeConn(raw), "x")
+            self.assertEqual(400, raised.exception.status)
+
     def test_body_limit_and_early_eof(self):
         with self.assertRaises(WebError) as raised:
             read_request(
@@ -354,6 +365,37 @@ class ServerIntegrationTests(unittest.TestCase):
         finally:
             server.stop()
         self.assertFalse(server.alive)
+
+    def test_failed_start_closes_socket_and_clears_stack_kb(self):
+        server = WebServer(EchoApp(), host="127.0.0.1", port=0)
+        closed = []
+
+        class FakeSocket:
+            def setsockopt(self, *args):
+                pass
+
+            def bind(self, address):
+                pass
+
+            def listen(self, count):
+                pass
+
+            def settimeout(self, value):
+                pass
+
+            def close(self):
+                closed.append(True)
+
+        fake = FakeSocket()
+        with mock.patch("harness.web.socket.socket", return_value=fake), \
+                mock.patch("harness.web.start_thread",
+                           side_effect=RuntimeError("can't create thread")):
+            self.assertFalse(server.start())
+        self.assertEqual([True], closed)
+        self.assertIsNone(server.server)
+        self.assertEqual(0, server.stack_kb)
+        self.assertFalse(server.alive)
+        self.assertFalse(server.running)
 
 
 if __name__ == "__main__":

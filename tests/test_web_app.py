@@ -872,11 +872,10 @@ class WebAppTests(unittest.TestCase):
         self.assertTrue(config.json["web_password_set"])
         self.assertEqual("new-home", config.json["wifi_ssid"])
 
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/setup", {
-                "password": "admin-password", "confirm": "admin-password",
-            }))
-        self.assertEqual(409, raised.exception.status)
+        writer = self.call(request("POST", "/api/setup", {
+            "password": "admin-password", "confirm": "admin-password",
+        }))
+        self.assertEqual(409, writer.status)
 
         login = self.call(request("POST", "/api/login",
                                   {"password": "admin-password"}))
@@ -903,8 +902,8 @@ class WebAppTests(unittest.TestCase):
         }
         with mock.patch.object(self.app.config, "save_all",
                                side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                self.call(request("POST", "/api/setup", body))
+            failed = self.call(request("POST", "/api/setup", body))
+        self.assertEqual(500, failed.status)
         self.assertEqual(old_values, self.app.config.values)
         self.assertEqual(old_secrets, self.app.config.secrets)
         self.assertFalse(self.auth.configured())
@@ -952,11 +951,10 @@ class WebAppTests(unittest.TestCase):
 
         self.auth.clear_password()
         self.app.network.current["ap_active"] = True
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/setup", {
-                "password": "admin-password", "confirm": "admin-password",
-            }, peer="192.168.1.99"))
-        self.assertEqual(403, raised.exception.status)
+        writer = self.call(request("POST", "/api/setup", {
+            "password": "admin-password", "confirm": "admin-password",
+        }, peer="192.168.1.99"))
+        self.assertEqual(403, writer.status)
 
     def test_status_history_pending_and_config_redaction(self):
         token = self.token()
@@ -1211,6 +1209,12 @@ class WebAppTests(unittest.TestCase):
             "path": "/boot.py", "content": "print('changed')",
         }, token=token))
         self.assertEqual(403, protected_upload.status)
+        self.assertFalse(self.web._file_mutable("/workspace/TMP"))
+        self.assertTrue(self.web._file_protected_container("/workspace/TMP"))
+        mixed_tmp = self.error_call(request("POST", "/api/files/write", {
+            "path": "/workspace/TMP", "content": "print('changed')",
+        }, token=token))
+        self.assertEqual(403, mixed_tmp.status)
 
     def test_files_api_download_mkdir_rename_and_delete(self):
         token = self.token()
@@ -1251,6 +1255,19 @@ class WebAppTests(unittest.TestCase):
             "path": "/workspace/renamed",
         }, token=token))
         self.assertEqual(200, empty_delete.status)
+
+    def test_file_names_allow_spaces_and_unicode(self):
+        token = self.token()
+        workspace = os.path.join(self.temp.name, "workspace")
+        created = self.call(request("POST", "/api/files/mkdir", {
+            "path": "/workspace/folder",
+        }, token=token))
+        self.assertEqual(200, created.status)
+        renamed = self.call(request("POST", "/api/files/rename", {
+            "path": "/workspace/folder", "name": "名字 目录",
+        }, token=token))
+        self.assertEqual(200, renamed.status)
+        self.assertTrue(os.path.isdir(os.path.join(workspace, "名字 目录")))
 
     def test_files_body_limit_allows_workspace_sized_upload(self):
         token = self.token()
@@ -1663,6 +1680,18 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(330,
                          self.app.config.get("timezone_offset_minutes"))
 
+    def test_config_rejects_workspace_ca_aliases(self):
+        token = self.token()
+        original = self.app.config.get("ca_file")
+        for path in ("/WORKSPACE/ca.pem", "/./workspace/ca.pem",
+                     "//workspace/ca.pem", "workspace/ca.pem"):
+            with self.assertRaises(WebError) as raised:
+                self.call(request("POST", "/api/config", {
+                    "ca_file": path,
+                }, token=token))
+            self.assertEqual(400, raised.exception.status)
+        self.assertEqual(original, self.app.config.get("ca_file"))
+
     def test_config_updates_max_turns_bounds(self):
         token = self.token()
         writer = self.call(request("POST", "/api/config", {
@@ -1857,13 +1886,13 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(400, raised.exception.status)
         self.assertEqual("ap-secret-value", self.app.config.secret("ap_password"))
 
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/config", {
-                "web_password": "another-password",
-                "current_password": "wrong",
-                "confirm_password": "another-password",
-            }, token=old_token))
-        self.assertEqual(401, raised.exception.status)
+        writer = self.call(request("POST", "/api/config", {
+            "web_password": "another-password",
+            "current_password": "wrong",
+            "confirm_password": "another-password",
+        }, token=old_token))
+        self.assertEqual(401, writer.status)
+        self.assertEqual("auth", writer.json["code"])
 
         writer = self.call(request("POST", "/api/config", {
             "web_password": "another-password",
@@ -1906,8 +1935,9 @@ class WebAppTests(unittest.TestCase):
         }
         with mock.patch.object(self.app.config, "save_all",
                                side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                self.call(request("POST", "/api/config", body, token=token))
+            failed = self.call(
+                request("POST", "/api/config", body, token=token))
+        self.assertEqual(500, failed.status)
         self.assertEqual(old_values, self.app.config.values)
         self.assertEqual(old_secrets, self.app.config.secrets)
         self.assertTrue(self.auth.verify("admin-password"))
@@ -2000,6 +2030,11 @@ class WebAppTests(unittest.TestCase):
             self.call(request("POST", "/api/config/ca",
                               {"pem": pem}, token=token))
         self.assertEqual(400, raised.exception.status)
+        self.app.config.values["ca_file"] = "/WORKSPACE/ca.pem"
+        with self.assertRaises(WebError) as raised:
+            self.call(request("POST", "/api/config/ca",
+                              {"pem": pem}, token=token))
+        self.assertEqual(400, raised.exception.status)
 
     def test_auto_mode_requires_confirmation(self):
         token = self.token()
@@ -2026,16 +2061,14 @@ class WebAppTests(unittest.TestCase):
 
     def test_factory_reset_requires_confirmation_and_password(self):
         token = self.token()
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/factory-reset",
-                              {"password": "admin-password"}, token=token))
-        self.assertEqual(400, raised.exception.status)
+        writer = self.call(request("POST", "/api/factory-reset",
+                                   {"password": "admin-password"}, token=token))
+        self.assertEqual(400, writer.status)
 
-        with self.assertRaises(WebError) as raised:
-            self.call(request("POST", "/api/factory-reset",
-                              {"confirm": True, "password": "wrong"},
-                              token=token))
-        self.assertEqual(401, raised.exception.status)
+        writer = self.call(request("POST", "/api/factory-reset",
+                                   {"confirm": True, "password": "wrong"},
+                                   token=token))
+        self.assertEqual(401, writer.status)
         self.assertEqual(0, self.app.factory_reset_calls)
 
     def test_factory_reset_runs_on_main_thread_and_requests_reboot(self):
@@ -2055,12 +2088,11 @@ class WebAppTests(unittest.TestCase):
     def test_factory_reset_rejects_busy_device(self):
         token = self.token()
         self.assertTrue(self.app.begin_operation("serial"))
-        with self.assertRaises(WebError) as raised:
-            self.call(request(
-                "POST", "/api/factory-reset",
-                {"confirm": True, "password": "admin-password"}, token=token,
-            ))
-        self.assertEqual(409, raised.exception.status)
+        writer = self.call(request(
+            "POST", "/api/factory-reset",
+            {"confirm": True, "password": "admin-password"}, token=token,
+        ))
+        self.assertEqual(409, writer.status)
         self.assertEqual(0, self.app.factory_reset_calls)
         self.app.end_operation()
 
@@ -2091,6 +2123,12 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("output for /compact", writer.json["output"])
         self.assertEqual(main_calls + 1, self.app.main_calls)
         self.assertIsNotNone(self.app.main_sinks[-1])
+
+        with self.assertRaises(WebError) as raised:
+            self.call(request("POST", "/api/command",
+                              {"line": "/compact extra"}, token=token))
+        self.assertEqual(400, raised.exception.status)
+        self.assertEqual(main_calls + 1, self.app.main_calls)
 
         for line in (
                 "/memory append note",
@@ -2256,6 +2294,37 @@ class WebAppTests(unittest.TestCase):
             request("POST", "/api/login", {"password": "admin-password"}))
         self.assertEqual(503, writer.status)
         self.assertFalse(self.auth.login_lock.locked())
+
+    def test_password_hashing_routes_detach_from_accept_thread(self):
+        started = []
+
+        def starter(work, writer):
+            started.append((work, writer))
+
+        self.app.web_turn_starter = starter
+        setup_writer = FakeWriter()
+        self.web.handle(request("POST", "/api/setup", {
+            "password": "admin-password", "confirm": "admin-password",
+        }), setup_writer)
+        self.assertTrue(setup_writer.detached)
+        self.assertEqual(1, len(started))
+
+        token = self.token()
+        config_writer = FakeWriter()
+        self.web.handle(request("POST", "/api/config", {
+            "web_password": "another-password",
+            "current_password": "admin-password",
+            "confirm_password": "another-password",
+        }, token=token), config_writer)
+        self.assertTrue(config_writer.detached)
+        self.assertEqual(2, len(started))
+
+        reset_writer = FakeWriter()
+        self.web.handle(request("POST", "/api/factory-reset", {
+            "confirm": True, "password": "admin-password",
+        }, token=token), reset_writer)
+        self.assertTrue(reset_writer.detached)
+        self.assertEqual(3, len(started))
 
     def test_api_test_endpoint_detaches(self):
         token = self.token()
@@ -2424,13 +2493,12 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual("staged-model", current.json["model"])
             self.assertTrue(current.json["config_pending"])
 
-            with self.assertRaises(WebError) as raised:
-                self.call(request("POST", "/api/config", {
-                    "web_password": "another-password",
-                    "current_password": "admin-password",
-                    "confirm_password": "another-password",
-                }, token=token))
-            self.assertEqual(409, raised.exception.status)
+            writer = self.call(request("POST", "/api/config", {
+                "web_password": "another-password",
+                "current_password": "admin-password",
+                "confirm_password": "another-password",
+            }, token=token))
+            self.assertEqual(409, writer.status)
             self.assertTrue(self.auth.verify("admin-password"))
         finally:
             self.app.end_operation()
@@ -2579,6 +2647,32 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(1, self.app.agent.feedback_calls)
         self.assertEqual(1, self.app.main_calls)
         self.assertGreaterEqual(self.app.prepare_calls, 2)
+
+    def test_chat_cancelled_execution_skips_auto_feedback(self):
+        token = self.token()
+        self.app.config.values["auto_run"] = True
+        self.app.config.values["auto_feedback"] = True
+        self.app.agent.ask_code = "print(1)"
+        cancelled = FakeResult(ok=False, output="", error="stopped")
+        cancelled.cancelled = True
+        self.app.agent.execute_result = cancelled
+        writer = self.call(request("POST", "/api/chat",
+                                   {"text": "run"}, token=token))
+        kinds = [event["t"] for event in writer.events]
+        self.assertIn("execution", kinds)
+        self.assertNotIn("feedback", kinds)
+        self.assertEqual("done", kinds[-1])
+        self.assertEqual(0, self.app.agent.feedback_calls)
+
+    def test_null_text_fields_do_not_become_the_string_none(self):
+        token = self.token()
+        with self.assertRaises(WebError) as raised:
+            self.call(request("POST", "/api/chat", {"text": None}, token=token))
+        self.assertEqual(400, raised.exception.status)
+        self.assertEqual([], self.app.agent.ask_calls)
+        with self.assertRaises(WebError) as raised:
+            self.call(request("POST", "/api/command", {"line": None}, token=token))
+        self.assertEqual(400, raised.exception.status)
 
     def test_infinite_auto_code_waits_when_background_is_disabled(self):
         token = self.token()
@@ -2852,6 +2946,21 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(1, len(status.json["schedules"]))
         self.assertEqual(
             "blink", status.json["schedules"][0]["name"])
+
+    def test_schedule_code_type_whitespace_requires_confirmation(self):
+        token = self.token()
+        for task_type in (" code", "code ", " Code\t"):
+            with self.assertRaises(WebError) as raised:
+                self.call(request("POST", "/api/schedules", {
+                    "action": "create",
+                    "type": task_type,
+                    "name": "blink",
+                    "source": "print(1)",
+                    "when": "once",
+                    "delay_s": 30,
+                }, token=token))
+            self.assertEqual(400, raised.exception.status)
+            self.assertEqual("confirm", raised.exception.code)
 
 
 class WebTurnSinkTests(unittest.TestCase):

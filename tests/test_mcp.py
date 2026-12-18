@@ -128,6 +128,43 @@ class MCPClientTests(unittest.TestCase):
                          tools_call[2]["Accept"])
         self.assertEqual("Bearer secret", tools_call[2]["Authorization"])
 
+    def test_list_tools_marks_truncation_at_max_tools(self):
+        tools = [
+            {"name": "a", "inputSchema": {"type": "object"}},
+            {"name": "b", "inputSchema": {"type": "object"}},
+        ]
+        client, http = self.client(init_sequence(tools=tools), max_tools=1)
+        client.initialize()
+        listed = client.list_tools()
+        self.assertEqual(["a"], [tool["name"] for tool in listed])
+        self.assertTrue(client.last_tools_truncated)
+
+    def test_tool_name_and_session_id_reject_header_injection(self):
+        client, _ = self.client(init_sequence())
+        client.initialize()
+        with self.assertRaises(MCPError):
+            client.call_tool("echo\r\nX-Injected: 1", {})
+        client, _ = self.client([
+            json_response({"jsonrpc": "2.0", "id": 1, "result": {}},
+                          headers={"mcp-session-id": "bad\r\nX-Evil: 1"}),
+        ])
+        with self.assertRaises(MCPError):
+            client.initialize()
+
+    def test_request_202_without_result_is_an_error(self):
+        client, _ = self.client([
+            json_response({
+                "jsonrpc": "2.0", "id": 1,
+                "result": {"protocolVersion": "2025-11-25",
+                           "capabilities": {}, "serverInfo": {}},
+            }),
+            FakeReader(b"", 202),
+            FakeReader(b"", 202),
+        ])
+        client.initialize()
+        with self.assertRaises(MCPError):
+            client.call_tool("echo", {})
+
     def test_sse_tools_list(self):
         responses = init_sequence()[:2] + [
             sse_response([
@@ -412,6 +449,28 @@ class MCPManagerTests(unittest.TestCase):
         result = manager.call("mcp__demo__missing", {})
         self.assertFalse(result.ok)
         self.assertIn("Unknown MCP tool", result.error)
+
+    def test_refresh_budget_does_not_cache_short_timeout_client(self):
+        self.store.save([server(timeout_s=60)])
+        http = FakeHttp(init_sequence() + init_sequence() + [
+            json_response({
+                "jsonrpc": "2.0", "id": 3,
+                "result": {"content": [{"type": "text", "text": "ok"}]},
+            }),
+        ])
+        config = DummyConfig(mcp_file="/mcp.json", mcp_refresh_budget_s=1)
+        manager = MCPManager(
+            config, http, self.store,
+            on_confirm=lambda *args: True,
+        )
+        manager.refresh()
+        self.assertEqual({}, manager.clients)
+        self.assertEqual(60, manager.tools[0]["server_config"]["timeout_s"])
+        self.assertEqual(5, http.calls[0][3].get("timeout"))
+        result = manager.call("mcp__demo__echo", {})
+        self.assertTrue(result.ok)
+        self.assertEqual(6, len(http.calls))
+        self.assertEqual(60, http.calls[3][3].get("timeout"))
 
 
 if __name__ == "__main__":

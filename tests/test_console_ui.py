@@ -763,6 +763,36 @@ class ApplicationConstructionTests(unittest.TestCase):
             app.command("/memory replace 115200 => 921600")
             self.assertIn("921600", app.memory.bundle()["content"])
 
+    def test_serial_history_and_memory_output_are_bounded(self):
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch("harness.console.SerialUI",
+                            lambda _feed: FakeSerial()):
+                app = Application(
+                    root=root,
+                    config=MutableConfig(
+                        web_enabled=False, web_output_limit=512),
+                    supervisor=QuietSupervisor(),
+                )
+            app.agent.history = [
+                {"role": "user", "content": "y" * 1000}
+                for _ in range(30)
+            ]
+            app.command("/history")
+            history_output = "\n".join(
+                str(call[1]) for call in app._serial_ui.calls
+                if call[0] == "line")
+            self.assertIn("older message(s) omitted", history_output)
+            self.assertIn("history output truncated", history_output)
+            self.assertLess(len(history_output), 2000)
+            app.memory.append("z" * 2000)
+            app._serial_ui.calls[:] = []
+            app.command("/memory")
+            memory_output = "\n".join(
+                str(call[1]) for call in app._serial_ui.calls
+                if call[0] == "line")
+            self.assertIn("output truncated", memory_output)
+            self.assertLess(len(memory_output), 1000)
+
     def test_search_provider_command_only_accepts_auto_or_bing(self):
         with tempfile.TemporaryDirectory() as root:
             with mock.patch("harness.console.SerialUI",
@@ -1311,6 +1341,18 @@ class ApplicationBackgroundTests(unittest.TestCase):
 
         calls[:] = []
         app._serial_ui = PendingSerial()
+        app.idle()
+        self.assertEqual([], calls)
+
+        class PollPendingSerial:
+            def has_pending_line(self):
+                return False
+
+            def has_pending_input(self):
+                return True
+
+        calls[:] = []
+        app._serial_ui = PollPendingSerial()
         app.idle()
         self.assertEqual([], calls)
 

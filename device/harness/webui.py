@@ -1687,6 +1687,7 @@ function escapeHtmlText(text){
 }
 function safeMarkdownUrl(url){
   var value=String(url||'');
+  if(value.indexOf(String.fromCharCode(92))>=0) return '';
   return /^(https?:\/\/|mailto:|\/(?!\/))/i.test(value)?value:'';
 }
 function markdownInline(text){
@@ -2877,17 +2878,9 @@ function syncBackground(status){
     return;
   }
   if(!active) stopBackgroundPoll();
-  if(state.historyLoaded&&!state.streaming&&!state.backgroundResuming){
-    var autoState=status.auto||{};
-    var deviceAuto=!!(autoState.run&&autoState.feedback!==false);
-    var feedback=!(autoState.feedback===false);
-    var ready=jobs.filter(function(bg){return bg.phase==='ready'&&bg.result;});
-    var autoJob=null;
-    for(var i=0;i<ready.length;i++){
-      if(!ready[i].recovered){autoJob=ready[i];break;}
-    }
-    if(autoJob&&feedback&&!deviceAuto) autoContinueBackground(autoJob.id);
-  }
+  /* AUTO-mode ready jobs are continued by the device main thread. The
+     browser must not auto-continue them: manual mode and auto_feedback=false
+     keep the explicit continue/discard controls. */
 }
 
 /* ---------- scheduled tasks ---------- */

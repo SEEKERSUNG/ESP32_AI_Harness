@@ -13,7 +13,15 @@ try:
 except ImportError:
     _thread = None
 
-from .config import ConfigError, join_path, read_json, remove_file, write_json
+from .config import (
+    ConfigError,
+    _replace,
+    join_path,
+    read_json,
+    recover_json_file,
+    remove_file,
+    write_json,
+)
 
 
 DEFAULT_PATH = "/state/conversation.json"
@@ -45,11 +53,7 @@ def _write_json_fed(path, value, feed):
                 feed()
             except Exception:
                 pass
-    try:
-        os.rename(temporary, path)
-    except OSError:
-        remove_file(path)
-        os.rename(temporary, path)
+    _replace(temporary, path)
     try:
         feed()
     except Exception:
@@ -137,6 +141,10 @@ class ConversationStore:
     def _load_locked(self):
         if not self.enabled:
             return None
+        recover_json_file(
+            self.path,
+            lambda data: (isinstance(data, dict)
+                          and isinstance(data.get("messages"), list)))
         try:
             data = read_json(self.path, None)
         except (ConfigError, OSError, ValueError) as exc:
@@ -689,6 +697,11 @@ class BackgroundStore:
     def load_jobs(self):
         if not self.enabled:
             return []
+        recover_json_file(
+            self.path,
+            lambda data: isinstance(data, dict)
+            and (isinstance(data.get("jobs"), list)
+                 or isinstance(data.get("job"), dict)))
         try:
             data = read_json(self.path, None)
         except (ConfigError, OSError, ValueError) as exc:

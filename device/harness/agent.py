@@ -1925,6 +1925,9 @@ OBSERVATION_PREFIXES = (
 # a compaction window. Head and tail are kept so both the command and the
 # final result remain visible to the summary model.
 SUMMARY_OBSERVATION_CHARS = 4096
+# Markers and role labels for one partial-message summary window. Keep the
+# window payload comfortably below the configured summary input limit.
+SUMMARY_WINDOW_RESERVE = 96
 
 
 def _is_context_meta_question(text):
@@ -2092,6 +2095,10 @@ class Agent:
         self.on_tool_result = None
         self.last_streamed = False
         self._compacting = False
+        # In-memory resume cursor for an oversized message that needs more
+        # summary windows than one compaction call may issue. It is tied to
+        # the exact message object and discarded whenever history is replaced.
+        self._compact_resume = None
         self._system_tokens = None
         # Visibility for context loss: hard limits must never silently remove
         # unsummarized messages.
@@ -2204,6 +2211,7 @@ class Agent:
             raise AgentError("Rewind target is not a user message")
         removed = len(self.history) - index
         self.history = self.history[:index]
+        self._compact_resume = None
         # Pending actions belong to the discarded turn.
         self.pending_source = None
         self.pending_skill = None
@@ -2393,12 +2401,14 @@ class Agent:
                 self.mcp.ensure_loaded()
             except Exception as exc:
                 self._notice("MCP refresh failed: %s" % self._brief_error(exc))
-        self._maybe_auto_compact(extra_messages)
         tool_rounds = 0
         tool_log = []
         format_rounds = 0
         action_rounds = 0
         while True:
+            # Tool results accumulate in extra_messages during the turn, so
+            # re-check the combined budget before every model request.
+            self._maybe_auto_compact(extra_messages)
             messages = self._build_messages(extra_messages)
             tools = self._native_tool_definitions()
             response = self._complete(messages, tools=tools)
@@ -4255,6 +4265,8 @@ class Agent:
                 ca_file=self.config.get("ca_file"),
             )
             body = response.body.decode()
+        except LLMStreamCancelled:
+            raise
         except Exception as exc:
             return None, "request failed: %s" % exc
         if response.status < 200 or response.status >= 300:
@@ -4752,6 +4764,8 @@ class Agent:
                 ca_file=self.config.get("ca_file"),
             )
             body = response.body.decode("utf-8", "replace")
+        except LLMStreamCancelled:
+            raise
         except Exception as exc:
             return None, "request failed: %s" % exc
         if response.status < 200 or response.status >= 300:
@@ -4890,6 +4904,10 @@ class Agent:
                 for entry in entries:
                     lines.append("- %s (%s, %s chars)" % (
                         entry["path"], entry["kind"], entry["size"]))
+                if getattr(self.workspace, "last_list_truncated", False):
+                    lines.append(
+                        "... listing truncated at workspace_list_limit; "
+                        "use action=list with a narrower path")
                 return ToolResult(True, "\n".join(lines), "", 0)
             if action == "read":
                 path = args.get("path")
@@ -5333,6 +5351,7 @@ class Agent:
                     restored_message["reasoning"] = reasoning[:4096]
                 restored.append(restored_message)
         self.history = restored
+        self._compact_resume = None
         self.summary = state.get("summary") or ""
         if not isinstance(self.summary, str):
             self.summary = ""
@@ -5521,6 +5540,7 @@ class Agent:
         self.history = []
         self.summary = ""
         self.original_request = ""
+        self._compact_resume = None
         self._system_tokens = None
         self._system_tokens_at = None
         self.pending_source = None
@@ -5566,6 +5586,13 @@ class Agent:
                and (len(self.history) > max_messages
                     or chars > max_chars
                     or tokens > context_tokens)):
+            if (self._compact_resume is not None
+                    and self._compact_resume.get("message")
+                    is self.history[0]):
+                # The front message is only partially summarized. Keep it
+                # until all of its summary windows are covered; the
+                # last-resort trim must not turn partial coverage into loss.
+                break
             removed = self.history.pop(0)
             chars -= self._message_chars([removed])
             tokens -= self._messages_tokens([removed])
@@ -5580,6 +5607,10 @@ class Agent:
                     "summary; older context is incomplete. Compress earlier "
                     "or raise history_messages/history_chars/context_tokens."
                     % removed_count)
+        if self._compact_resume is not None:
+            cursor_message = self._compact_resume.get("message")
+            if not any(message is cursor_message for message in self.history):
+                self._compact_resume = None
 
     def _system_content(self):
         if self._native_tools_enabled():
@@ -5834,9 +5865,27 @@ class Agent:
                 "Context summary requests use thinking=disabled "
                 "(configured thinking=%s)." % configured_thinking)
         old_summary = self.summary
+        old_resume = self._compact_resume
+        partial_offset = 0
+        if old_resume is not None and old_messages:
+            if old_resume.get("message") is old_messages[0]:
+                try:
+                    partial_offset = int(old_resume.get("offset", 0))
+                except (TypeError, ValueError):
+                    partial_offset = 0
+                if partial_offset < 0:
+                    partial_offset = 0
+                if partial_offset:
+                    first_line = self._summary_line(
+                        old_messages[0], SUMMARY_OBSERVATION_CHARS)
+                    if partial_offset >= len(first_line):
+                        partial_offset = 0
+        if partial_offset == 0:
+            self._compact_resume = None
         covered = 0
         chunks = 0
         stopped = ""
+        requests_succeeded = 0
         self._compacting = True
         try:
             while covered < len(old_messages) and chunks < chunk_limit:
@@ -5856,13 +5905,16 @@ class Agent:
                     input_limit - len(anchor_prefix) - len(existing_prefix))
                 if transcript_limit < 512:
                     transcript_limit = 512
-                chunk, count = self._summary_chunk(
+                chunk, count, next_offset = self._summary_chunk(
                     old_messages, covered, transcript_limit,
-                    SUMMARY_OBSERVATION_CHARS)
+                    SUMMARY_OBSERVATION_CHARS, partial_offset)
                 if feed is not None:
                     feed()
-                if count <= 0:
+                if not chunk and count <= 0:
                     stopped = "no message fit the summary window"
+                    break
+                if count <= 0 and next_offset <= partial_offset:
+                    stopped = "summary window made no progress"
                     break
                 transcript = anchor_prefix + existing_prefix + chunk
                 messages = [
@@ -5883,16 +5935,20 @@ class Agent:
                     # Nothing has been removed yet; discard partial summary
                     # merges so the next run starts from the committed state.
                     self.summary = old_summary
+                    self._compact_resume = old_resume
                     raise
                 except Exception as exc:
                     if covered == 0:
                         self.summary = old_summary
+                        self._compact_resume = old_resume
                         raise
                     stopped = self._brief_error(exc)
                     break
                 summary = (summary or "").strip()
                 if not summary:
                     if covered == 0:
+                        self.summary = old_summary
+                        self._compact_resume = old_resume
                         raise AgentError(
                             "Compaction returned an empty summary")
                     stopped = "empty summary"
@@ -5906,9 +5962,28 @@ class Agent:
                     else:
                         summary = summary[:summary_limit]
                 self.summary = summary
-                covered += count
+                requests_succeeded += 1
+                if count > 0:
+                    covered += count
+                    partial_offset = 0
+                    self._compact_resume = None
+                else:
+                    partial_offset = next_offset
+                    self._compact_resume = {
+                        "message": old_messages[covered],
+                        "offset": partial_offset,
+                    }
                 chunks += 1
             if covered <= 0:
+                if requests_succeeded and partial_offset > 0:
+                    self._system_tokens = None
+                    self._system_tokens_at = None
+                    self._persist()
+                    self._notice(
+                        "Partially summarized an oversized older message; it "
+                        "remains in history and compaction will continue on "
+                        "the next request or /compact.")
+                    return True
                 if stopped:
                     raise AgentError("Compaction failed: %s" % stopped)
                 raise AgentError("Compaction produced no summary")
@@ -5927,6 +6002,10 @@ class Agent:
                     " %s older messages remain unsummarized; auto-compaction "
                     "will continue later or run /compact again."
                     % (len(old_messages) - covered))
+                if self._compact_resume is not None:
+                    notice += (
+                        " An oversized message was partially summarized and "
+                        "kept in history; compaction will continue later.")
             if stopped:
                 notice += " Compaction stopped early: %s." % stopped
             self._notice(notice)
@@ -5951,29 +6030,138 @@ class Agent:
             tail = budget - head
             content = content[:head] + marker + content[-tail:]
         label = "observation" if kind == "observation" else role
-        return "%s: %s\n" % (label, content)
+        return "%s: %s%s\n" % (
+            label, content, Agent._summary_extras(message))
+
+    @staticmethod
+    def _summary_extras(message):
+        """Return summary-readable metadata, omitting thinking signatures."""
+        parts = []
+        calls = message.get("tool_calls")
+        if calls:
+            try:
+                encoded = json.dumps(calls)
+            except Exception:
+                encoded = str(calls)
+            parts.append("Tool calls: " + encoded)
+        blocks = None
+        raw_blocks = message.get("assistant_blocks")
+        if isinstance(raw_blocks, list) and raw_blocks:
+            blocks = raw_blocks
+        else:
+            candidate = message.get("thinking_blocks")
+            if isinstance(candidate, list):
+                blocks = candidate
+        thinking = []
+        if blocks:
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                block_type = block.get("type")
+                if block_type == "thinking":
+                    text = block.get("thinking")
+                    if not isinstance(text, str) or not text:
+                        text = block.get("text")
+                    if isinstance(text, str) and text:
+                        thinking.append(text)
+                elif block_type == "redacted_thinking":
+                    data = block.get("data")
+                    if isinstance(data, str) and data:
+                        thinking.append(
+                            "[redacted thinking omitted: %s chars]"
+                            % len(data))
+                    else:
+                        thinking.append("[redacted thinking omitted]")
+        if not thinking:
+            reasoning = message.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                thinking.append(reasoning)
+        if thinking:
+            parts.append("Thinking: " + "\n".join(thinking))
+        if not parts:
+            return ""
+        return "\n" + "\n".join(parts)
 
     @classmethod
     def _summary_chunk(cls, messages, start, limit,
-                       observation_limit=SUMMARY_OBSERVATION_CHARS):
-        """Build the oldest-first chunk and count fully covered messages."""
+                       observation_limit=SUMMARY_OBSERVATION_CHARS,
+                       offset=0):
+        """Build one oldest-first summary chunk.
+
+        Returns ``(text, complete_count, next_offset)``. Only messages whose
+        complete serialized line was included count as covered. When
+        ``complete_count`` is zero, ``next_offset`` is the forward offset into
+        ``messages[start]`` for the next window.
+        """
+        if start >= len(messages):
+            return "", 0, 0
+        if offset < 0:
+            offset = 0
+        if offset:
+            line = cls._summary_line(messages[start], observation_limit)
+            if offset < len(line):
+                text, next_offset, complete = cls._summary_window(
+                    line, offset, limit)
+                if complete:
+                    return text, 1, 0
+                return text, 0, next_offset
+            offset = 0
         parts = []
         total = 0
         index = start
         while index < len(messages):
             line = cls._summary_line(messages[index], observation_limit)
             if len(line) > limit:
-                marker = "\n...[message truncated for compaction]...\n"
-                if limit > len(marker) + 8:
-                    line = line[:limit - len(marker)] + marker
-                else:
-                    line = line[:limit]
+                if not parts:
+                    text, next_offset, complete = cls._summary_window(
+                        line, 0, limit)
+                    if complete:
+                        return text, 1, 0
+                    return text, 0, next_offset
+                break
             if total + len(line) > limit:
                 break
             parts.append(line)
             total += len(line)
             index += 1
-        return "".join(parts), index - start
+        return "".join(parts), index - start, 0
+
+    @classmethod
+    def _summary_window(cls, line, offset, limit):
+        """Split one oversized summary line into a bounded window.
+
+        Returns ``(text, next_offset, complete)``. ``next_offset`` always
+        advances and ``complete`` is true only at the end of the line.
+        """
+        if limit < 1:
+            limit = 1
+        if offset < 0:
+            offset = 0
+        if offset >= len(line):
+            return "", offset, True
+        if limit < 128:
+            end = min(len(line), offset + max(1, limit))
+            return line[offset:end], end, end >= len(line)
+        body_limit = limit - SUMMARY_WINDOW_RESERVE
+        if body_limit < 1:
+            body_limit = max(1, limit // 2)
+        start = offset
+        end = min(len(line), start + body_limit)
+        label = "[message window: chars %s-%s of %s]\n" % (
+            start + 1, end, len(line))
+        suffix = ("\n...[continued]...\n" if end < len(line)
+                  else "\n...[end of message]...\n")
+        text = label + line[start:end] + suffix
+        if len(text) > limit:
+            overflow = len(text) - limit
+            end = max(start + 1, end - overflow)
+            text = label + line[start:end] + suffix
+            if len(text) > limit:
+                # Markers alone exceed a pathologically small limit; emit a
+                # bare slice so the caller still makes forward progress.
+                end = min(len(line), start + max(1, limit))
+                text = line[start:end]
+        return text, end, end >= len(line)
 
     @staticmethod
     def _message_text(message):
@@ -5986,6 +6174,26 @@ class Agent:
                 content += json.dumps(calls)
             except Exception:
                 content += str(calls)
+        # Anthropic replays thinking blocks with their signatures on every
+        # native tool round. They are part of the request size even though
+        # they are not in content/tool_calls, so count them in the budget.
+        thinking = None
+        raw_blocks = message.get("assistant_blocks")
+        if isinstance(raw_blocks, list) and raw_blocks:
+            thinking = [
+                block for block in raw_blocks
+                if isinstance(block, dict)
+                and block.get("type") in ("thinking", "redacted_thinking")
+            ]
+        else:
+            blocks = message.get("thinking_blocks")
+            if isinstance(blocks, list):
+                thinking = blocks
+        if thinking:
+            try:
+                content += json.dumps(thinking)
+            except Exception:
+                content += str(thinking)
         return content
 
     @staticmethod

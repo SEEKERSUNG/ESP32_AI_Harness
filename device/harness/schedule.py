@@ -16,7 +16,7 @@ except ImportError:
     _thread = None
 
 from . import clock
-from .config import join_path, read_json, remove_file, write_json
+from .config import join_path, read_json, recover_json_file, remove_file, write_json
 from .executor import compile_source, describe_compile_error
 
 DEFAULT_PATH = "/state/schedules.json"
@@ -127,6 +127,10 @@ class ScheduleStore:
         self.last_error = ""
 
     def load(self):
+        recover_json_file(
+            self.path,
+            lambda data: isinstance(data, dict)
+            and isinstance(data.get("tasks"), list))
         try:
             data = read_json(self.path, {})
         except Exception as exc:
@@ -233,10 +237,10 @@ class Scheduler:
     def _normalize(self, raw):
         if not isinstance(raw, dict):
             return None
-        task_type = str(raw.get("type", "prompt") or "prompt").lower()
+        task_type = str(raw.get("type", "prompt") or "prompt").strip().lower()
         if task_type not in TYPES:
             return None
-        when = str(raw.get("when", "") or "").lower()
+        when = str(raw.get("when", "") or "").strip().lower()
         if when not in WHENS:
             return None
         try:
@@ -270,6 +274,13 @@ class Scheduler:
         timeout = raw.get("timeout")
         if timeout is not None:
             timeout = _bounded_int(timeout, 0, 0, 86400)
+        if when == "interval":
+            every_s = _bounded_int(
+                raw.get("every_s", 0) or 0,
+                self.min_interval, self.min_interval, MAX_INTERVAL_S)
+        else:
+            every_s = _bounded_int(
+                raw.get("every_s", 0) or 0, 0, 0, MAX_INTERVAL_S)
         task = {
             "id": task_id,
             "name": name,
@@ -282,8 +293,7 @@ class Scheduler:
                 raw.get("delay_s", 0) or 0, 0, 0, MAX_DELAY_S),
             "at_text": _clip(str(raw.get("at_text", "") or "").strip(),
                              MAX_AT_TEXT),
-            "every_s": _bounded_int(
-                raw.get("every_s", 0) or 0, 0, 0, MAX_INTERVAL_S),
+            "every_s": every_s,
             "enabled": _as_bool(raw.get("enabled", True), True),
             "created": max(0, created),
             "next_run": next_run,
@@ -296,6 +306,7 @@ class Scheduler:
             # opportunity; at-least-once is safer than silently skipping a
             # user's scheduled action.
             "running_since": 0,
+            "manual_run": _as_bool(raw.get("manual_run", False), False),
         }
         if when == "daily" and _parse_clock_text(task["at_text"]) is None:
             return None
@@ -364,6 +375,7 @@ class Scheduler:
                 "run_count": 0,
                 "attempts": 0,
                 "running_since": 0,
+                "manual_run": False,
             }
             self.tasks.append(task)
         finally:
@@ -453,25 +465,30 @@ class Scheduler:
         self._acquire()
         try:
             task = None
-            for candidate in self.tasks:
+            index = -1
+            for position, candidate in enumerate(self.tasks):
                 if candidate.get("id") == target:
                     task = candidate
+                    index = position
                     break
             if task is None:
                 raise ValueError("No scheduled task #%s" % target)
+            # Build and validate a complete candidate first. A rejected field
+            # must leave the in-memory task byte-for-byte unchanged.
+            updated = dict(task)
             changed = False
             if "name" in fields:
                 name = _clip(str(fields.get("name") or "").strip(), MAX_NAME)
                 if name:
-                    task["name"] = name
+                    updated["name"] = name
                     changed = True
-            task_type = task["type"]
+            task_type = updated["type"]
             if "type" in fields:
                 new_type = str(fields.get("type") or "").strip().lower()
                 if new_type not in TYPES:
                     raise ValueError("type must be prompt or code")
                 task_type = new_type
-                task["type"] = new_type
+                updated["type"] = new_type
                 changed = True
             if "prompt" in fields and task_type == "prompt":
                 prompt = str(fields.get("prompt") or "").strip()
@@ -480,7 +497,7 @@ class Scheduler:
                 if len(prompt) > MAX_PROMPT:
                     raise ValueError(
                         "prompt exceeds %s characters" % MAX_PROMPT)
-                task["prompt"] = prompt
+                updated["prompt"] = prompt
                 changed = True
             if "source" in fields and task_type == "code":
                 source = str(fields.get("source") or "").strip()
@@ -493,46 +510,41 @@ class Scheduler:
                     compile_source(source, "<scheduled-code>")
                 except Exception as exc:
                     raise ValueError(describe_compile_error(exc, source))
-                task["source"] = source
+                updated["source"] = source
                 changed = True
             if "timeout" in fields and task_type == "code":
-                task["timeout"] = (
+                updated["timeout"] = (
                     None if fields.get("timeout") is None
                     else _bounded_int(fields.get("timeout"), 0, 0, 86400))
                 changed = True
-            if task_type == "prompt" and not task.get("prompt"):
+            if task_type == "prompt" and not updated.get("prompt"):
                 raise ValueError("prompt is required for a prompt task")
-            if task_type == "code" and not task.get("source"):
+            if task_type == "code" and not updated.get("source"):
                 raise ValueError("source is required for a code task")
             schedule_keys = ("when", "delay_s", "at", "every_s")
-            schedule_changed = False
-            for key in schedule_keys:
-                if key in fields:
-                    schedule_changed = True
-                    break
+            schedule_changed = any(key in fields for key in schedule_keys)
             if schedule_changed:
-                when = str(fields.get("when", task["when"]) or "").strip().lower()
+                when = str(fields.get("when", updated["when"]) or "").strip().lower()
                 if when not in WHENS:
                     raise ValueError("when must be once, interval or daily")
                 schedule = self._schedule_fields(when, fields, now_epoch)
-                task["when"] = when
-                task["delay_s"] = schedule["delay_s"]
-                task["at_text"] = schedule["at_text"]
-                task["every_s"] = schedule["every_s"]
-                task["next_run"] = schedule["next_run"]
-                task["attempts"] = 0
-                task["last_error"] = ""
-                if "enabled" not in fields:
-                    task["enabled"] = True
+                updated["when"] = when
+                updated["delay_s"] = schedule["delay_s"]
+                updated["at_text"] = schedule["at_text"]
+                updated["every_s"] = schedule["every_s"]
+                updated["next_run"] = schedule["next_run"]
+                updated["attempts"] = 0
+                updated["last_error"] = ""
                 changed = True
             if "enabled" in fields:
-                task["enabled"] = _as_bool(fields.get("enabled"), True)
-                if task["enabled"]:
-                    task["attempts"] = 0
+                updated["enabled"] = _as_bool(fields.get("enabled"), True)
+                if updated["enabled"]:
+                    updated["attempts"] = 0
                 changed = True
             if changed:
+                self.tasks[index] = updated
                 self._save_locked()
-            return dict(task)
+            return dict(updated)
         finally:
             self._release()
 
@@ -589,7 +601,7 @@ class Scheduler:
                 if task.get("running_since"):
                     raise ValueError(
                         "Scheduled task #%s is already running" % target)
-                task["enabled"] = True
+                task["manual_run"] = True
                 task["next_run"] = int(now_epoch)
                 task["attempts"] = 0
                 task["last_error"] = ""
@@ -606,7 +618,7 @@ class Scheduler:
         try:
             candidate = None
             for task in self.tasks:
-                if not task.get("enabled"):
+                if not task.get("enabled") and not task.get("manual_run"):
                     continue
                 if task.get("running_since"):
                     continue
@@ -625,7 +637,8 @@ class Scheduler:
         try:
             tasks = []
             for task in self.tasks:
-                if not task.get("enabled") or task.get("running_since"):
+                if ((not task.get("enabled") and not task.get("manual_run"))
+                        or task.get("running_since")):
                     continue
                 next_run = int(task.get("next_run", 0) or 0)
                 if next_run <= 0 or next_run > now_epoch:
@@ -648,7 +661,8 @@ class Scheduler:
             for task in self.tasks:
                 if task.get("id") != target:
                     continue
-                if not task.get("enabled") or task.get("running_since"):
+                if ((not task.get("enabled") and not task.get("manual_run"))
+                        or task.get("running_since")):
                     return None
                 if int(task.get("next_run", 0) or 0) > now_epoch:
                     return None
@@ -671,6 +685,7 @@ class Scheduler:
                 if task.get("id") != target:
                     continue
                 task["running_since"] = 0
+                task["manual_run"] = False
                 if ok:
                     task["last_status"] = "ok"
                     task["last_error"] = ""
@@ -686,8 +701,6 @@ class Scheduler:
                     if attempts < MAX_ATTEMPTS:
                         task["attempts"] = attempts
                         task["next_run"] = int(now_epoch) + RETRY_DELAY_S
-                        if task["when"] == "once":
-                            task["enabled"] = True
                     else:
                         task["attempts"] = 0
                         if task["when"] == "once":

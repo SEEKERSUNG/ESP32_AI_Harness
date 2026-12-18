@@ -11,7 +11,7 @@ from .agent import (
     auto_source_is_safe,
     message_kind,
 )
-from .config import ConfigDraft, read_text, write_text
+from .config import ConfigDraft, ConfigError, read_text, validate_ca_path, write_text
 from .llm import (
     LLMStreamCancelled,
     default_base_url,
@@ -291,8 +291,8 @@ class WebTurnSink:
         self.flush()
         value = {
             "t": "question",
-            "header": str(question.get("header", "Question"))[:40],
-            "question": str(question.get("question", ""))[:1000],
+            "header": str(question.get("header") or "Question")[:40],
+            "question": str(question.get("question") or "")[:1000],
             "options": question.get("options") or [],
             "allow_custom": bool(question.get("allow_custom", True)),
         }
@@ -369,8 +369,8 @@ class WebTurnSink:
             "recovered": bool(job.get("recovered")),
             "timeout_s": job.get("timeout"),
             "source_chars": int(job.get("source_chars", 0) or 0),
-            "task": str(job.get("task", ""))[:200],
-            "note": str(job.get("note", ""))[:200],
+            "task": str(job.get("task") or "")[:200],
+            "note": str(job.get("note") or "")[:200],
         })
 
     def done(self, pending, turns, user_index=None):
@@ -874,7 +874,9 @@ class WebApp:
                 if req.method == "GET":
                     writer.send_json(200, self._setup_view())
                     return
-                self._setup(req, writer)
+                # Password hashing (10k SHA-256 rounds) must not run on the
+                # HTTP accept thread.
+                self._detach_json(writer, lambda: self._setup(req, writer))
                 return
             if path == "/api/login" and req.method == "POST":
                 self._login(req, writer)
@@ -905,7 +907,16 @@ class WebApp:
                         getattr(self.app, "pending_config", None)
                         or self.app.config))
                 else:
-                    self._update_config(req, writer, token)
+                    body = self._json(req)
+                    if body.get("web_password"):
+                        # Checking the current password and hashing the new one
+                        # are deliberately detached from the accept thread.
+                        self._detach_json(
+                            writer,
+                            lambda: self._update_config(
+                                req, writer, token, body=body))
+                    else:
+                        self._update_config(req, writer, token, body=body)
                 return
             if path == "/api/config/ca" and req.method == "POST":
                 self._update_ca(req, writer)
@@ -999,7 +1010,8 @@ class WebApp:
                 self._detach_json(writer, lambda: self._test(req, writer))
                 return
             if path == "/api/factory-reset" and req.method == "POST":
-                self._factory_reset(req, writer)
+                self._detach_json(
+                    writer, lambda: self._factory_reset(req, writer))
                 return
             raise _error("Not found", 404, "invalid")
         except WebAuthError as exc:
@@ -1071,55 +1083,63 @@ class WebApp:
         if base_url and not (
                 base_url.startswith("http://") or base_url.startswith("https://")):
             raise _error("base_url must start with http:// or https://", 400, "invalid")
-        salt, digest = self.auth.password_credentials(password)
-        if not self.app.begin_operation("web-setup"):
-            raise _error("Device is busy", 409, "busy")
-        values = dict(self.app.config.values)
-        secrets = dict(self.app.config.secrets)
+        self.auth.lock_password()
         try:
+            salt, digest = self.auth.password_credentials(password)
+            if not self.app.begin_operation("web-setup"):
+                raise _error("Device is busy", 409, "busy")
+            if self.auth.configured():
+                self.app.end_operation()
+                raise _error("Setup is already complete", 409, "invalid")
+            values = dict(self.app.config.values)
+            secrets = dict(self.app.config.secrets)
             try:
-                self.app.config.set_secret("web_password_salt", salt, save=False)
-                self.app.config.set_secret("web_password_hash", digest, save=False)
-                if ssid:
-                    self.app.config.set_secret("wifi_ssid", ssid, save=False)
-                    self.app.config.set_secret("wifi_password", wifi_password, save=False)
-                self.app.config.set("api_provider", provider, save=False)
-                if base_url:
-                    self.app.config.set("base_url", base_url.rstrip("/"), save=False)
-                if model:
-                    self.app.config.set("model", model, save=False)
-                if api_key:
-                    self.app.config.set_secret("api_key", api_key, save=False)
-                self.app.config.save_all()
-                self.app.reload_llm()
-            except Exception:
-                self.app.config.values = values
-                self.app.config.secrets = secrets
                 try:
-                    # save_all() may already have written one or both files
-                    # before a later step (reload_llm) failed; restore disk
-                    # as well as RAM so setup is atomic.
+                    self.app.config.set_secret("web_password_salt", salt, save=False)
+                    self.app.config.set_secret("web_password_hash", digest, save=False)
+                    if ssid:
+                        self.app.config.set_secret("wifi_ssid", ssid, save=False)
+                        self.app.config.set_secret("wifi_password", wifi_password, save=False)
+                    self.app.config.set("api_provider", provider, save=False)
+                    if base_url:
+                        self.app.config.set("base_url", base_url.rstrip("/"), save=False)
+                    if model:
+                        self.app.config.set("model", model, save=False)
+                    if api_key:
+                        self.app.config.set_secret("api_key", api_key, save=False)
                     self.app.config.save_all()
+                    self.app.reload_llm()
                 except Exception:
-                    pass
-                raise
-            token = self.auth.password_saved()
-            if ssid:
-                self.app.pending_wifi = (ssid, wifi_password)
-            status = self._status()
-            writer.send_json(200, {
-                "ok": True,
-                "setup_required": False,
-                "wifi_connecting": bool(ssid),
-                "mode": status.get("mode", "off"),
-                "ip": status.get("sta_ip", ""),
-                "version": __version__,
-            }, extra=[("Set-Cookie", self._cookie(token))])
+                    self.app.config.values = values
+                    self.app.config.secrets = secrets
+                    try:
+                        # save_all() may already have written one or both files
+                        # before a later step (reload_llm) failed; restore disk
+                        # as well as RAM so setup is atomic.
+                        self.app.config.save_all()
+                    except Exception:
+                        pass
+                    raise
+                token = self.auth._password_saved_locked()
+                if ssid:
+                    self.app.pending_wifi = (ssid, wifi_password)
+                status = self._status()
+                writer.send_json(200, {
+                    "ok": True,
+                    "setup_required": False,
+                    "wifi_connecting": bool(ssid),
+                    "mode": status.get("mode", "off"),
+                    "ip": status.get("sta_ip", ""),
+                    "version": __version__,
+                }, extra=[("Set-Cookie", self._cookie(token))])
+            finally:
+                self.app.end_operation()
         finally:
-            self.app.end_operation()
+            self.auth.unlock_password()
 
-    def _update_config(self, req, writer, token):
-        body = self._json(req)
+    def _update_config(self, req, writer, token, body=None):
+        if body is None:
+            body = self._json(req)
         if "wifi_ssid" in body or "wifi_password" in body:
             raise _error("Use /api/wifi/connect for Wi-Fi changes", 400, "invalid")
         busy = bool(getattr(self.app, "turn_active", False))
@@ -1139,6 +1159,7 @@ class WebApp:
                 raise _error("Device is busy", 409, "busy")
             acquired = True
         token_out = token
+        password_locked = False
         try:
             pending = getattr(self.app, "pending_config", None)
             if busy and pending is not None:
@@ -1174,16 +1195,17 @@ class WebApp:
             for key in ("base_url", "model", "ca_file", "ntp_server",
                         "search_bing_url"):
                 if key in body:
-                    value = str(body[key]).strip()
+                    raw_value = body[key]
+                    value = str(raw_value if raw_value is not None else "").strip()
                     if key in ("base_url", "search_bing_url") and value and not (
                             value.startswith("http://") or value.startswith("https://")):
                         raise _error("%s must start with http:// or https://" % key)
                     if key == "ntp_server" and not value:
                         raise _error("ntp_server cannot be empty", 400, "invalid")
-                    if key == "ca_file" and value:
-                        if (not value.startswith("/") or not value.endswith(".pem")
-                                or ".." in value
-                                or value.startswith("/workspace/")):
+                    if key == "ca_file":
+                        try:
+                            value = validate_ca_path(value)
+                        except ConfigError:
                             raise _error(
                                 "CA path must be an absolute .pem path outside "
                                 "/workspace", 400, "invalid")
@@ -1348,18 +1370,24 @@ class WebApp:
                 draft.set_secret("api_key", "", save=False)
                 draft.model_changed = True
             elif body.get("api_key"):
-                draft.set_secret("api_key", str(body["api_key"]), save=False)
+                draft.set_secret(
+                    "api_key", str(body["api_key"] or ""), save=False)
                 draft.model_changed = True
             if body.get("ap_password"):
-                ap_password = str(body["ap_password"])
+                ap_password = str(body["ap_password"] or "")
                 if len(ap_password) < 8 or len(ap_password) > 63:
                     raise _error("AP password must be 8-63 characters", 400, "invalid")
                 draft.set_secret("ap_password", ap_password, save=False)
             if new_password:
                 if not isinstance(new_password, str):
                     raise _error("New password must be text", 400, "invalid")
+                # Hold the credential lock across verification, the config
+                # write and session rotation so a concurrent login cannot
+                # create a session from the old password.
+                self.auth.lock_password()
+                password_locked = True
                 if not body.get("current_password") or not self.auth.verify(
-                        str(body.get("current_password", ""))):
+                        str(body.get("current_password") or "")):
                     raise _error("Current password is incorrect", 401, "auth")
                 if new_password != body.get("confirm_password"):
                     raise _error("New passwords do not match", 400, "invalid")
@@ -1372,7 +1400,7 @@ class WebApp:
                 self.app.apply_config_draft(draft)
                 deferred = False
             if new_password:
-                token_out = self.auth.password_saved()
+                token_out = self.auth._password_saved_locked()
             writer.send_json(200, {
                 "ok": True, "deferred": bool(deferred),
                 "relogin_required": False,
@@ -1384,6 +1412,8 @@ class WebApp:
         finally:
             if acquired:
                 self.app.end_operation()
+            if password_locked:
+                self.auth.unlock_password()
 
     def _update_ca(self, req, writer):
         body = self._json(req, limit=65536)
@@ -1393,9 +1423,10 @@ class WebApp:
         if ("-----BEGIN CERTIFICATE-----" not in pem
                 or "-----END CERTIFICATE-----" not in pem):
             raise _error("Invalid PEM certificate", 400, "invalid")
-        ca_file = self.app.config.get("ca_file", "/ca.pem")
-        if (not ca_file.startswith("/") or not ca_file.endswith(".pem")
-                or ".." in ca_file or ca_file.startswith("/workspace/")):
+        try:
+            ca_file = validate_ca_path(
+                self.app.config.get("ca_file", "/ca.pem"))
+        except ConfigError:
             raise _error("Unsafe CA path", 400, "invalid")
         if not self.app.begin_operation("web-ca"):
             raise _error("Device is busy", 409, "busy")
@@ -1494,7 +1525,12 @@ class WebApp:
         password = body.get("password", "")
         if not isinstance(password, str) or not password:
             raise _error("Current password is required", 400, "invalid")
-        if not self.auth.verify(password):
+        self.auth.lock_password()
+        try:
+            valid = self.auth.verify(password)
+        finally:
+            self.auth.unlock_password()
+        if not valid:
             raise _error("Current password is incorrect", 401, "auth")
         if self.app.background_active():
             raise _error(
@@ -1661,12 +1697,15 @@ class WebApp:
 
     def _command(self, req, writer):
         body = self._json(req)
-        line = str(body.get("line", "")).strip()
+        line = str(body.get("line") or "").strip()
         confirm = _boolean(body, "confirm", False)
         if not line.startswith("/"):
             raise _error("Command must start with /", 400, "invalid")
         if len(line) > int(self.app.config.get("web_command_limit", 4096)):
             raise _error("Command is too long", 413, "invalid")
+        parts = line.split()
+        if parts and parts[0].lower() == "/compact" and len(parts) > 1:
+            raise _error("Usage: /compact", 400, "invalid")
         rejection = self._command_rejection(line)
         if rejection:
             raise _error(rejection, 400, "invalid")
@@ -2085,7 +2124,7 @@ class WebApp:
                     "delay_s", "at", "every_s", "timeout", "enabled"):
             if key in body:
                 fields[key] = body[key]
-        task_type = str(fields.get("type", "") or "").lower()
+        task_type = str(fields.get("type", "") or "").strip().lower()
         target_type = task_type
         if action == "update" and not target_type:
             existing = self.app.schedule_view(task_id)
@@ -2211,11 +2250,10 @@ class WebApp:
         if len(name) > 64:
             raise _error("File name is too long", 400, "invalid")
         for char in name:
-            if not ("a" <= char <= "z" or "A" <= char <= "Z"
-                    or "0" <= char <= "9" or char in "._-"):
-                raise _error(
-                    "File names may only contain letters, digits, '.', "
-                    "'_' and '-'", 400, "invalid")
+            code = ord(char)
+            if code < 32 or code == 127:
+                raise _error("File name contains a control character",
+                             400, "invalid")
         return name
 
     def _file_os_path(self, path):
@@ -2262,8 +2300,13 @@ class WebApp:
         return False
 
     @staticmethod
+    def _file_protected_container(path):
+        return path.lower() in ("/workspace", "/workspace/tmp")
+
+    @staticmethod
     def _file_mutable(path):
-        if path in FILE_PROTECTED_PATHS or path == "/workspace":
+        path = path.lower()
+        if path in ("/workspace", "/workspace/tmp"):
             return False
         return path.startswith("/workspace/")
 
@@ -2295,7 +2338,8 @@ class WebApp:
             # files; they cannot be renamed or deleted, but should not be
             # labelled as firmware/system content.
             "protected": bool(
-                not mutable and path not in FILE_PROTECTED_PATHS),
+                not mutable
+                and not self._file_protected_container(path)),
         }
 
     def _file_state(self, path):
@@ -2771,7 +2815,7 @@ class WebApp:
 
     def _chat(self, req, writer):
         body = self._json(req)
-        text = str(body.get("text", body.get("message", ""))).strip()
+        text = str(body.get("text") or body.get("message") or "").strip()
         agent = self.app.agent
         if not text:
             raise _error("Message is empty", 400, "invalid")
@@ -2950,6 +2994,16 @@ class WebApp:
                     sink.notice(
                         "Execution was interrupted; side effects this turn:\n"
                         + effects)
+            if getattr(result, "cancelled", False):
+                # A stopped execution is a deliberate user action; never start
+                # an automatic feedback turn for it.
+                try:
+                    self.app.stop_requested = False
+                except Exception:
+                    pass
+                return
+            if getattr(self.app, "stop_requested", False):
+                return
             if agent.recovered_execution:
                 sink.notice("Recovered code executed; automatic feedback is skipped.")
                 return

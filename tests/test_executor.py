@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -45,6 +46,20 @@ class ExecutorTests(unittest.TestCase):
         self.assertIn("True", result.output)
         self.assertEqual(1, recovery.started)
         self.assertEqual(1, recovery.ended)
+
+    def test_cleanup_failure_does_not_lose_result_or_stdout(self):
+        class FailingRecovery(FakeRecovery):
+            def end(self):
+                FakeRecovery.end(self)
+                raise RuntimeError("flash cleanup failed")
+
+        before = sys.stdout
+        result = Executor(
+            DummyBoard(), recovery=FailingRecovery()
+        ).execute("print('ok')")
+        self.assertTrue(result.ok)
+        self.assertIn("ok", result.output)
+        self.assertIs(before, sys.stdout)
 
     def test_generated_code_can_import_machine(self):
         machine = types.ModuleType("machine")
@@ -325,6 +340,73 @@ class ExecutorTests(unittest.TestCase):
         self.assertIn("True", result.output)
         self.assertIn("2", result.output)
 
+    def test_deadline_range_exposes_range_attributes(self):
+        check = lambda: None
+        value = executor_module.DeadlineRange(check, 1, 7, 2)
+        self.assertEqual((1, 7, 2), (value.start, value.stop, value.step))
+        self.assertEqual([1, 3, 5], list(value))
+        self.assertEqual(3, len(value))
+        self.assertEqual(range(1, 7, 2), value[::1])
+        self.assertEqual("range(1, 7, 2)", repr(value))
+
+    def test_execution_runtime_lazy_init_is_thread_safe(self):
+        created = []
+        original = executor_module._RUNTIME
+
+        class SlowRuntime:
+            def __init__(self):
+                created.append(1)
+                time.sleep(0.05)
+
+        executor_module._RUNTIME = None
+        try:
+            with mock.patch.object(
+                    executor_module, "ExecutionRuntime", SlowRuntime):
+                results = []
+                threads = [
+                    threading.Thread(
+                        target=lambda: results.append(
+                            executor_module.execution_runtime()))
+                    for _ in range(4)
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            self.assertEqual(1, len(created))
+            self.assertEqual(1, len({id(item) for item in results}))
+        finally:
+            executor_module._RUNTIME = original
+
+    def test_sleep_keeps_submillisecond_remainder(self):
+        class FakeTime:
+            def __init__(self):
+                self.sleeps = []
+                self.now = 0
+
+            def ticks_ms(self):
+                self.now += 1
+                return self.now
+
+            def ticks_diff(self, left, right):
+                return left - right
+
+            def monotonic(self):
+                return self.now / 1000.0
+
+            def sleep(self, seconds):
+                self.sleeps.append(seconds)
+
+        fake = FakeTime()
+        runtime = executor_module.execution_runtime()
+        with mock.patch.object(runtime, "real_time", fake):
+            result = Executor(
+                DummyBoard(), cancel_check=lambda: False
+            ).execute("import time\ntime.sleep(0.0004)")
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(1, len(fake.sleeps))
+        self.assertAlmostEqual(0.0004, fake.sleeps[0], places=6)
+
     def test_timeout_class_is_base_exception(self):
         self.assertTrue(issubclass(ExecutionTimeout, BaseException))
         self.assertFalse(issubclass(ExecutionTimeout, Exception))
@@ -471,6 +553,38 @@ class ExecutorTests(unittest.TestCase):
         )
         self.assertEqual(source, instrument_source(source))
 
+    def test_instrument_source_skips_parenthesised_import_with_comment(self):
+        source = (
+            "from micropython import (\n"
+            "    viper,  # native decorators below\n"
+            "    native,\n"
+            ")\n"
+            "@native\n"
+            "def f(n: int):\n"
+            "    while n:\n"
+            "        n -= 1\n"
+        )
+        self.assertEqual(source, instrument_source(source))
+
+    def test_instrument_source_skips_multiline_viper_definition(self):
+        source = (
+            "@micropython.viper\n"
+            "def add(\n"
+            "    a: int,\n"
+            "    b: int,\n"
+            ") -> int:\n"
+            "    while a < b:\n"
+            "        a += 1\n"
+            "    return a\n"
+            "\n"
+            "while flag:\n"
+            "    pass\n"
+        )
+        result = instrument_source(source)
+        self.assertIn("    while a < b:\n", result)
+        self.assertNotIn("while __h_tick() or (a < b)", result)
+        self.assertIn("while __h_tick() or (flag):", result)
+
     def test_instrument_source_bare_viper_needs_the_import(self):
         source = (
             "@viper\n"
@@ -540,6 +654,8 @@ class ExecutorTests(unittest.TestCase):
              "while __h_tick() or ((a and\n       b)):"),
             ("while chunk := read():\n    pass",
              "while __h_tick() or (chunk := read()):"),
+            ("while a and \\\r\n    b:\r\n    pass\r\n",
+             "while __h_tick() or (a and \\\r\n    b):"),
         ):
             self.assertIn(expected, instrument_source(source))
         # A while already using either checkpoint is not double-wrapped.

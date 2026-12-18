@@ -66,7 +66,7 @@ URL:  http://192.168.4.1/
 
 `/undo` 只回退对话上下文，不恢复工作区文件、Skill、Memory 或执行造成的设备状态；它会同时清除待执行代码、Skill 提案、待回答问题和最近执行结果。网页不再提供顶栏回退按钮；每条真实用户消息旁显示“回退到这里”，实时消息在正常完成或手动停止后设备回合结束时补上按钮，刷新历史后同样显示。后台任务 `queued/running` 时拒绝回退并提示先 `/background stopdiscard`；只有 `ready` 结果时网页会列出将丢弃的任务编号，确认后发送 `confirm_background:true`，串口要求 y/N 确认，不会再静默丢结果。压缩摘要不会被重建；历史索引以当前 `agent.history` 为准。
 
-自动压缩默认开启：估算上下文达到 `auto_compact_tokens`（默认 150000，可在网页设置调整，必须小于 `context_tokens`），或者历史接近实时消息/字符上限（`history_messages`/`history_chars`）时，Harness 会从最旧消息开始分片（每片不超过 `summary_input_chars`，最多 `compact_chunk_limit` 片）用流式请求合并摘要，按预算保留最近消息（优先 `compact_keep_messages` 条；单条过大时会缩小窗口，至少保留最新 1 条），并把摘要放入系统提示词。只有已经送入摘要的最旧消息才会被删除；本次没覆盖到的旧消息会保留到下次压缩，不会先删后摘要。首个用户请求会作为会话锚点单独保存并始终注入系统提示词，因此压缩后仍能回答“最初问的是什么”；`/clear` 才会重置锚点。摘要请求至少使用 `summary_timeout`（默认 300 秒），并复用 API 重试策略。`/compact` 可随时手动执行；`/context` 会报告硬裁剪丢弃的消息数。
+自动压缩默认开启：估算上下文达到 `auto_compact_tokens`（默认 150000，可在网页设置调整，必须小于 `context_tokens`），或者历史接近实时消息/字符上限（`history_messages`/`history_chars`）时，Harness 会从最旧消息开始分片（每片不超过 `summary_input_chars`，最多 `compact_chunk_limit` 片）用流式请求合并摘要，按预算保留最近消息（优先 `compact_keep_messages` 条；单条过大时会缩小窗口，至少保留最新 1 条），并把摘要放入系统提示词。只有完整送入摘要的最旧消息才会被删除；超长单条消息会按窗口跨多次摘要请求覆盖，全部窗口成功前不会计入可删除前缀；本次没覆盖到的旧消息保留到下次压缩，不会先删后摘要。摘要视图包含 tool_calls 与可读 thinking 文本（不含签名/redacted 数据），observation 仍按约 4K 头尾窗口采样。首个用户请求会作为会话锚点单独保存并始终注入系统提示词，因此压缩后仍能回答“最初问的是什么”；`/clear` 才会重置锚点。摘要请求至少使用 `summary_timeout`（默认 300 秒），并复用 API 重试策略。`/compact` 可随时手动执行；`/context` 会报告硬裁剪丢弃的消息数。
 
 模型回合进行中，网页设置保存不会立刻写入 `config.json`，而是暂存到 `ConfigDraft` 并在回合结束时原子应用；网页密码修改仍要求空闲。网页回合现在运行在独立 worker 上，回合期间 `/api/status`、`/api/history`、设置读取、任务/文件读取和 `/api/stop` 都可正常访问；第二次对话、回退、AUTO 切换和写入类维护操作仍返回 409。
 
@@ -206,7 +206,7 @@ Harness 不再支持模型自定义可执行 Tool。模型通过原生 function 
 | `/schedule` | 列出定时任务、下次执行时间和上次状态 |
 | `/schedule status ID` | 查看单个任务的完整提示词或源码 |
 | `/schedule run ID` | 把任务排到当前时间，设备空闲时执行 |
-| `/schedule enable ID` | 启用任务；已完成的一次性任务会重新排期 |
+| `/schedule enable ID` | 启用任务；已完成的一次性任务不会自动重排，请编辑时间或重新创建 |
 | `/schedule disable ID` | 停用任务，保留记录 |
 | `/schedule delete ID` | 确认后删除任务 |
 | `/discard [ID]` | 丢弃待执行代码、Skill 提案或已完成的后台结果 |

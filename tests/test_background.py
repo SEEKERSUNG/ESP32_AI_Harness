@@ -111,6 +111,40 @@ class BackgroundPoolTests(unittest.TestCase):
         self.assertEqual("ok:wait-b", second["result"].output)
         self.assertFalse(pool.has_active())
 
+    def test_discarded_queued_job_is_not_launched_after_save_window(self):
+        started = []
+        pool_holder = {}
+
+        class RemovingStore(FakeStore):
+            removed = False
+
+            def save_jobs(self, jobs):
+                result = FakeStore.save_jobs(self, jobs)
+                if not self.removed:
+                    self.removed = True
+                    pool = pool_holder["pool"]
+                    pool._acquire()
+                    try:
+                        if pool.jobs:
+                            pool.jobs.remove(pool.jobs[0])
+                    finally:
+                        pool._release()
+                return result
+
+        store = RemovingStore()
+        pool = BackgroundPool(
+            self.config(background_max_jobs=4),
+            store,
+            self.execute,
+            notify=self.notices.append,
+            thread_starter=lambda func: started.append(func),
+        )
+        pool_holder["pool"] = pool
+        job = pool.create("discard-me", 0, note="race")
+        self.assertNotIn(job, pool.jobs)
+        self.assertEqual([], started)
+        self.assertEqual(0, pool.running_count())
+
     def test_concurrent_create_never_exceeds_slots(self):
         pool = self.make_pool(
             background_max_jobs=1, background_max_records=32)
@@ -355,6 +389,22 @@ class BackgroundPoolTests(unittest.TestCase):
         self.assertEqual([[job["id"]]], seen)
         self.assertIs(job, taken)
         self.assertEqual([], pool.snapshot())
+
+    def test_committing_jobs_are_hidden_from_ready_queries(self):
+        pool = self.make_pool()
+        job = pool.create("one", 0)
+        self.wait_phase(job, "ready")
+        seen = []
+
+        def commit(finished):
+            seen.append([item["id"] for item in pool.ready_jobs()])
+            self.assertIsNone(pool.primary())
+            self.assertIn("committing", pool.snapshot()[0])
+
+        taken = pool.take(job["id"], commit=commit)
+        self.assertEqual([[]], seen)
+        self.assertEqual(job["id"], taken["id"])
+        self.assertNotIn("committing", taken)
 
     def test_failed_commit_keeps_the_job_for_retry(self):
         pool = self.make_pool()

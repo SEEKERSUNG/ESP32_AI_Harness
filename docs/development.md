@@ -198,12 +198,12 @@ api_retry_jitter_pct     默认 25，0–25% 随机抖动
 - `_maybe_auto_compact()` 在请求前检查 `auto_compact_tokens`，同时检查实时上限 `history_messages`/`history_chars` 的压力；消息触发器会为一次 `max_tool_calls` 回合预留消息数，避免回合提交后 `_trim_history()` 先裁掉未摘要历史。持久化窗口 `conversation_max_chars` 只决定崩溃恢复快照的大小，**不得**触发压缩；写盘成本实测 200K JSON 约 8 秒、900K 约 34 秒，基础重写通过分块写入器每 8 KB 调用一次 `feed()`，因此 900K 重写也不会超过 30 秒看门狗；
 - `_build_messages()` 因预算丢弃历史时只影响本次请求的本地副本，必须通过 `last_omitted_messages` 和 notice 报告；`_trim_history()` 是最后的安全网，丢消息时必须累加 `trimmed_messages` 并报告，不能静默；
 - `_compact_history()` 通过 `_summary_request()` 调用流式 `llm.complete_stream(..., thinking_level="disabled", allow_truncated=True, timeout=summary_timeout)`；`stream=false` 时回退到 `llm.complete`。它从最旧消息开始，按 `summary_input_chars`（默认 120000）切成最多 `compact_chunk_limit`（默认 4）个片段，每片与运行中的摘要合并；只删除已完整进入摘要的最旧前缀，未覆盖的消息保留，绝不先删后摘要；
-- `_summary_line()`/`_summary_chunk()` 把 observation 截断到约 4K 字符（保留头尾），避免单条巨大工具输出挤掉用户目标；普通消息过长时写明截断标记；
+- `_summary_line()`/`_summary_chunk()`/`_summary_window()` 把 observation 截断到约 4K 字符（保留头尾），避免单条巨大工具输出挤掉用户目标；普通消息过长时按不超过 `summary_input_chars` 的字符窗口拆成多个摘要请求，只有所有窗口都成功进入摘要后才计入 covered；窗口游标保存在 Agent 内存并随历史替换清理，未完整覆盖的消息保留。摘要视图加入 tool_calls 序列化和 thinking 可读文本/省略标记，但不发送签名或 redacted data；
 - 摘要放入系统提示词，最近 `compact_keep_messages` 条消息保留；摘要超过 `summary_char_limit` 时追加 `summary truncated` 标记；`summary_max_tokens` 是单次输出上限；
 - 压缩失败不会阻止当前请求，随后仍按 `context_tokens` 裁剪；取消（`LLMStreamCancelled`）必须继续向上抛出，不能被自动压缩的异常兜底吞掉；
 - `/compact`、`/context`、`/summary` 分别对应手动压缩、估算统计（含 `trimmed_messages`/`omitted_messages`）和摘要查看。
 
-修改压缩逻辑时，应同时测试摘要合并、空摘要、历史不足、自动阈值触发、消息/字符压力触发、分片覆盖顺序、未覆盖消息保留、observation 截断、持久化丢弃计数和 `/clear` 清除摘要。上下文编辑还要覆盖：后台 `queued/running` 时回退/清空被拒绝，只有 `ready` 结果时网页必须带 `confirm_background` 或串口确认，`/compact` 在后台运行期间仍允许，回合中保存设置暂存到 `end_operation` 才落盘。线程/watchdog 测试必须覆盖：主线程 handoff 的 `hold_feed=False` 在函数执行期间仍允许 `feed()`，`hold_feed=True` 只用于生成代码/工作区脚本，`Agent.compact(feed=...)` 在分片前后至少调用 feed；真实板长历史压缩超过 30 秒不得复位。
+修改压缩逻辑时，应同时测试摘要合并、空摘要、历史不足、自动阈值触发、消息/字符压力触发、分片覆盖顺序、超长单条消息窗口化与跨请求续跑、窗口中途失败保留整条消息、未覆盖消息保留、observation 截断、摘要视图的 tool_calls/thinking 字段、持久化丢弃计数和 `/clear` 清除摘要。上下文编辑还要覆盖：后台 `queued/running` 时回退/清空被拒绝，只有 `ready` 结果时网页必须带 `confirm_background` 或串口确认，`/compact` 在后台运行期间仍允许，回合中保存设置暂存到 `end_operation` 才落盘。线程/watchdog 测试必须覆盖：主线程 handoff 的 `hold_feed=False` 在函数执行期间仍允许 `feed()`，`hold_feed=True` 只用于生成代码/工作区脚本，`Agent.compact(feed=...)` 在分片前后至少调用 feed；真实板长历史压缩超过 30 秒不得复位。
 
 ## 版本管理
 

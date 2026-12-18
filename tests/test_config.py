@@ -1,10 +1,11 @@
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 from unittest import mock
 
-from harness.config import Config, ConfigDraft, ConfigError
+from harness.config import Config, ConfigDraft, ConfigError, _replace
 
 
 class ConfigTests(unittest.TestCase):
@@ -90,6 +91,25 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(120, config.get("web_boot_timeout_s"))
             self.assertEqual(30, config.get("wifi_maintain_timeout_s"))
             self.assertEqual(16, config.get("web_turn_thread_stack_kb"))
+
+    def test_boolean_and_fractional_values_are_not_coerced(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text(json.dumps({
+                "auto_run": 1,
+                "stream": 0,
+                "max_turns": 20.5,
+                "max_tokens": 1000.0,
+                "temperature": True,
+                "http_tool_allowed_ports": [443, 80.5, True, 443],
+            }), encoding="utf-8")
+            config = Config(root)
+            self.assertFalse(config.get("auto_run"))
+            self.assertTrue(config.get("stream"))
+            self.assertEqual(64, config.get("max_turns"))
+            self.assertEqual(1000, config.get("max_tokens"))
+            self.assertEqual(0.2, config.get("temperature"))
+            self.assertEqual([443], config.get("http_tool_allowed_ports"))
 
     def test_string_and_list_defaults_are_normalized(self):
         with tempfile.TemporaryDirectory() as root:
@@ -375,6 +395,52 @@ class ConfigTests(unittest.TestCase):
             self.assertFalse(
                 (pathlib.Path(root) / "secrets.json").exists())
 
+    def test_invalid_secret_temp_falls_back_to_backup(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = pathlib.Path(root) / "secrets.json"
+            temp_path = pathlib.Path(root) / "secrets.json.tmp"
+            backup_path = pathlib.Path(root) / "secrets.json.bak"
+            temp_path.write_text("{not valid", encoding="utf-8")
+            backup_path.write_text(
+                json.dumps({"api_key": "from-backup"}), encoding="utf-8")
+            loaded = Config(root)
+            self.assertEqual("from-backup", loaded.secret("api_key"))
+            self.assertTrue(base.exists())
+            self.assertFalse(temp_path.exists())
+            self.assertFalse(backup_path.exists())
+
+    def test_stale_json_backups_are_removed_on_load(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Config(root)
+            config.set_secret("api_key", "current")
+            backup = pathlib.Path(root) / "secrets.json.bak"
+            backup.write_text(
+                json.dumps({"api_key": "old"}), encoding="utf-8")
+            loaded = Config(root)
+            self.assertEqual("current", loaded.secret("api_key"))
+            self.assertFalse(backup.exists())
+
+    def test_atomic_replace_restores_old_file_when_swap_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            destination = pathlib.Path(root) / "config.json"
+            source = pathlib.Path(root) / "config.json.tmp"
+            destination.write_text("old", encoding="utf-8")
+            source.write_text("new", encoding="utf-8")
+            real_rename = os.rename
+            calls = {"count": 0}
+
+            def flaky(source_path, destination_path):
+                calls["count"] += 1
+                if calls["count"] in (1, 3):
+                    raise OSError("simulated swap failure")
+                return real_rename(source_path, destination_path)
+
+            with mock.patch("harness.config.os.rename", side_effect=flaky):
+                with self.assertRaises(OSError):
+                    _replace(str(source), str(destination))
+            self.assertEqual("old", destination.read_text(encoding="utf-8"))
+            self.assertEqual("new", source.read_text(encoding="utf-8"))
+
     def test_ca_file_inside_workspace_is_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             config = Config(root)
@@ -386,11 +452,38 @@ class ConfigTests(unittest.TestCase):
                 config.validate_model()
             self.assertIn("/workspace", str(caught.exception))
 
+    def test_ca_file_aliases_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            for path in (
+                    "/WORKSPACE/ca.pem",
+                    "/./workspace/ca.pem",
+                    "//workspace/ca.pem",
+                    "workspace/ca.pem",
+                    "/tmp/../workspace/ca.pem",
+                    "/ca.crt"):
+                config = Config(root)
+                config.set("base_url", "https://api.example/v1", save=False)
+                config.set("model", "demo", save=False)
+                config.set("ca_file", path, save=False)
+                config.set_secret("api_key", "test", save=False)
+                with self.assertRaises(ConfigError):
+                    config.validate_model()
+
+    def test_ca_file_loading_normalizes_safe_paths_and_rejects_aliases(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "config.json"
+            path.write_text(json.dumps({"ca_file": "/./ca.pem"}))
+            config = Config(root)
+            self.assertEqual("/ca.pem", config.get("ca_file"))
+            path.write_text(json.dumps({"ca_file": "/WORKSPACE/ca.pem"}))
+            config = Config(root)
+            self.assertEqual("/ca.pem", config.get("ca_file"))
+
     def test_missing_ca_file_is_reported(self):
         with tempfile.TemporaryDirectory() as root:
             config = Config(root)
             config.set("model", "demo", save=False)
-            config.set("ca_file", root + "/missing-ca.pem", save=False)
+            config.set("ca_file", "/missing-ca.pem", save=False)
             config.set_secret("api_key", "test", save=False)
             with self.assertRaises(ConfigError) as caught:
                 config.validate_model()

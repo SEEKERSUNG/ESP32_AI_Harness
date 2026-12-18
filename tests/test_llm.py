@@ -187,6 +187,26 @@ class LLMTests(unittest.TestCase):
         client.complete_stream([])
         self.assertNotIn("stream_options", http.calls[0][1])
 
+    def test_official_openai_stream_captures_usage_after_finish_reason(self):
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"ok"},'
+            b'"finish_reason":"stop"}]}\n',
+            b"\n",
+            b'data: {"choices":[],"usage":{"prompt_tokens":11,'
+            b'"completion_tokens":4,"prompt_tokens_details":'
+            b'{"cached_tokens":2}}}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        http = FakeStreamHttp(lines)
+        client = OpenAIClient(
+            DummyConfig(base_url="https://api.openai.com/v1"), http)
+        self.assertEqual("ok", client.complete_stream([]))
+        self.assertEqual(11, client.last_input_tokens)
+        self.assertEqual(4, client.last_output_tokens)
+        self.assertEqual(2, client.last_cache_read_tokens)
+
     def test_orphan_tool_results_are_dropped(self):
         converted = OpenAIClient._convert_messages([
             {"role": "assistant", "content": "",

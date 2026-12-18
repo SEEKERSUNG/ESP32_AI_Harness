@@ -327,6 +327,8 @@ class OpenAIClient:
         max_gap_ms = 0
         last_event = started
         tool_states = {}
+        expect_usage_tail = bool(
+            (payload.get("stream_options") or {}).get("include_usage"))
         self.last_streamed = True
 
         def mark_partial(error):
@@ -410,6 +412,11 @@ class OpenAIClient:
                         # array is empty; capture it before skipping.
                         if isinstance(event, dict):
                             self._capture_usage(event.get("usage"))
+                        if finish_reason is not None:
+                            # With include_usage the official API puts usage in
+                            # a chunk after finish_reason. Keep reading until
+                            # [DONE]/EOF, but never append trailing text.
+                            continue
                         choices = event.get("choices") or []
                         if not choices:
                             continue
@@ -456,7 +463,8 @@ class OpenAIClient:
                         if choice.get("finish_reason"):
                             finish_reason = choice["finish_reason"]
                             last_event = self._ticks()
-                            break
+                            if not expect_usage_tail:
+                                break
                     elif line.startswith(b"data:"):
                         data_lines.append(line[5:].lstrip())
                     elif line.startswith(b":") or line.startswith((b"event:", b"id:", b"retry:")):

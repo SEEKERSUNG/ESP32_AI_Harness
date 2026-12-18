@@ -1,6 +1,6 @@
 import os
 
-from .config import join_path, read_text, write_text
+from .config import _replace, join_path, read_text, write_text
 from .executor import forget_workspace_module
 
 
@@ -458,18 +458,27 @@ class Workspace:
             try:
                 raw = list(os.ilistdir(path))
             except OSError:
+                self.last_list_truncated = False
                 return entries
-            for entry in raw[:limit]:
+            for entry in raw:
                 name = entry[0]
                 kind = entry[1]
+                child = path + "/" + name
                 is_dir = bool(kind & 0x4000)
+                if not is_dir and kind == 0:
+                    is_dir = self._is_dir(child)
                 size = 0
                 if not is_dir:
                     try:
                         size = entry[3]
                     except IndexError:
                         try:
-                            size = os.stat(path + "/" + name)[6]
+                            size = os.stat(child)[6]
+                        except OSError:
+                            continue
+                    if size is None:
+                        try:
+                            size = os.stat(child)[6]
                         except OSError:
                             continue
                 entries.append({
@@ -478,12 +487,15 @@ class Workspace:
                     "kind": "dir" if is_dir else "file",
                     "size": size,
                 })
-            return sorted(entries, key=lambda item: item["path"])
+            entries.sort(key=lambda item: item["path"])
+            self.last_list_truncated = len(entries) > limit
+            return entries[:limit]
         try:
             names = os.listdir(path)
         except OSError:
+            self.last_list_truncated = False
             return entries
-        for name in names[:limit]:
+        for name in sorted(names):
             child = path + "/" + name
             child_relative = name if not clean else clean + "/" + name
             is_dir = self._is_dir(child)
@@ -498,7 +510,9 @@ class Workspace:
                 "kind": "dir" if is_dir else "file",
                 "size": size,
             })
-        return sorted(entries, key=lambda item: item["path"])
+        entries.sort(key=lambda item: item["path"])
+        self.last_list_truncated = len(entries) > limit
+        return entries[:limit]
 
     def _read_capped(self, relative, limit=None, offset=0):
         path, clean = self.path(relative, allow_empty=False)
@@ -555,7 +569,7 @@ class Workspace:
         except OSError:
             raise WorkspaceError(
                 "Workspace path not found: %s" % self.display(clean))
-        if not (info[0] & 0x4000):
+        if not self._is_dir(path):
             return [(clean, path, info[6])], False
         targets = []
         truncated = False
@@ -579,7 +593,7 @@ class Workspace:
                 kind = entry[1]
                 child = directory + "/" + name
                 child_relative = name if not base else base + "/" + name
-                if kind & 0x4000:
+                if kind & 0x4000 or (kind == 0 and self._is_dir(child)):
                     stack.append((child, child_relative))
                     continue
                 if len(targets) >= max_files:
@@ -673,6 +687,12 @@ class Workspace:
                     text = read_text(full)
             except Exception:
                 skipped += 1
+                charged = min(size, allowed) if size > 0 else 0
+                scan_bytes += charged
+                if scan_bytes >= scan_limit:
+                    scan_truncated = True
+                if size > allowed:
+                    scan_truncated = True
                 continue
             scanned += 1
             if "\r" in text:
@@ -802,7 +822,7 @@ class Workspace:
                     name = entry[0]
                     kind = entry[1]
                     child = current + "/" + name
-                    if kind & 0x4000:
+                    if kind & 0x4000 or (kind == 0 and self._is_dir(child)):
                         stack.append(child)
                     else:
                         try:
@@ -863,10 +883,34 @@ class Workspace:
         value = self._text_value(value)
         exists = (os.path.exists(path) if hasattr(os, "exists")
                   else self._file_exists(path))
-        existing = ""
+        current_chars = 0
         if exists:
-            existing = self.read_source(relative)["text"]
-        return self.write(relative, existing + value, overwrite=True)
+            try:
+                with open(path, "r") as handle:
+                    while True:
+                        chunk = handle.read(READ_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        current_chars += len(chunk)
+            except Exception as exc:
+                raise WorkspaceError(
+                    "Cannot append to %s: %s"
+                    % (self.display(clean), exc))
+        else:
+            self._ensure_parent(self._parts(clean, allow_empty=False))
+        try:
+            with open(path, "a") as handle:
+                handle.write(value)
+        except Exception as exc:
+            raise WorkspaceError(
+                "Cannot append to %s: %s" % (self.display(clean), exc))
+        forget_workspace_module(path)
+        return {
+            "path": self.display(clean),
+            "chars": current_chars + len(value),
+            "delta": len(value),
+            "delta_unit": "chars",
+        }
 
     def replace(self, relative, match, value, all=False):
         if not isinstance(match, str) or not match:
@@ -930,14 +974,7 @@ class Workspace:
         temporary = path + ".tmp"
         with open(temporary, "wb") as handle:
             handle.write(data)
-        try:
-            os.rename(temporary, path)
-        except OSError:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-            os.rename(temporary, path)
+        _replace(temporary, path)
         forget_workspace_module(path)
         return {
             "path": self.display(clean),
@@ -959,7 +996,13 @@ class Workspace:
         if self._file_exists(path) and not self._is_dir(path):
             raise WorkspaceError("A file exists at: %s" % self.display(clean))
         self._ensure_parent(self._parts(clean, allow_empty=False))
-        self._mkdir(path)
+        try:
+            os.mkdir(path)
+        except OSError:
+            pass
+        if not self._is_dir(path):
+            raise WorkspaceError(
+                "Cannot create directory: %s" % self.display(clean))
         return {"path": self.display(clean), "kind": "dir"}
 
     def remove(self, relative):

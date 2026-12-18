@@ -186,6 +186,37 @@ class ConfigError(Exception):
     pass
 
 
+def validate_ca_path(value):
+    """Return a normalized absolute .pem path outside /workspace."""
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise ConfigError("CA path must be a non-empty text path")
+    if "\\" in value:
+        raise ConfigError("CA path must use forward slashes")
+    for char in value:
+        if ord(char) < 32 or ord(char) == 127:
+            raise ConfigError("CA path contains a control character")
+    if not value.startswith("/"):
+        raise ConfigError("CA path must be absolute")
+    parts = []
+    for part in value.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ConfigError("CA path may not contain '..'")
+        parts.append(part)
+    if not parts:
+        raise ConfigError("CA path is empty")
+    path = "/" + "/".join(parts)
+    lowered = path.lower()
+    if not lowered.endswith(".pem"):
+        raise ConfigError("CA path must end with .pem")
+    if lowered == "/workspace" or lowered.startswith("/workspace/"):
+        raise ConfigError(
+            "CA file must not be under /workspace; use /ca.pem or "
+            "another system path")
+    return path
+
+
 def join_path(root, name):
     if not root or root == "/":
         return "/" + name
@@ -229,46 +260,91 @@ def remove_file(path):
 
 
 def _replace(source, destination):
+    backup = destination + ".bak"
+    try:
+        os.rename(source, destination)
+        remove_file(backup)
+        return
+    except OSError:
+        pass
+    # FAT cannot rename over an existing file. Move the old destination aside
+    # first so a failure never leaves the destination deleted permanently.
+    existed = False
+    try:
+        os.stat(destination)
+        existed = True
+    except OSError:
+        pass
+    if existed:
+        remove_file(backup)
+        os.rename(destination, backup)
     try:
         os.rename(source, destination)
     except OSError:
-        remove_file(destination)
-        os.rename(source, destination)
+        if existed:
+            try:
+                os.rename(backup, destination)
+            except OSError:
+                pass
+        raise
+    if existed:
+        remove_file(backup)
+
+
+def recover_json_file(path, validate=None):
+    """Recover ``<path>.tmp``/``<path>.bak`` after an interrupted write.
+
+    The replacement keeps the previous destination as ``<path>.bak`` while
+    swapping on filesystems where rename cannot overwrite. If the destination
+    is missing, promote a valid temp file first, otherwise restore the backup.
+    Leftovers are removed when the destination exists or cannot be recovered.
+    """
+    temporary = path + ".tmp"
+    backup = path + ".bak"
+
+    def exists(candidate):
+        try:
+            os.stat(candidate)
+            return True
+        except OSError:
+            return False
+
+    if exists(path):
+        remove_file(temporary)
+        remove_file(backup)
+        return False
+    for candidate in (temporary, backup):
+        if not exists(candidate):
+            continue
+        try:
+            data = read_json(candidate, None)
+        except Exception:
+            continue
+        if data is None:
+            continue
+        if validate is not None:
+            try:
+                if not validate(data):
+                    continue
+            except Exception:
+                continue
+        try:
+            os.rename(candidate, path)
+            remove_file(temporary)
+            remove_file(backup)
+            return True
+        except OSError:
+            continue
+    remove_file(temporary)
+    remove_file(backup)
+    return False
 
 
 def cleanup_temp_files(root="/"):
-    """Remove or promote leftovers from an interrupted atomic write.
-
-    ``write_json``/``write_text`` write ``<path>.tmp`` and rename it. A power
-    loss or watchdog reset between those steps can leave a complete or partial
-    temp file behind. If the destination is missing and the temp parses as
-    JSON, promote it; otherwise remove it so secrets cannot linger in a
-    readable ``.tmp`` path.
-    """
+    """Remove or promote leftovers from an interrupted atomic write."""
     for name in ("config.json", "secrets.json", "mcp.json"):
         path = join_path(root, name)
-        temporary = path + ".tmp"
-        try:
-            os.stat(temporary)
-        except OSError:
-            continue
-        try:
-            data = read_json(temporary, None)
-        except Exception:
-            remove_file(temporary)
-            continue
-        try:
-            os.stat(path)
-            exists = True
-        except OSError:
-            exists = False
-        if not exists and data is not None:
-            try:
-                os.rename(temporary, path)
-                continue
-            except OSError:
-                pass
-        remove_file(temporary)
+        recover_json_file(path)
 
 
 class Config:
@@ -287,6 +363,11 @@ class Config:
         # boolean false disables certificate verification; null, 0 and
         # strings keep the secure default.
         self.values["tls_verify"] = self.values.get("tls_verify") is not False
+        try:
+            self.values["ca_file"] = validate_ca_path(
+                self.values.get("ca_file", DEFAULTS["ca_file"]))
+        except ConfigError:
+            self.values["ca_file"] = DEFAULTS["ca_file"]
         # Normalize every numeric/boolean default so a hand-edited string
         # cannot reach int(), range() or an allocation path, then clamp the
         # safety-relevant keys below.
@@ -294,21 +375,26 @@ class Config:
             value = self.values.get(key, default)
             if isinstance(default, bool):
                 if value is not True and value is not False:
-                    if value in (0, 1):
-                        value = bool(value)
-                    else:
-                        value = default
+                    value = default
                 self.values[key] = value
             elif isinstance(default, float):
-                try:
-                    self.values[key] = float(value)
-                except (TypeError, ValueError):
+                if isinstance(value, bool):
                     self.values[key] = default
+                else:
+                    try:
+                        self.values[key] = float(value)
+                    except (TypeError, ValueError, OverflowError):
+                        self.values[key] = default
             elif isinstance(default, int):
-                try:
-                    self.values[key] = int(value)
-                except (TypeError, ValueError):
+                if isinstance(value, bool) or (
+                        isinstance(value, float)
+                        and (value != value or int(value) != value)):
                     self.values[key] = default
+                else:
+                    try:
+                        self.values[key] = int(value)
+                    except (TypeError, ValueError, OverflowError):
+                        self.values[key] = default
             elif isinstance(default, str):
                 # A hand-edited number/object in a string setting otherwise
                 # reaches .strip()/startswith() deep inside a request path.
@@ -321,9 +407,13 @@ class Config:
         # string or a non-numeric entry cannot reach the HTTP tool's checks.
         ports = []
         for value in self.values.get("http_tool_allowed_ports", []):
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, float) and (value != value or int(value) != value):
+                continue
             try:
                 port = int(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if 1 <= port <= 65535 and port not in ports:
                 ports.append(port)
@@ -632,17 +722,15 @@ class Config:
             missing.append("model")
         if not self.secret("api_key"):
             missing.append("api_key")
+        ca_file = str(self.get("ca_file") or "")
+        if ca_file:
+            ca_file = validate_ca_path(ca_file)
         verify = self.get("tls_verify") is not False
-        if verify and not self.get("ca_file"):
+        if verify and not ca_file:
             missing.append("ca_file")
         if missing:
             raise ConfigError("Missing model settings: %s (use /model)" % ", ".join(missing))
         if verify:
-            ca_file = str(self.get("ca_file") or "")
-            if ca_file.startswith("/workspace/"):
-                raise ConfigError(
-                    "CA file must not be under /workspace; use /ca.pem or "
-                    "another system path")
             try:
                 os.stat(ca_file)
             except OSError:

@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -230,6 +231,72 @@ class ScheduleTests(unittest.TestCase):
             data = handle.read()
         self.assertIn("\"tasks\"", data)
         self.assertIn("Check the sensor", data)
+
+    def test_update_validation_is_atomic(self):
+        task = self.create_prompt()
+        before = self.scheduler.get(task["id"])
+        with self.assertRaisesRegex(ValueError, "source is required"):
+            self.scheduler.update(task["id"], {"type": "code"}, self.now + 10)
+        self.assertEqual(before, self.scheduler.get(task["id"]))
+
+        code = self.scheduler.create({
+            "type": "code", "name": "blink", "source": "print(1)",
+            "when": "once", "delay_s": 30,
+        }, self.now)
+        code_before = self.scheduler.get(code["id"])
+        with self.assertRaisesRegex(ValueError, "prompt is required"):
+            self.scheduler.update(code["id"], {"type": "prompt"}, self.now + 10)
+        self.assertEqual(code_before, self.scheduler.get(code["id"]))
+
+    def test_disabled_task_stays_disabled_after_edit_and_manual_run(self):
+        task = self.create_prompt(when="interval", delay_s=None, every_s=60)
+        self.scheduler.set_enabled(task["id"], False)
+        updated = self.scheduler.update(task["id"], {
+            "when": "interval", "every_s": 120,
+        }, self.now + 10)
+        self.assertFalse(updated["enabled"])
+        queued = self.scheduler.request_run(task["id"], self.now + 20)
+        self.assertFalse(queued["enabled"])
+        self.assertTrue(queued["manual_run"])
+        due = self.scheduler.due(self.now + 20)
+        self.assertEqual(task["id"], due["id"])
+        started = self.scheduler.begin_run(task["id"], self.now + 20)
+        self.assertIsNotNone(started)
+        finished = self.scheduler.finish_run(
+            task["id"], True, "", self.now + 21)
+        self.assertFalse(finished["enabled"])
+        self.assertFalse(finished["manual_run"])
+
+    def test_failure_does_not_reenable_task_disabled_while_running(self):
+        task = self.create_prompt()
+        self.scheduler.begin_run(task["id"], task["next_run"])
+        self.scheduler.set_enabled(task["id"], False)
+        finished = self.scheduler.finish_run(
+            task["id"], False, "boom", task["next_run"] + 1)
+        self.assertFalse(finished["enabled"])
+
+    def test_restore_enforces_interval_minimum_and_normalizes_fields(self):
+        raw = [{
+            "id": 1, "name": "restored", "type": " Prompt ",
+            "prompt": "hello", "when": " interval ", "every_s": 0,
+            "enabled": True, "next_run": self.now + 1000,
+        }]
+        with mock.patch.object(self.store, "load", return_value=raw):
+            restored = Scheduler(self.config, self.store).restore()
+        self.assertEqual("prompt", restored[0]["type"])
+        self.assertEqual("interval", restored[0]["when"])
+        self.assertEqual(30, restored[0]["every_s"])
+
+    def test_store_recovers_interrupted_write(self):
+        directory = os.path.join(self.temp.name, "state")
+        os.makedirs(directory)
+        path = os.path.join(directory, "schedules.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "tasks": [{"id": 1}]}, handle)
+        store = ScheduleStore(self.temp.name, self.config)
+        self.assertEqual([{"id": 1}], store.load())
+        self.assertTrue(os.path.exists(path))
+        self.assertFalse(os.path.exists(path + ".tmp"))
 
 
 if __name__ == "__main__":
