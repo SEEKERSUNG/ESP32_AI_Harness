@@ -11,13 +11,25 @@ from .agent import (
     auto_source_is_safe,
     message_kind,
 )
-from .config import ConfigDraft, ConfigError, read_text, validate_ca_path, write_text
+from .config import (
+    ConfigDraft,
+    ConfigError,
+    normalize_i2s_gain_mode,
+    normalize_tts_voice,
+    read_text,
+    validate_ca_path,
+    validate_i2s_pin,
+    validate_i2s_pins,
+    validate_tts_url,
+    write_text,
+)
 from .llm import (
     LLMStreamCancelled,
     default_base_url,
     normalize_api_provider,
     normalize_thinking_level,
 )
+from .speech import SpeechError, require_tts_settings, tts_available
 from .web import WebError
 from .webauth import (
     WebAuthError,
@@ -791,6 +803,27 @@ class WebApp:
                 "api_retry_after_max_ms", 300000
             ),
             "api_retry_jitter_pct": config.get("api_retry_jitter_pct", 25),
+            "tts_enabled": bool(config.get("tts_enabled", False)),
+            "tts_url": config.get("tts_url", ""),
+            "tts_voice_id": config.get("tts_voice_id", "stella"),
+            "tts_filter_markdown": config.get(
+                "tts_filter_markdown", True) is not False,
+            "tts_normalize_text": config.get(
+                "tts_normalize_text", True) is not False,
+            "tts_timeout_s": config.get("tts_timeout_s", 120),
+            "tts_max_chars": config.get("tts_max_chars", 300),
+            "tts_max_duration_s": config.get("tts_max_duration_s", 120),
+            "tts_volume": config.get("tts_volume", 80),
+            "i2s_bclk_pin": config.get("i2s_bclk_pin", -1),
+            "i2s_lrc_pin": config.get("i2s_lrc_pin", -1),
+            "i2s_dout_pin": config.get("i2s_dout_pin", -1),
+            "i2s_gain_pin": config.get("i2s_gain_pin", -1),
+            "i2s_sd_pin": config.get("i2s_sd_pin", -1),
+            "i2s_sd_active_low": config.get(
+                "i2s_sd_active_low", False) is True,
+            "i2s_gain_mode": config.get("i2s_gain_mode", "high"),
+            "tts_api_key_set": bool(config.secret("tts_api_key")),
+            "tts_available": tts_available(config),
         }
 
     def _history_view(self, limit):
@@ -1373,6 +1406,97 @@ class WebApp:
                 draft.set_secret(
                     "api_key", str(body["api_key"] or ""), save=False)
                 draft.model_changed = True
+            if "tts_enabled" in body:
+                draft.set(
+                    "tts_enabled", _boolean(body, "tts_enabled"), save=False)
+            if "tts_filter_markdown" in body:
+                draft.set(
+                    "tts_filter_markdown",
+                    _boolean(body, "tts_filter_markdown"), save=False)
+            if "tts_normalize_text" in body:
+                draft.set(
+                    "tts_normalize_text",
+                    _boolean(body, "tts_normalize_text"), save=False)
+            if "i2s_sd_active_low" in body:
+                draft.set(
+                    "i2s_sd_active_low",
+                    _boolean(body, "i2s_sd_active_low"), save=False)
+            if "i2s_gain_mode" in body:
+                gain_mode = normalize_i2s_gain_mode(
+                    body["i2s_gain_mode"], "")
+                if not gain_mode:
+                    raise _error(
+                        "i2s_gain_mode must be high, float or low",
+                        400, "invalid")
+                draft.set("i2s_gain_mode", gain_mode, save=False)
+            if "tts_url" in body:
+                value = str(body["tts_url"] or "").strip()
+                if value:
+                    try:
+                        value = validate_tts_url(value)
+                    except ConfigError as exc:
+                        raise _error(str(exc), 400, "invalid")
+                draft.set("tts_url", value, save=False)
+            if "tts_voice_id" in body:
+                voice = normalize_tts_voice(body["tts_voice_id"], "")
+                if not voice:
+                    raise _error(
+                        "tts_voice_id must be stella or tide", 400, "invalid")
+                draft.set("tts_voice_id", voice, save=False)
+            for key, minimum, maximum in (
+                    ("tts_timeout_s", 1, 1800),
+                    ("tts_max_chars", 1, 10000),
+                    ("tts_max_duration_s", 1, 1800),
+                    ("tts_volume", 0, 100)):
+                if key not in body:
+                    continue
+                raw = body[key]
+                if isinstance(raw, bool):
+                    raise _error("Invalid %s" % key, 400, "invalid")
+                try:
+                    value = int(raw)
+                except (TypeError, ValueError, OverflowError):
+                    raise _error("Invalid %s" % key, 400, "invalid")
+                if value < minimum or value > maximum:
+                    raise _error("Invalid %s" % key, 400, "invalid")
+                draft.set(key, value, save=False)
+            for key in ("i2s_bclk_pin", "i2s_lrc_pin", "i2s_dout_pin",
+                        "i2s_gain_pin", "i2s_sd_pin"):
+                if key not in body:
+                    continue
+                try:
+                    pin = validate_i2s_pin(body[key], key)
+                except ConfigError as exc:
+                    raise _error(str(exc), 400, "invalid")
+                draft.set(key, pin, save=False)
+            try:
+                validate_i2s_pins(
+                    draft.get("i2s_bclk_pin", -1),
+                    draft.get("i2s_lrc_pin", -1),
+                    draft.get("i2s_dout_pin", -1),
+                    draft.get("i2s_gain_pin", -1),
+                    draft.get("i2s_sd_pin", -1),
+                    require=False,
+                )
+            except ConfigError as exc:
+                raise _error(str(exc), 400, "invalid")
+            if _boolean(body, "tts_api_key_clear", False):
+                draft.set_secret("tts_api_key", "", save=False)
+            elif body.get("tts_api_key"):
+                raw_key = body["tts_api_key"]
+                if not isinstance(raw_key, str):
+                    raise _error(
+                        "tts_api_key must be text", 400, "invalid")
+                key = raw_key.strip()
+                if len(key) > 512:
+                    raise _error("tts_api_key is too long", 400, "invalid")
+                draft.set_secret("tts_api_key", key, save=False)
+            if draft.get("tts_enabled", False):
+                try:
+                    require_tts_settings(draft)
+                except SpeechError as exc:
+                    raise _error(
+                        "TTS settings incomplete: %s" % exc, 400, "invalid")
             if body.get("ap_password"):
                 ap_password = str(body["ap_password"] or "")
                 if len(ap_password) < 8 or len(ap_password) > 63:

@@ -565,6 +565,36 @@ class DeployManifestTests(unittest.TestCase):
             [sys.executable, "-m", "mpy_cross", "--version"],
             run.call_args.args[0])
 
+    def test_build_mpy_passes_esp32s3_arch_flags(self):
+        source = pathlib.Path(self.directory.name) / "example.py"
+        source.write_text("pass\n", encoding="utf-8")
+        output = pathlib.Path(self.directory.name) / "out"
+        with mock.patch.object(deploy, "BUILD", output), \
+                mock.patch.object(deploy.subprocess, "run") as run, \
+                mock.patch("builtins.print"):
+            deploy.build_mpy([source], ["mpy-cross"])
+        self.assertEqual(
+            ["mpy-cross", "-march=xtensawin",
+             "-o", str(output / "example.mpy"), str(source)],
+            run.call_args.args[0])
+        self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_build_mpy_compiles_viper_speech_module(self):
+        try:
+            command, _ = deploy.mpy_cross_info()
+        except FileNotFoundError as exc:
+            self.skipTest(str(exc))
+        output = pathlib.Path(self.directory.name) / "mpy-speech"
+        source = (pathlib.Path(__file__).resolve().parents[1]
+                  / "device" / "harness" / "speech.py")
+        with mock.patch.object(deploy, "BUILD", output), \
+                mock.patch("builtins.print"):
+            target = deploy.build_mpy(
+                [source], command)
+        artifact = target / "speech.mpy"
+        self.assertTrue(artifact.is_file())
+        self.assertGreater(artifact.stat().st_size, 2048)
+
     def test_mpy_compatibility_mismatch_aborts(self):
         with mock.patch.object(
                     deploy, "compiler_mpy_version", return_value=7), \

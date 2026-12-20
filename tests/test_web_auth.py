@@ -1,8 +1,10 @@
 import json
 import pathlib
+import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from harness.config import Config
 from harness import webauth
@@ -113,6 +115,42 @@ class WebAuthTests(unittest.TestCase):
         with self.assertRaises(WebAuthError):
             auth.login("bad", "192.168.4.2")
         self.assertEqual([], sleeps)
+
+    def test_iterated_hash_pauses_gc_and_restores_the_previous_state(self):
+        class FakeGC:
+            def __init__(self, enabled):
+                self.enabled = enabled
+                self.calls = []
+
+            def isenabled(self):
+                return self.enabled
+
+            def disable(self):
+                self.calls.append("disable")
+                self.enabled = False
+
+            def enable(self):
+                self.calls.append("enable")
+                self.enabled = True
+
+            def collect(self):
+                self.calls.append("collect")
+
+        active = FakeGC(True)
+        with mock.patch.dict(sys.modules, {"gc": active}):
+            first = webauth.iterated_password_hash("a password", "salt", 5)
+        self.assertTrue(active.enabled)
+        self.assertEqual(["disable", "enable"], active.calls)
+        self.assertEqual(
+            first,
+            webauth.iterated_password_hash("a password", "salt", 5))
+
+        # If the caller already disabled GC, do not re-enable it afterwards.
+        paused = FakeGC(False)
+        with mock.patch.dict(sys.modules, {"gc": paused}):
+            webauth.iterated_password_hash("a password", "salt", 5)
+        self.assertFalse(paused.enabled)
+        self.assertEqual([], paused.calls)
 
     def test_retry_after_does_not_create_limiter_entries(self):
         limiter = LoginLimiter(

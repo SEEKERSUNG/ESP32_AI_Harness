@@ -168,7 +168,7 @@ Skill 是 Markdown 指令包，放在 `/skills/<name>/SKILL.md`，不是可执�
 
 ## 内置工具
 
-Harness 不再支持模型自定义可执行 Tool。模型通过原生 function calling 调用内置工具：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time` 和 `__schedule`。OpenAI 兼容端点使用 `tools`，Anthropic 使用 `input_schema`；工具结果以原生 assistant/tool 消息回传。端点拒绝原生工具时自动回退到文本 `tool` 块，也可用 `/native off` 强制使用文本协议。单次任务最多 `max_tool_calls` 次连续调用（默认 128，可在网页“设置 → Harness 行为”调整为 1–128）。任何非正常结束（工具配额耗尽、协议/API 错误、执行超时或被停止、`max_turns` 耗尽）都会附上本轮副作用清单：工作区文件（含 `±字符数` 变化，最多 20 个路径）、`MEMORY.md`、定时任务、Skill、后台任务、RTC/时区和 MCP 调用，另附最近 8 条工具调用；错误、下一轮历史和串口/网页提示都会带上，并提示先重新 `read` 可能处于半改状态的文件。`__background` 只查看/请求停止后台任务；`__time` 读取 RTC 并按配置时区返回本地时间/UTC，也可按用户明确要求写入 RTC 或修改显示时区；`__schedule` 管理持久定时任务；内置工具直接读写 Skill、Workspace、MEMORY、Search/HTTP、定时任务或后台状态，不加载任意本地代码。
+Harness 不再支持模型自定义可执行 Tool。模型通过原生 function calling 调用内置工具：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time` 和 `__schedule`；管理员配置并启用语音后还会提供 `__speak`。OpenAI 兼容端点使用 `tools`，Anthropic 使用 `input_schema`；工具结果以原生 assistant/tool 消息回传。端点拒绝原生工具时自动回退到文本 `tool` 块，也可用 `/native off` 强制使用文本协议。单次任务最多 `max_tool_calls` 次连续调用（默认 128，可在网页“设置 → Harness 行为”调整为 1–128）。任何非正常结束（工具配额耗尽、协议/API 错误、执行超时或被停止、`max_turns` 耗尽）都会附上本轮副作用清单：工作区文件（含 `±字符数` 变化，最多 20 个路径）、`MEMORY.md`、定时任务、Skill、后台任务、RTC/时区和 MCP 调用，另附最近 8 条工具调用；错误、下一轮历史和串口/网页提示都会带上，并提示先重新 `read` 可能处于半改状态的文件。`__background` 只查看/请求停止后台任务；`__time` 读取 RTC 并按配置时区返回本地时间/UTC，也可按用户明确要求写入 RTC 或修改显示时区；`__schedule` 管理持久定时任务；`__speak` 把明确要求朗读的文字交给管理员配置的 DeepSeek TTS 并同步播放；内置工具直接读写 Skill、Workspace、MEMORY、Search/HTTP、定时任务或后台状态，不加载任意本地代码。
 
 `__time` 用于回答“现在几点/今天几号”，直接读取 `machine.RTC().datetime()`，不依赖模型猜测：
 
@@ -187,6 +187,93 @@ Harness 不再支持模型自定义可执行 Tool。模型通过原生 function 
 `options` 可以是字符串或 `{"label":"...","description":"..."}`，最多 8 个；`allow_custom` 默认 `true`。如果模型直接在正文中写出 `--- question for you: ... ---` 格式（而不是调用工具），Harness 也会在代码围栏外识别并转换为待回答问题；系统提示词要求模型不要手写该格式。Harness 把问题写入对话历史并结束回合。串口打印编号选项，网页显示问题卡；用户的下一条消息（编号、选项标签或自定义文本）就是回答。提问不阻塞设备线程，也不占代码/Skill 的待处理槽位；发送新任务会清除未回答的问题。系统提示词会说明当前 `auto_run` 模式下代码是否会自动执行，并要求模型不要向用户索要执行输出，需要决策时使用 `__ask`。
 
 自动模式下，如果模型在解释中提问同时又返回 python 代码块，Harness 会把它作为协议错误要求模型纠正（改用 `__ask` 或只返回代码），不会先执行代码。示例、片段和伪代码应使用 text 代码块；python 块一律按可执行代码处理。
+
+## 语音朗读（`__speak`）
+
+`__speak` 是默认关闭的内置工具。管理员在网页 **设置 → 语音朗读** 配置并启用后，系统提示词和原生工具 schema 才会出现它；模型参数只有 `text`，不能传入或修改 URL、API Key、音色、语速、音量或 GPIO：
+
+```json
+{"name":"__speak","args":{"text":"设备已就绪"}}
+```
+
+只有用户明确要求朗读、读出来或语音回答时，提示词才让模型调用它；普通文字回复不会自动朗读。工具同步播放到结束或出错才返回状态：字符数、音频时长、字节数、`24000 Hz/16-bit` 单声道输入复制为双声道的格式、PCM 数字峰值/RMS/削波样本数、实际语速、各阶段耗时，以及绑定的 SD/GAIN 引脚处理结果。数字电平只能说明送给 I2S 的 PCM 是否静音/过小或达到满幅，不能证明功放或喇叭实际发声。工具结果不包含原文、音频字节或凭据。
+
+**DeepSeek TTS 协议**
+
+设备固定以 `POST` 请求管理员配置的 `tts_url`（默认 `https://api.deepseek.com/v1/tools/tts`），请求头使用 `Authorization: Bearer <tts_api_key>`，请求体为：
+
+```json
+{
+  "text": "设备已就绪",
+  "voice_id": "stella",
+  "format": "pcm",
+  "filter_markdown": true
+}
+```
+
+- `voice_id` 只支持 `stella`（女声，默认）或 `tide`（男声）；
+- `format` 固定为 `pcm`，接口必须返回 `Content-Type: audio/pcm`（也接受 `audio/l16`、`application/octet-stream`），即 **24 kHz、有符号 16-bit 小端、单声道原始 PCM**；不接收 WAV/MP3/AAC/Opus，也不做转码或重采样；
+- `filter_markdown` 默认开启，朗读前由 TTS 服务去掉 Markdown；
+- 若填写自定义 URL，必须兼容上述 DeepSeek `/tools/tts` 协议，而不是 OpenAI `/audio/speech`；官方接口不支持语速调节，因此没有语速配置。
+- `tts_url` 支持自定义 `https://` 或 `http://` 地址，但保存后 TTS API Key 和待朗读文本都会发送到该地址；`http://` 还会明文传输。只应填写管理员信任的服务，优先 HTTPS，修改 URL 后应确认目标并考虑轮换独立 Key。
+
+**设置与密钥**
+
+`tts_api_key` 只存放于 `/secrets.json`，与聊天模型 `api_key` 独立；网页只保存并可勾选清除，`/api/config` 只返回 `tts_api_key_set` 和 `tts_available` 布尔值，不返回 Key。网页设置项及默认值：
+
+| 配置项 | 默认 | 范围/说明 |
+|---|---|---|
+| `tts_enabled` | `false` | 启用后才向模型提供 `__speak` |
+| `tts_url` | DeepSeek 官方 `/v1/tools/tts` | `http://` 或 `https://`，最长 512 字符；管理员配置，模型不可改 |
+| `tts_voice_id` | `stella` | `stella` 或 `tide` |
+| `tts_filter_markdown` | `true` | 是否请求 TTS 朗读前过滤 Markdown |
+| `tts_normalize_text` | `true` | 是否在本地把常见数字、温度、百分比、单位和符号规范化为中文读法 |
+| `tts_timeout_s` | `120` | 1–1800 秒；限制等待响应头/首音频和音频流空闲时间 |
+| `tts_max_chars` | `300` | 1–10000 字符；超长直接报错，由模型分段请求，不静默截断；还受工具参数上限与 64 KiB 请求体上限约束 |
+| `tts_max_duration_s` | `120` | 1–1800 秒；按 48,000 原始字节/秒换算最大音频字节数 |
+| `tts_volume` | `80` | 0–100；对 16-bit 样本做软件衰减，不改变 I2S 采样率 |
+| `i2s_bclk_pin` | `-1` | BCLK 位时钟 GPIO；`-1` 表示未绑定 |
+| `i2s_lrc_pin` | `-1` | LRC/WS 左右声道时钟 GPIO |
+| `i2s_dout_pin` | `-1` | DOUT/DIN 音频数据 GPIO |
+| `i2s_gain_pin` | `-1` | 可选功放 GAIN GPIO；`-1` 完全不触碰、保持硬件/外部驱动 |
+| `i2s_sd_pin` | `-1` | 可选功放 SD/EN（关断/静音）GPIO；`-1` 完全不触碰 |
+| `i2s_sd_active_low` | `false` | SD 低电平使能时为 `true`（默认高电平使能、低电平静音，如 MAX98357A SD_MODE） |
+| `i2s_gain_mode` | `high` | 绑定 GAIN 时输出 `high`（高电平，MAX98357A 约 3 dB）、`low`（低电平，约 12 dB）或 `float`（高阻输入，约 9 dB）；以实际模块为准 |
+
+启用时必须同时具备有效的 URL、非空且只含可打印 ASCII（无空白/控制字符）的 `tts_api_key`、合法音色、数值范围和三个互不相同且可用的必需 GPIO（BCLK、LRC/WS、DOUT/DIN）；禁用时允许保留未完成配置，包括把 URL 留空（重启后回退默认官方地址）。GAIN/SD 是可选控制脚：默认 `-1`，只有实际功放板把对应脚接到可用 GPIO 时才绑定。所有已绑定的五类引脚必须互不相同，可写选项含 `-1` 或 ESP32-S3 可用 GPIO，拒绝启动绑定脚 `0/3/45/46`、原生 USB `19/20`、不存在的 `22-25`、Flash/PSRAM `26-37`、控制台 UART `43/44`。保存启用配置或手工启动时会按 HTTP 客户端同一规则校验 URL 的 authority/host/端口（拒绝 IPv6 方括号、非法/越界端口等）；网页设置或手工修改的无效音色/引脚/数值会被校验或规范化。
+
+**I2S 与流式内存边界**
+
+设备使用 `machine.I2S(0, ...)` 发送模式（16-bit、STEREO、DMA），把每帧单声道样本复制到左右声道输出，以兼容常见 I2S 功放模块（如 MAX98357A）的声道选择；BCLK、LRC/WS、DOUT/DIN 三根必需 GPIO，不要求 MCLK。没有把 GAIN/SD 接到 GPIO 的功放板保持这两项为 `-1`，Harness 不会初始化或驱动它们，GAIN 仍由模块的电阻/接线/浮空决定，SD 仍由硬件或其它代码决定。绑定 SD 后，启动时先输出静音电平，I2S 建立并写入 50 ms 静音让时钟稳定，再在第一块真实音频前使能；播空尾部静音后才拉回静音电平并反初始化 I2S，异常/取消同样在 `finally` 静音。绑定 GAIN 后按 `i2s_gain_mode` 配置为高/低输出或高阻输入，并在播放结束后保持；不绑定时完全不碰。MAX98357A 的 GAIN/SD 电平和 dB 取决于具体模块接法，其它功放请先核对数据手册。
+
+MicroPython 的 I2S 端口是进程级单例：`__speak` 使用端口 0 并重新配置为 24 kHz，生成代码/后台程序（例如 `/workspace/i2s_player.py` 的 `Amp` 使用端口 0、22050 Hz）仍占用 `I2S(0)` 时不要同时朗读，否则会重新初始化并中断对方的句柄/采样率；需要并行时请给生成代码分配其它声源或改为共用同一个音频管理器。当前 `__speak` 是同步工具调用，不会接管或复用工作区的 `Amp`，也不提供后台语音队列；显示刷新等其它线程与播放线程的调度取决于固件 GIL，不能保证播放期间持续流畅刷新。
+
+播放路径不保存整段音频：
+
+- HTTP 响应每块最多读取 2048 字节，块边界可落在任意字节；播放前最多预缓冲 `10240` 原始字节（约 213 ms），短音频到 EOF 立即开始播放；
+- 每 1024 个单声道帧（2048 原始字节）经软件音量缩放并复制成 4096 字节双声道块写入 I2S；MicroPython 不支持 `del bytearray[:]`，因此每轮只切出固定 2048 字节块并保留不足一块的短尾，I2S DMA 缓冲固定 `16384` 字节；主机 CPython 使用等价的 Python 回退，设备首选 Viper 加速样本缩放与统计（首次使用时安装，失败可下次重试）；统计峰值按缩放后的输出样本精确计算，RMS 使用 5-bit 移位的平方和做约 -60 dBFS 诊断分辨率的近似，软件音量 0–100 只衰减不新增削波；
+- 末尾写入 10 ms 静音后还会等待约 221 ms 让 I2S DMA 队列播空（期间继续检查取消并喂狗），然后才关闭 HTTP 流、反初始化 I2S 并释放本次缓冲；直接 `deinit` 会丢弃 DMA 中尚未播出的尾音，短句尤其不可接受。无论成功、HTTP 错误、I2S 错误或用户取消都在 `finally` 中清理；
+- 播放过程中每块读取/写入间检查取消并喂看门狗；取消沿 HTTP 客户端的 `cancel_check` 传播，停止当前回合并立即停止后续写入；
+- 读取/通知的缓冲总量固定，不随文本长度或音频时长增长。
+
+**文本、上限、语速与观测**
+
+- `tts_normalize_text` 默认开启：本地把 `-1.7°C` 读作“零下一点七摄氏度”、`68%` 读作“百分之六十八”、`1.6 km/h` 读作“一点六公里每小时”，还覆盖 `°F/℃/℉/°`、`hPa`、`mm`、`cm`、`km`、`kg` 及少量常见测量单位。它只处理通用数字/符号/单位；`is_day=0 → 傍晚` 这类业务字段含义仍由 Agent/调用方在传入前转换。`filter_markdown` 与本地数字规范化是两件独立的事。
+- `tts_max_chars` 默认 `300`、最大 `10000`；上限作用于规范化后的实际送读文本。超长在发网络请求前报错 `Speech text exceeds tts_max_chars=<值> (<n> characters after normalization)`，不会静默截断。系统提示词和原生工具描述会带上当前配置的具体上限，模型无需猜默认值。
+- 结果 `chars` 是规范化后的朗读字符数、`source_chars` 是原输入字符数、`text_normalized` 表示两者是否不同；`played_ms` 是按实际写出 PCM 帧数计算的音频时长，`chars_per_second` 是本次实测语速（四次中文样本约 5 字符/秒，仅作粗略估算），不是墙钟耗时。总阻塞时间还包括服务端首音延迟与约 221 ms DMA 播空等待。
+- `timings_ms` 包含 `headers`（请求开始到收到 HTTP 头）、`first_pcm`（首个非空 PCM 块到达）、`first_i2s_write`（首块真实音频即将写入 I2S）、`drain`（播空等待实测耗时）和 `total`（本次 `speak_text` 总耗时）。这些字段用于区分“服务端首包慢”“本机预缓冲/DMA”和网络耗时；总耗时变长本身不等于客户端在整段下载。
+- 结果 `amp` 给出 SD/GAIN 配置和实际处理：`sd_pin=-1` 时 `sd_muted_after` 为 `null`（未管理），绑定时报告是否播放期间使能以及结束时已拉回静音；数字 PCM 的 peak/RMS 正常并不代表实际有功放声音，静音仍可能来自 SD/电源/接线/喇叭。
+
+**错误与边界**
+
+- 非 200 状态返回固定简短错误：`400` 空文本或内容审核拒绝、`429` 并发限流、`503` 服务繁忙、`504` 合成超时；不自动重试，也不回传上游响应体或 Key；
+- Content-Type 不是 PCM 或响应声明了压缩编码（如 `Content-Encoding: gzip`）时拒绝且不初始化 I2S；空音频、奇数原始字节（半个 16-bit 样本）、超出规范化后 `tts_max_chars`、超过 `tts_max_duration_s` 对应字节数、HTTP 请求超时/空闲超时、HTTP 响应提前断开均视为失败并释放资源；可选引脚初始化失败、SD 无法使能/静音或 I2S 写入失败也返回错误并保持/恢复 SD 静音；
+- 如果已播放部分音频再失败，错误形如 `Speech interrupted after 0.213s: ...`；播放一旦开始不会自动重试，避免重复播报；
+- 已取消的回合按现有停止语义结束，不生成“完成”观察；下一次对话按正常历史继续。
+
+**限制**
+
+第一版只使用整段文字 POST 的流式音频响应，不实现 WebSocket 实时文字分片接口（`wss://` 协议留待以后需要模型边生成边朗读时再增加）；不支持 MP3/AAC/Opus 解码、WAV 解析、语速参数、后台语音队列、与生成代码共用的 I2S 音频管理器或自动朗读所有回复。服务端首音延迟由 TTS 端决定，本版本通过 `timings_ms` 观测，不承诺把首音压到 1 秒内。文本会发送给管理员配置的 TTS 服务，提示词要求模型不要朗读密码或 API Key。
 
 ## 待执行代码
 

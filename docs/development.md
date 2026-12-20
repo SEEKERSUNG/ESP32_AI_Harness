@@ -52,6 +52,7 @@
 - `webauth`：加盐 + 10000 轮迭代 SHA-256（旧单轮哈希登录成功后升级，写盘失败会恢复 RAM 中的旧值）、密码长度、错误密码限速/指数锁定、`Retry-After`、会话 TTL/上限/登出/改密清除、Cookie 解析；登录在 detached 单飞 worker 中执行，accept 线程不承担哈希；限速表满时不会淘汰仍在锁定中的 IP；
 - HTTP：请求行/头/正文上限、Content-Length、拒绝 Transfer-Encoding 和重复长度、100-continue、安全头、JSON/NDJSON framing、Host/Origin/X-Harness 校验；请求头与正文共享总 deadline，socket 超时不能无限续期；WebServer 停止未完成时不得假成功重启；
 - 配置：秘密字段永不返回、`_set` 布尔、keep/clear 语义、校验失败回滚、CA 路径和 PEM 校验、单次保存；JSON 布尔类型严格校验；`save_all()` 第二次写盘失败时两个文件都恢复；保存成功后的响应发送失败不再回滚 RAM；setup 失败可重试且密码会话不提前轮换；
+- 语音：`__speak` 仅在已启用且 DeepSeek URL（主机/端口与 HTTP 客户端同规则）、独立 `tts_api_key`（可打印 ASCII）、音色、必需的三线 I2S GPIO 与合法可选的 GAIN/SD 引脚/模式均有效时出现在提示词/原生 schema，提示词和 schema 带当前 `tts_max_chars`、超限不截断和规范化状态；文本工具回退的 Available built-ins 与原生工具调用同步且支持长文本参数；请求体严格为 `text`/`voice_id`/`format=pcm`/`filter_markdown`，Bearer Key 不进入结果或错误；本地数字/温度/百分比/单位规范化（默认开启，可关闭，业务语义留给调用方），规范化后字符超限在网络请求前拒绝；固定小缓冲流式 PCM、样本跨块对齐、奇数半样本、音量 0/中间值/100 的左右声道复制、peak/RMS（Viper 与 Python 回退一致）/削波统计、阶段时序、末尾静音、约 221 ms DMA 播空等待（可取消）、I2S 反初始化、HTTP 读取器关闭、取消回调传播、非 200/非 PCM/压缩响应/空音频/字符、时长和 64 KiB 限制、中途失败不重试；可选 GAIN 在 `high`/`low`/`float` 下的输出，SD 默认高电平使能或低电平使能时先静音、50 ms 时钟稳定后使能、播空/异常/取消后静音并先于 deinit，未绑定 `-1` 引脚绝不被触碰，引脚配置/使能/静音失败不伪装成功；`/api/config` 的持久化、校验、禁用时允许留空 URL、保留/清除密钥、只返回布尔值和网页中英文控件、整数校验及新控件默认值；明确同步 I2S(0) 与 GIL/首包延迟边界，不把数字峰值当作物理发声证明；
 - 命令：非交互命令可用、确认命令返回 `confirm` 并可带 `confirm:true` 重试、交互/代码执行/重启命令拒绝、输出截断、变更命令持锁、只读命令不持锁；`/code` 必须持锁，HTTP 200 中的 `ok:false` 必须在网页显示错误；
 - 状态与历史：pending 清理竞态不返回 500，历史字符预算优先保留最新消息，历史条目返回绝对 `index`/`kind`，`backgrounds` 列表和单任务结果字段有界，回合中 `context_usage` 缓存按历史/摘要变化失效，`config_pending` 与暂存配置视图正确；
 - 串口：CRLF/LFCR 配对只吞一次，LF-only 和 CR-only 的连续空行必须保留；
@@ -59,7 +60,7 @@
 - 聊天与执行：auto off 代码卡、auto on 安全代码执行/反馈、无限循环阻止、Skill 永不自动保存、`max_turns`（默认 64）和 `/auto turns` 边界、手动 Run 只反馈一次、客户端断开在步骤间停止；代码卡被消费后旧按钮不复活、状态恢复不向流式回合插入旧卡片、`No pending code` 会清理死按钮并刷新；前台/后台 `mode` 分离、多个后台任务并发与排队、`/api/continue {"id"}` 只提交一次、自动继续卡片和回退按钮存在；设备自有回合（AUTO/定时/串口）在无本地流时也显示停止按钮并通过 `POST /api/stop` 协作取消；
 - 线程：`UIRouter` 线程隔离、`Executor.main_runner` 回主线程、worker executor 不回主线程、`Application.run_on_main/pump_main_request`、`start_web_turn` 的栈重试/同步回退、`WebWriter.detached` 所有权、回合期间状态/配置读取仍可用、第二个回合/回退返回 409、后台期间允许对话/前台执行/压缩但拒绝维护操作、回退在 `queued/running` 时拒绝且 `ready` 需确认、停止单任务/全部任务、回退/撤销在 detached worker、pending_block notice、Web 栈档位报告、共享运行时的全局钩子恢复、协作钩子喂狗与非协作前台代码停止喂狗；
 - 网络：AP 启动/停止、AP 宽限、无管理密码不关 AP、断线开 AP、STA 重试、状态缓存；
-- 目标文件：`tests/test_background.py`、`test_schedule.py`、`test_schedule_tool.py`、`test_console_ui.py`、`test_executor.py`、`test_web_auth.py`、`test_web_http.py`、`test_web_app.py`、`test_web_ui.py`、`test_network_ap.py`。
+- 目标文件：`tests/test_background.py`、`test_schedule.py`、`test_schedule_tool.py`、`test_console_ui.py`、`test_executor.py`、`test_speech.py`、`test_web_auth.py`、`test_web_http.py`、`test_web_app.py`、`test_web_ui.py`、`test_network_ap.py`。
 
 真实设备测试建议依次验证：`/web`、STA 登录、静态资源、错误密码限速、非交互命令和确认流程、配置脱敏、AP-only 首次设置、`/web reset-password`、网页触发 handoff 和 30 秒死循环复位。多后台任务至少验证两个 worker 同时运行、前台代码与 worker 输出不串线、`/background list|stop ID|note|discard`、无限任务协作停止、队列升槽，以及退出后 `builtins.print`/`__harness_check`/`time` 已恢复。不要默认发送真实 LLM 请求；它会使用用户凭据并计费。真实 LLM 压力测试需要用户明确授权，并让串口与网页测试分阶段进行、不要同时占用设备；建议先完成串口长对话，再重置并通过网页 API/浏览器做独立的长对话、取消和标签切换测试。免费或排队严重的网关可能对 600 字以上的提示连续返回响应头超时；测试时保持每条约 120–200 字、要求 500 字以上回答，并适当提高 `api_retries`、降低 thinking，测完恢复原配置。
 
@@ -82,7 +83,7 @@ python tools/check.py --quick
 python tools/check.py --tests tests.test_agent tests.test_conversation -k ask
 ```
 
-`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 836 项主机测试；`--quick` 覆盖 agent、配置、HTTP、LLM、Web、Workspace、MCP、定时、端口、串口控制台和部署层。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
+`tools/check.py` 等价于 `compileall device tools tests` 加对应的 `unittest` 命令，不访问设备。当前有 921 项主机测试；`--quick` 覆盖 agent、配置、HTTP、LLM、语音、Web、Workspace、MCP、定时、端口、串口控制台和部署层。定时任务测试要覆盖本地时间与 UTC 换算、跨日/每日排期、间隔重复、失败重试、重启后恢复和 RTC 无效跳过；`test_console_ui` 验证提示词任务和代码任务都只在主线程空闲时启动。`speech.py` 的 Viper 缩放/统计函数使默认 `.mpy` 部署必须带目标架构：`deploy.build_mpy()` 统一向 `mpy-cross` 传入 `-march=xtensawin`（ESP32-S3 Xtensa windowed ABI），`test_deploy` 会真实编译 `speech.py`；若改用 `--source`，Viper 在首次使用时安装，遇到该端口偶发的首次 native-emission `MemoryError` 会留在 Python 回退并在下次播放重试，结果正确但速度较慢。`webauth.py` 的 `iterated_password_hash()` 在默认 10000 轮循环期间临时暂停自动 GC（最多 20000 轮，异常路径原样恢复，MemoryError 时恢复 GC 重试），避免应用堆变大后一次登录反复全堆扫描耗时十几秒；`tests/test_web_auth.py` 验证 GC 状态恢复。主机依赖和与固件 `_mpy` 匹配的 `mpy-cross` 应安装在虚拟环境中：
 
 ```powershell
 python -m venv .venv

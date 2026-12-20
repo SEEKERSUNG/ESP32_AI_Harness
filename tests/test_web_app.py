@@ -1723,6 +1723,197 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual(400, raised.exception.status)
         self.assertEqual(96, self.app.config.get("max_tool_calls"))
 
+    def test_config_tts_settings_validate_persist_and_redact_key(self):
+        token = self.token()
+        writer = self.call(request("GET", "/api/config", token=token))
+        self.assertFalse(writer.json["tts_enabled"])
+        self.assertFalse(writer.json["tts_api_key_set"])
+        self.assertEqual("https://api.deepseek.com/v1/tools/tts",
+                         writer.json["tts_url"])
+        self.assertFalse(writer.json["tts_available"])
+        self.assertEqual(-1, writer.json["i2s_bclk_pin"])
+        self.assertEqual(-1, writer.json["i2s_gain_pin"])
+        self.assertEqual(-1, writer.json["i2s_sd_pin"])
+        self.assertIs(False, writer.json["i2s_sd_active_low"])
+        self.assertEqual("high", writer.json["i2s_gain_mode"])
+        self.assertIs(True, writer.json["tts_normalize_text"])
+
+        body = {
+            "tts_enabled": True,
+            "tts_url": "https://tts.example.test/v1/tools/tts",
+            "tts_api_key": "tts-web-secret-key",
+            "tts_voice_id": "tide",
+            "tts_filter_markdown": False,
+            "tts_normalize_text": False,
+            "tts_timeout_s": 45,
+            "tts_max_chars": 80,
+            "tts_max_duration_s": 12,
+            "tts_volume": 37,
+            "i2s_bclk_pin": 4,
+            "i2s_lrc_pin": 5,
+            "i2s_dout_pin": 6,
+            "i2s_gain_pin": 18,
+            "i2s_sd_pin": 8,
+            "i2s_sd_active_low": True,
+            "i2s_gain_mode": "low",
+        }
+        writer = self.call(request("POST", "/api/config", body, token=token))
+        self.assertEqual(200, writer.status)
+        self.assertTrue(self.app.config.get("tts_enabled"))
+        self.assertEqual("https://tts.example.test/v1/tools/tts",
+                         self.app.config.get("tts_url"))
+        self.assertEqual("tide", self.app.config.get("tts_voice_id"))
+        self.assertFalse(self.app.config.get("tts_filter_markdown"))
+        self.assertFalse(self.app.config.get("tts_normalize_text"))
+        self.assertEqual(45, self.app.config.get("tts_timeout_s"))
+        self.assertEqual(80, self.app.config.get("tts_max_chars"))
+        self.assertEqual(12, self.app.config.get("tts_max_duration_s"))
+        self.assertEqual(37, self.app.config.get("tts_volume"))
+        self.assertEqual(
+            (4, 5, 6),
+            (self.app.config.get("i2s_bclk_pin"),
+             self.app.config.get("i2s_lrc_pin"),
+             self.app.config.get("i2s_dout_pin")))
+        self.assertEqual((18, 8),
+                         (self.app.config.get("i2s_gain_pin"),
+                          self.app.config.get("i2s_sd_pin")))
+        self.assertIs(True, self.app.config.get("i2s_sd_active_low"))
+        self.assertEqual("low", self.app.config.get("i2s_gain_mode"))
+        self.assertEqual("tts-web-secret-key",
+                         self.app.config.secret("tts_api_key"))
+        self.assertNotIn("tts_api_key", self.app.config.public_values())
+        with open(os.path.join(self.temp.name, "config.json"),
+                  encoding="utf-8") as handle:
+            saved = json.load(handle)
+        with open(os.path.join(self.temp.name, "secrets.json"),
+                  encoding="utf-8") as handle:
+            saved_secrets = json.load(handle)
+        self.assertNotIn("tts-web-secret-key", json.dumps(saved))
+        self.assertEqual("tts-web-secret-key", saved_secrets["tts_api_key"])
+        self.assertEqual(37, saved["tts_volume"])
+
+        config = self.call(request("GET", "/api/config", token=token))
+        self.assertTrue(config.json["tts_enabled"])
+        self.assertTrue(config.json["tts_api_key_set"])
+        self.assertTrue(config.json["tts_available"])
+        self.assertEqual(37, config.json["tts_volume"])
+        self.assertEqual(5, config.json["i2s_lrc_pin"])
+        self.assertEqual(18, config.json["i2s_gain_pin"])
+        self.assertEqual(8, config.json["i2s_sd_pin"])
+        self.assertIs(True, config.json["i2s_sd_active_low"])
+        self.assertEqual("low", config.json["i2s_gain_mode"])
+        self.assertIs(False, config.json["tts_normalize_text"])
+        self.assertNotIn("tts-web-secret-key", json.dumps(config.json))
+
+        # An empty key field keeps the saved credential; clearing it while
+        # speech remains enabled is rejected and leaves live config intact.
+        writer = self.call(request("POST", "/api/config", {
+            "tts_volume": 10,
+            "tts_api_key": "",
+        }, token=token))
+        self.assertEqual(200, writer.status)
+        self.assertEqual(10, self.app.config.get("tts_volume"))
+        self.assertEqual("tts-web-secret-key",
+                         self.app.config.secret("tts_api_key"))
+        with self.assertRaises(WebError) as raised:
+            self.call(request("POST", "/api/config", {
+                "tts_api_key_clear": True,
+            }, token=token))
+        self.assertEqual(400, raised.exception.status)
+        self.assertEqual("tts-web-secret-key",
+                         self.app.config.secret("tts_api_key"))
+        self.assertTrue(self.app.config.get("tts_enabled"))
+
+        # Invalid URL, voice, pins, ranges and incomplete enable requests are
+        # rejected without partially mutating the applied configuration.
+        invalid_updates = [
+            {"tts_url": "ftp://example.test/tts"},
+            {"tts_url": "https://[::1]/v1/tools/tts"},
+            {"tts_url": "https://host:99999/v1/tools/tts"},
+            {"tts_voice_id": "unknown"},
+            {"i2s_bclk_pin": 26},
+            {"i2s_lrc_pin": 4},
+            {"i2s_gain_pin": 4},
+            {"i2s_sd_pin": 18},
+            {"i2s_sd_pin": 26},
+            {"i2s_gain_mode": "loud"},
+            {"i2s_gain_mode": None},
+            {"tts_timeout_s": 0},
+            {"tts_timeout_s": 1801},
+            {"tts_timeout_s": True},
+            {"tts_max_chars": 10001},
+            {"tts_max_duration_s": 1801},
+            {"tts_volume": 101},
+            {"tts_volume": -1},
+        ]
+        for update in invalid_updates:
+            with self.subTest(update=update):
+                with self.assertRaises(WebError) as raised:
+                    self.call(request("POST", "/api/config", update,
+                                      token=token))
+                self.assertEqual(400, raised.exception.status)
+        self.assertEqual(45, self.app.config.get("tts_timeout_s"))
+        self.assertEqual(10, self.app.config.get("tts_volume"))
+        self.assertEqual("tide", self.app.config.get("tts_voice_id"))
+        self.assertEqual(
+            (4, 5, 6),
+            (self.app.config.get("i2s_bclk_pin"),
+             self.app.config.get("i2s_lrc_pin"),
+             self.app.config.get("i2s_dout_pin")))
+        self.assertEqual((18, 8),
+                         (self.app.config.get("i2s_gain_pin"),
+                          self.app.config.get("i2s_sd_pin")))
+        self.assertEqual("low", self.app.config.get("i2s_gain_mode"))
+
+        # Clearing the key and disabling speech together is allowed.
+        writer = self.call(request("POST", "/api/config", {
+            "tts_enabled": False,
+            "tts_api_key_clear": True,
+        }, token=token))
+        self.assertEqual(200, writer.status)
+        self.assertFalse(self.app.config.get("tts_enabled"))
+        self.assertEqual("", self.app.config.secret("tts_api_key"))
+        config = self.call(request("GET", "/api/config", token=token))
+        self.assertFalse(config.json["tts_api_key_set"])
+        self.assertFalse(config.json["tts_available"])
+
+        # While disabled, an incomplete endpoint can be saved (including an
+        # empty URL); malformed syntax and non-text keys are still rejected.
+        writer = self.call(request("POST", "/api/config", {
+            "tts_url": "",
+        }, token=token))
+        self.assertEqual(200, writer.status)
+        self.assertEqual("", self.app.config.get("tts_url"))
+        for update in (
+                {"tts_url": "https://[::1]/v1/tools/tts"},
+                {"tts_url": "ftp://bad"},
+                {"tts_api_key": {"not": "text"}},
+                {"tts_api_key_clear": "yes"}):
+            with self.subTest(disabled_update=update):
+                with self.assertRaises(WebError) as raised:
+                    self.call(request("POST", "/api/config", update,
+                                      token=token))
+                self.assertEqual(400, raised.exception.status)
+        writer = self.call(request("POST", "/api/config", {
+            "tts_url": "https://api.deepseek.com/v1/tools/tts",
+        }, token=token))
+        self.assertEqual(200, writer.status)
+        self.assertEqual("https://api.deepseek.com/v1/tools/tts",
+                         self.app.config.get("tts_url"))
+
+        # Enabling with a missing key or unbound pins is rejected.
+        for update in (
+                {"tts_enabled": True},
+                {"tts_enabled": True, "tts_api_key": "new-key",
+                 "i2s_bclk_pin": -1}):
+            with self.subTest(enable=update):
+                with self.assertRaises(WebError) as raised:
+                    self.call(request("POST", "/api/config", update,
+                                      token=token))
+                self.assertEqual(400, raised.exception.status)
+        self.assertFalse(self.app.config.get("tts_enabled"))
+        self.assertEqual("", self.app.config.secret("tts_api_key"))
+
     def test_config_updates_context_and_auto_compact(self):
         token = self.token()
         writer = self.call(request("POST", "/api/config", {

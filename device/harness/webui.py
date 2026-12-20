@@ -97,6 +97,7 @@ INDEX_HTML = r"""<!doctype html>
           <div class="nav-sub" id="navSettingsSub" hidden>
             <button class="nav-item sub" data-nav="settings-network" type="button" data-i18n="网络">网络</button>
             <button class="nav-item sub" data-nav="settings-model" type="button" data-i18n="模型">模型</button>
+            <button class="nav-item sub" data-nav="settings-voice" type="button" data-i18n="语音朗读">语音朗读</button>
             <button class="nav-item sub" data-nav="settings-mcp" type="button">MCP</button>
             <button class="nav-item sub" data-nav="settings-search" type="button" data-i18n="网页搜索">网页搜索</button>
             <button class="nav-item sub" data-nav="settings-behavior" type="button" data-i18n="Harness 行为">Harness 行为</button>
@@ -366,6 +367,40 @@ INDEX_HTML = r"""<!doctype html>
                 <button id="mcpRefreshBtn" type="button" class="ghost" data-i18n="刷新 MCP 工具">刷新 MCP 工具</button>
               </div>
               <p id="mcpStatus" class="hint"></p>
+            </section>
+
+            <section class="settings-card" data-settings-panel="voice" id="settingsPanelVoice" hidden>
+              <div class="card-head">
+                <h2 data-i18n="语音朗读">语音朗读</h2>
+                <p class="hint" data-i18n="通过管理员配置的 DeepSeek TTS 端点合成 24 kHz/16-bit/单声道 PCM，并流式播放到 I2S 功放。模型只能调用 __speak(text)，不能修改 URL 或 Key。">通过管理员配置的 DeepSeek TTS 端点合成 24 kHz/16-bit/单声道 PCM，并流式播放到 I2S 功放。模型只能调用 __speak(text)，不能修改 URL 或 Key。</p>
+              </div>
+              <label class="check" data-i18n="启用 __speak 语音朗读"><input id="cfgTtsEnabled" type="checkbox">启用 __speak 语音朗读</label>
+              <label class="field" data-i18n="TTS 端点 URL">TTS 端点 URL<input id="cfgTtsUrl" type="text" maxlength="512" spellcheck="false" autocomplete="off"></label>
+              <label class="field" data-i18n="TTS API Key">TTS API Key<input id="cfgTtsApiKey" type="password" autocomplete="off" placeholder="留空保留；勾选清除" data-i18n-placeholder="留空保留；勾选清除"></label>
+              <label class="check" data-i18n="清除 TTS API Key"><input id="cfgTtsApiKeyClear" type="checkbox">清除 TTS API Key</label>
+              <label class="field" data-i18n="TTS 音色">TTS 音色<select id="cfgTtsVoice">
+                <option value="stella" data-i18n="stella（女声）">stella（女声）</option>
+                <option value="tide" data-i18n="tide（男声）">tide（男声）</option>
+              </select></label>
+              <label class="check" data-i18n="朗读前过滤 Markdown"><input id="cfgTtsFilterMarkdown" type="checkbox">朗读前过滤 Markdown</label>
+              <label class="check" data-i18n="朗读前规范化数字、单位和符号"><input id="cfgTtsNormalizeText" type="checkbox">朗读前规范化数字、单位和符号</label>
+              <label class="field" data-i18n="TTS 超时（秒，1-1800）">TTS 超时（秒，1-1800）<input id="cfgTtsTimeout" type="number" min="1" max="1800" step="1"></label>
+              <label class="field" data-i18n="单次最大字符数（1-10000）">单次最大字符数（1-10000）<input id="cfgTtsMaxChars" type="number" min="1" max="10000" step="1"></label>
+              <label class="field" data-i18n="单次最大播放时长（秒，1-1800）">单次最大播放时长（秒，1-1800）<input id="cfgTtsMaxDuration" type="number" min="1" max="1800" step="1"></label>
+              <label class="field" data-i18n="软件音量（0-100）">软件音量（0-100）<input id="cfgTtsVolume" type="number" min="0" max="100" step="1"></label>
+              <label class="field" data-i18n="I2S BCLK GPIO（-1 表示未绑定）">I2S BCLK GPIO（-1 表示未绑定）<input id="cfgI2sBclk" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S LRC/WS GPIO（-1 表示未绑定）">I2S LRC/WS GPIO（-1 表示未绑定）<input id="cfgI2sLrc" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S DOUT GPIO（-1 表示未绑定）">I2S DOUT GPIO（-1 表示未绑定）<input id="cfgI2sDout" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S GAIN GPIO（-1 表示未绑定）">I2S GAIN GPIO（-1 表示未绑定）<input id="cfgI2sGain" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S SD/EN GPIO（-1 表示未绑定）">I2S SD/EN GPIO（-1 表示未绑定）<input id="cfgI2sSd" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="GAIN 驱动模式">GAIN 驱动模式<select id="cfgI2sGainMode">
+                <option value="high" data-i18n="high（高电平，MAX98357A 约 3 dB）">high（高电平，MAX98357A 约 3 dB）</option>
+                <option value="float" data-i18n="float（浮空输入，约 9 dB）">float（浮空输入，约 9 dB）</option>
+                <option value="low" data-i18n="low（低电平，约 12 dB）">low（低电平，约 12 dB）</option>
+              </select></label>
+              <label class="check" data-i18n="SD/EN 低电平使能（默认高电平使能）"><input id="cfgI2sSdActiveLow" type="checkbox">SD/EN 低电平使能（默认高电平使能）</label>
+              <p class="hint" data-i18n="三线 I2S 必需（BCLK、LRC/WS、DOUT/DIN），启用时三项必须填写且不能重复。GAIN 与 SD/EN 为可选功放控制脚，默认 -1 表示完全不触碰；只有功放板确实把这两脚接到可用 GPIO 时才绑定；SD 绑定时播放前先静音、时钟稳定后再使能，播放完再拉回静音；GAIN 绑定后按所选模式驱动，不绑定时保持硬件/外部设置。所有绑定脚必须互不重复并避开 GPIO0/3/19/20/26-37/43/44/45/46。仅 MAX98357A 类功放可参考 high≈3 dB、float≈9 dB、low≈12 dB（以模块为准）。I2S(0) 与生成代码共用，请勿让后台代码同时占用。API Key 只保存在 secrets.json，不会回显。支持 http/https 自定义地址；保存后会向该地址发送朗读文本和 TTS API Key，请仅使用可信服务（优先 HTTPS）。">三线 I2S 必需（BCLK、LRC/WS、DOUT/DIN），启用时三项必须填写且不能重复。GAIN 与 SD/EN 为可选功放控制脚，默认 -1 表示完全不触碰；只有功放板确实把这两脚接到可用 GPIO 时才绑定；SD 绑定时播放前先静音、时钟稳定后再使能，播放完再拉回静音；GAIN 绑定后按所选模式驱动，不绑定时保持硬件/外部设置。所有绑定脚必须互不重复并避开 GPIO0/3/19/20/26-37/43/44/45/46。仅 MAX98357A 类功放可参考 high≈3 dB、float≈9 dB、low≈12 dB（以模块为准）。I2S(0) 与生成代码共用，请勿让后台代码同时占用。API Key 只保存在 secrets.json，不会回显。支持 http/https 自定义地址；保存后会向该地址发送朗读文本和 TTS API Key，请仅使用可信服务（优先 HTTPS）。</p>
+              <div class="button-row"><button id="ttsSaveBtn" type="button" data-i18n="保存语音设置">保存语音设置</button></div>
             </section>
 
             <section class="settings-card" data-settings-panel="search" id="settingsPanelSearch" hidden>
@@ -1254,6 +1289,34 @@ var I18N = {en:{
 "首次设置":"First-time setup",
 "验证 TLS 证书":"Verify TLS certificates",
 "高级：自定义 CA（通常无需修改）":"Advanced: custom CA (usually unchanged)",
+"语音朗读":"Voice / TTS",
+"通过管理员配置的 DeepSeek TTS 端点合成 24 kHz/16-bit/单声道 PCM，并流式播放到 I2S 功放。模型只能调用 __speak(text)，不能修改 URL 或 Key。":"Synthesizes 24 kHz/16-bit mono PCM through the administrator-configured DeepSeek TTS endpoint and streams it to the I2S amplifier. The model can call only __speak(text); it cannot change the URL or key.",
+"启用 __speak 语音朗读":"Enable __speak voice playback",
+"TTS 端点 URL":"TTS endpoint URL",
+"TTS API Key":"TTS API Key",
+"清除 TTS API Key":"Clear TTS API Key",
+"TTS 音色":"TTS voice",
+"stella（女声）":"stella (female)",
+"tide（男声）":"tide (male)",
+"朗读前过滤 Markdown":"Filter Markdown before speaking",
+"朗读前规范化数字、单位和符号":"Normalize numbers, units and symbols before speaking",
+"TTS 超时（秒，1-1800）":"TTS timeout (seconds, 1-1800)",
+"单次最大字符数（1-10000）":"Max characters per call (1-10000)",
+"单次最大播放时长（秒，1-1800）":"Max playback duration (seconds, 1-1800)",
+"软件音量（0-100）":"Software volume (0-100)",
+"I2S BCLK GPIO（-1 表示未绑定）":"I2S BCLK GPIO (-1 = unbound)",
+"I2S LRC/WS GPIO（-1 表示未绑定）":"I2S LRC/WS GPIO (-1 = unbound)",
+"I2S DOUT GPIO（-1 表示未绑定）":"I2S DOUT GPIO (-1 = unbound)",
+"I2S GAIN GPIO（-1 表示未绑定）":"I2S GAIN GPIO (-1 = unbound)",
+"I2S SD/EN GPIO（-1 表示未绑定）":"I2S SD/EN GPIO (-1 = unbound)",
+"GAIN 驱动模式":"GAIN drive mode",
+"high（高电平，MAX98357A 约 3 dB）":"high (high level, about 3 dB on MAX98357A)",
+"float（浮空输入，约 9 dB）":"float (floating input, about 9 dB)",
+"low（低电平，约 12 dB）":"low (low level, about 12 dB)",
+"SD/EN 低电平使能（默认高电平使能）":"SD/EN active-low enable (default active-high)",
+"三线 I2S 必需（BCLK、LRC/WS、DOUT/DIN），启用时三项必须填写且不能重复。GAIN 与 SD/EN 为可选功放控制脚，默认 -1 表示完全不触碰；只有功放板确实把这两脚接到可用 GPIO 时才绑定；SD 绑定时播放前先静音、时钟稳定后再使能，播放完再拉回静音；GAIN 绑定后按所选模式驱动，不绑定时保持硬件/外部设置。所有绑定脚必须互不重复并避开 GPIO0/3/19/20/26-37/43/44/45/46。仅 MAX98357A 类功放可参考 high≈3 dB、float≈9 dB、low≈12 dB（以模块为准）。I2S(0) 与生成代码共用，请勿让后台代码同时占用。API Key 只保存在 secrets.json，不会回显。支持 http/https 自定义地址；保存后会向该地址发送朗读文本和 TTS API Key，请仅使用可信服务（优先 HTTPS）。":"BCLK, LRC/WS and DOUT/DIN are required and must be set and distinct to enable speech. GAIN and SD/EN are optional amplifier control pins; -1 leaves them completely untouched. Bind them only when the amplifier board actually connects them to usable GPIOs. A bound SD is muted during setup, enabled after clocks settle just before audio, and muted again after playback. A bound GAIN follows the selected drive mode; unbound leaves the hardware/external setting alone. All bound pins must be distinct and avoid GPIO0/3/19/20/26-37/43/44/45/46. MAX98357A-like modules may interpret high/float/low as about 3/9/12 dB (check your module). I2S(0) is shared with generated code; avoid concurrent use. The API key is stored only in secrets.json and never echoed. Custom http/https URLs receive spoken text and the TTS API key, so use only a trusted service (prefer HTTPS).",
+"保存语音设置":"Save voice settings",
+"请输入有效的整数":"Enter a valid integer",
 "（上限 {limit}）":" (limit {limit})",
 "（失败时自动回退到 Bing）":" (falls back to Bing on failure)",
 "（已达上限，请先继续或丢弃部分结果）":" (limit reached; continue or discard some results first)",
@@ -1345,7 +1408,7 @@ var SCREEN_TITLES = {
   schedules:'自动化任务', skills:'Skill', files:'文件'
 };
 var SETTINGS_TITLES = {
-  network:'网络', model:'模型', mcp:'MCP', search:'网页搜索',
+  network:'网络', model:'模型', voice:'语音朗读', mcp:'MCP', search:'网页搜索',
   behavior:'Harness 行为', security:'安全', factory:'恢复出厂设置'
 };
 function isMobile(){
@@ -3366,6 +3429,24 @@ function loadConfig(){
     $('cfgSearchProvider').value=cfg.search_provider||'auto';
     $('cfgHttpToolEnabled').checked=cfg.http_tool_enabled!==false;
     $('cfgHttpAllowPlain').checked=!!cfg.http_tool_allow_http;
+    $('cfgTtsEnabled').checked=!!cfg.tts_enabled;
+    $('cfgTtsUrl').value=cfg.tts_url||'';
+    $('cfgTtsApiKey').value=''; $('cfgTtsApiKeyClear').checked=false;
+    $('cfgTtsApiKey').placeholder=cfg.tts_api_key_set?t('已设置；留空保留；勾选清除'):t('未设置');
+    $('cfgTtsVoice').value=cfg.tts_voice_id||'stella';
+    $('cfgTtsFilterMarkdown').checked=cfg.tts_filter_markdown!==false;
+    $('cfgTtsNormalizeText').checked=cfg.tts_normalize_text!==false;
+    $('cfgTtsTimeout').value=cfg.tts_timeout_s||120;
+    $('cfgTtsMaxChars').value=cfg.tts_max_chars||300;
+    $('cfgTtsMaxDuration').value=cfg.tts_max_duration_s||120;
+    $('cfgTtsVolume').value=cfg.tts_volume==null?80:cfg.tts_volume;
+    $('cfgI2sBclk').value=cfg.i2s_bclk_pin==null?-1:cfg.i2s_bclk_pin;
+    $('cfgI2sLrc').value=cfg.i2s_lrc_pin==null?-1:cfg.i2s_lrc_pin;
+    $('cfgI2sDout').value=cfg.i2s_dout_pin==null?-1:cfg.i2s_dout_pin;
+    $('cfgI2sGain').value=cfg.i2s_gain_pin==null?-1:cfg.i2s_gain_pin;
+    $('cfgI2sSd').value=cfg.i2s_sd_pin==null?-1:cfg.i2s_sd_pin;
+    $('cfgI2sGainMode').value=cfg.i2s_gain_mode||'high';
+    $('cfgI2sSdActiveLow').checked=!!cfg.i2s_sd_active_low;
     return cfg;
   }).catch(function(err){if(err.status===401)showLogin();throw err;});
 }
@@ -3546,6 +3627,42 @@ document.addEventListener('DOMContentLoaded',function(){
     if($('cfgApiClear').checked) body.api_key_clear=true;
     else if($('cfgApiKey').value) body.api_key=$('cfgApiKey').value;
     saveConfig(body);
+  };
+  $('ttsSaveBtn').onclick=function(){
+    var valid=true;
+    function numberField(id,allowBlank){
+      var raw=$(id).value.trim();
+      if(allowBlank&&raw==='') return -1;
+      if(!/^-?[0-9]+$/.test(raw)){
+        valid=false;
+        return 0;
+      }
+      var parsed=parseInt(raw,10);
+      if(!isFinite(parsed)){valid=false;return 0;}
+      return parsed;
+    }
+    var body={
+      tts_enabled:$('cfgTtsEnabled').checked,
+      tts_url:$('cfgTtsUrl').value,
+      tts_voice_id:$('cfgTtsVoice').value,
+      tts_filter_markdown:$('cfgTtsFilterMarkdown').checked,
+      tts_normalize_text:$('cfgTtsNormalizeText').checked,
+      tts_timeout_s:numberField('cfgTtsTimeout'),
+      tts_max_chars:numberField('cfgTtsMaxChars'),
+      tts_max_duration_s:numberField('cfgTtsMaxDuration'),
+      tts_volume:numberField('cfgTtsVolume'),
+      i2s_bclk_pin:numberField('cfgI2sBclk',true),
+      i2s_lrc_pin:numberField('cfgI2sLrc',true),
+      i2s_dout_pin:numberField('cfgI2sDout',true),
+      i2s_gain_pin:numberField('cfgI2sGain',true),
+      i2s_sd_pin:numberField('cfgI2sSd',true),
+      i2s_gain_mode:$('cfgI2sGainMode').value,
+      i2s_sd_active_low:$('cfgI2sSdActiveLow').checked
+    };
+    if(!valid){toast(t('请输入有效的整数'));return;}
+    if($('cfgTtsApiKeyClear').checked) body.tts_api_key_clear=true;
+    else if($('cfgTtsApiKey').value) body.tts_api_key=$('cfgTtsApiKey').value;
+    saveConfig(body).catch(function(){});
   };
   $('caSaveBtn').onclick=function(){
     post('/api/config/ca',{pem:$('cfgCaPem').value}).then(function(){toast(t('CA 已保存'));}).catch(function(e){toast(e.message);});

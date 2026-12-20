@@ -32,6 +32,7 @@ QUICK_TESTS = (
     "tests.test_ports",
     "tests.test_schedule",
     "tests.test_serial_console",
+    "tests.test_speech",
     "tests.test_web_app",
     "tests.test_web_auth",
     "tests.test_web_http",

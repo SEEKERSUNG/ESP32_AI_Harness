@@ -127,6 +127,27 @@ class HTTPBodyReader:
             self._fill()
         return bytes(self.body[:limit])
 
+    def read_chunk(self, limit=2048):
+        """Return up to ``limit`` body bytes without waiting for EOF.
+
+        Unlike ``read_all`` this consumes the returned prefix. Callers that
+        stream binary responses (TTS PCM or downloads) keep memory bounded by
+        processing one chunk before fetching the next.
+        """
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise HTTPError("Invalid body read size")
+        while not self.body and not self.eof:
+            self._fill()
+        if not self.body:
+            return b""
+        count = min(limit, len(self.body))
+        chunk = bytes(self.body[:count])
+        if count == len(self.body):
+            self.body = bytearray()
+        else:
+            self.body = bytearray(self.body[count:])
+        return chunk
+
     def has_buffered_line(self):
         """Return True if a complete SSE line is already buffered."""
         return self.body.find(b"\n") >= 0 or self.raw.find(b"\n") >= 0
@@ -445,6 +466,11 @@ class HttpClient:
             self._send_all(stream, head)
             self._send_all(stream, body)
             response_headers, initial = self._read_stream_headers(stream, timeout)
+            encoding = response_headers.get(
+                "content-encoding", "identity").strip().lower()
+            if encoding not in ("", "identity"):
+                raise HTTPError(
+                    "Compressed HTTP responses are not supported")
             reader = HTTPBodyReader(
                 stream,
                 response_headers,

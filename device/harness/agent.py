@@ -10,6 +10,13 @@ from .llm import (
     normalize_thinking_level,
 )
 from .skills import SkillError, validate_name
+from .speech import (
+    TTS_MAX_REQUEST_BYTES,
+    SpeechError,
+    require_tts_settings,
+    speak_text,
+    tts_available,
+)
 from .workspace import WorkspaceError
 
 
@@ -372,7 +379,7 @@ def parse_tool_call(text, args_limit=2048, large_args_limit=None,
         args = {}
     if name not in ("__skill", "__workspace", "__memory", "__search",
                     "__ask", "__http", "__background", "__time",
-                    "__schedule"):
+                    "__schedule", "__speak"):
         if not name.startswith("mcp__"):
             try:
                 validate_name(name)
@@ -390,6 +397,11 @@ def parse_tool_call(text, args_limit=2048, large_args_limit=None,
         limit = max(args_limit, 4096)
     elif name == "__http":
         limit = max(args_limit, 4096)
+    elif name == "__speak":
+        # Speech text may be up to tts_max_chars (10,000 characters) and is
+        # JSON-escaped inside the fence; the runtime still enforces the same
+        # 64 KiB body, character and duration limits before any network I/O.
+        limit = max(args_limit, TTS_MAX_REQUEST_BYTES)
     elif name == "__background" and background_args_limit:
         action = str(args.get("action", "list")).lower()
         limit = (background_args_limit
@@ -1259,6 +1271,22 @@ def _tool_schema(name, description, properties, required=None):
     return {"name": name, "description": description, "parameters": parameters}
 
 
+def _tts_prompt_details(config):
+    """Expose the configured speech bounds without exposing any credential."""
+    try:
+        settings = require_tts_settings(config)
+    except SpeechError:
+        return ""
+    return (
+        "Configured tts_max_chars=%d normalized characters; longer text is "
+        "rejected, never truncated. Text normalization is %s. Synthesized "
+        "audio plays synchronously (about 5 Chinese characters/second, plus "
+        "server first-audio latency and about 0.22s DMA drain)."
+        % (settings["max_chars"],
+           "enabled" if settings["normalize_text"] else "disabled")
+    )
+
+
 def native_tool_definitions(config, skills=None, workspace=None, memory=None,
                             mcp=None):
     """Return provider-neutral native tool definitions.
@@ -1394,6 +1422,29 @@ def native_tool_definitions(config, skills=None, workspace=None, memory=None,
             ["action"],
         ),
     ]
+    if tts_available(config):
+        tools.append(_tool_schema(
+            "__speak",
+            "Speak text aloud through the administrator-configured DeepSeek "
+            "TTS service and the board's I2S amplifier. Call only when the "
+            "user explicitly asks to read text aloud, speak a reply or answer "
+            "by voice. Playback blocks until finished and returns only a "
+            "short status with format, PCM peak/RMS/clipping, audio duration, "
+            "speech rate, phase timings and optional SD/GAIN pin handling; "
+            "digital levels do not prove audible speaker output. Never send "
+            "passwords or other secrets. "
+            + _tts_prompt_details(config),
+            {
+                "text": {
+                    "type": "string",
+                    "description": (
+                        "Text to speak aloud; must not be empty. "
+                        + _tts_prompt_details(config)
+                    ),
+                },
+            },
+            ["text"],
+        ))
     if memory is not None:
         tools.append(_tool_schema(
             "__memory",
@@ -1640,6 +1691,17 @@ def _native_tool_prompt(config, skills=None, workspace=None, memory=None):
         lines.append(
             "__http only accepts public HTTPS targets; downloads are bounded and "
             "written under /workspace.")
+    if tts_available(config):
+        lines.append(
+            "Use __speak only when the user explicitly asks to read text "
+            "aloud, speak a reply or answer by voice. It sends the text to "
+            "the configured DeepSeek TTS service and plays 24 kHz PCM on the "
+            "I2S amplifier synchronously; wait for its status before "
+            "claiming playback succeeded. Do not call it for ordinary "
+            "text-only answers. " + _tts_prompt_details(config) +
+            " The status reports digital PCM peak/RMS (not proof that the "
+            "speaker actually sounded), timings and whether a bound SD pin "
+            "was muted. Never send passwords, API keys or other secrets.")
     if skills is not None:
         lines.extend([
             "Skills are Markdown instruction packages. To propose one, return exactly "
@@ -1761,6 +1823,24 @@ def builtin_tool_prompt(config, skills=None, workspace=None, memory=None):
         "mode is enabled. List tasks before editing, running or deleting; never "
         "guess ids. The RTC must be valid (make sure NTP has synchronized).",
     ])
+    if tts_available(config):
+        lines.extend([
+            "\n\nSpeech output (configured):",
+            '- speak: ```tool {"name":"__speak","args":{"text":"Hello."}}```',
+            "Use __speak only when the user explicitly asks to read text aloud, "
+            "speak a reply or answer by voice; do not call it for ordinary "
+            "text-only answers. It sends text to the administrator-configured "
+            "DeepSeek TTS service, plays 24 kHz PCM through I2S synchronously, "
+            "and returns a short status. Do not claim playback succeeded until "
+            "that status reports ok. Text must not be empty. " +
+            _tts_prompt_details(config) +
+            " Optional generic text normalization converts numbers, "
+            "temperatures, percentages and common units; business semantics "
+            "such as is_day=0 -> dusk must be prepared by you. The status "
+            "reports PCM peak/RMS/clipping (not physical sound), timing "
+            "phases and SD/GAIN handling. Never speak passwords, API keys or "
+            "other secrets.",
+        ])
     if memory is not None:
         lines.extend([
             "\n\nBuilt-in memory interface (always available):",
@@ -1888,6 +1968,8 @@ def builtin_tool_prompt(config, skills=None, workspace=None, memory=None):
         available.append("__memory")
     if config.get("search_enabled", True):
         available.append("__search")
+    if tts_available(config):
+        available.append("__speak")
     lines.extend([
         "\n\nBuilt-in tool protocol:",
         "- To use a built-in tool, emit exactly one fenced block with language tool.",
@@ -2050,7 +2132,7 @@ def assistant_message(text, reasoning=""):
 class Agent:
     def __init__(self, config, llm, board, skills=None,
                  workspace=None, memory=None, executor=None, http=None,
-                 conversation=None, mcp=None):
+                 conversation=None, mcp=None, i2s_factory=None):
         self.config = config
         self.llm = llm
         self.board = board
@@ -2059,6 +2141,8 @@ class Agent:
         self.memory = memory
         self.executor = executor
         self.http = http
+        # Tests inject a fake I2S device; devices use machine.I2S lazily.
+        self.i2s_factory = i2s_factory
         self.conversation = conversation
         self.mcp = mcp
         self.http_tool = (
@@ -2702,7 +2786,8 @@ class Agent:
                 "For a tool call, emit exactly one ```tool block with one JSON object "
                 '{"name":"<exact name>","args":{...}}. Use the key "args", valid JSON, '
                 "and only the built-in names __ask/__http/__background/"
-                "__workspace/__skill/__memory/__search, or an exact MCP tool "
+                "__workspace/__skill/__memory/__search/__time/__schedule "
+                "(plus __speak only when speech is configured), or an exact MCP tool "
                 "name listed in the system prompt. "
                 "Do not use comments, trailing commas, Python syntax, or multiple blocks. "
                 "Do not embed fenced code blocks inside tool arguments; encode newlines "
@@ -3392,6 +3477,8 @@ class Agent:
             result = self._run_time_tool(args)
         elif name == "__schedule":
             result = self._run_schedule_tool(args)
+        elif name == "__speak":
+            result = self._run_speak_tool(args)
         elif name.startswith("mcp__") and self.mcp is not None:
             result = self._run_mcp_tool(name, args)
         else:
@@ -3399,6 +3486,7 @@ class Agent:
                 False, "",
                 "Unknown built-in tool: %s; available: __ask, __background, "
                 "__http, __skill, __workspace, __memory, __search, __schedule, "
+                "__time, __speak, "
                 "or an MCP tool listed in the system prompt" % name,
                 0,
             )
@@ -4052,6 +4140,68 @@ class Agent:
             result.ok, result.output, result.error, result.elapsed_ms,
             meta=meta,
         )
+
+    def _run_speak_tool(self, args):
+        started = self._ticks()
+        try:
+            text = args.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return ToolResult(
+                    False, "", "__speak requires a non-empty text string",
+                    self._elapsed(started))
+            info = speak_text(
+                self.config, self.http, text,
+                i2s_factory=self.i2s_factory)
+            ms = info["played_ms"]
+            peak = info["peak"]
+            if info["peak_dbfs"] is None:
+                peak_text = "%d (silent)" % peak
+            else:
+                peak_text = "%d (%.1f dBFS)" % (peak, info["peak_dbfs"])
+            rms_text = (
+                "silent" if info["rms_dbfs"] is None
+                else "%.1f dBFS" % info["rms_dbfs"])
+            cps_text = (
+                "%.2f chars/s" % info["chars_per_second"]
+                if info["chars_per_second"] is not None else "rate unknown")
+            timings = info["timings_ms"]
+            amp = info["amp"]
+            if amp["sd_pin"] >= 0:
+                polarity = "active-low" if amp["sd_active_low"] else "active-high"
+                sd_text = "SD GPIO%s %s %s" % (
+                    amp["sd_pin"], polarity,
+                    "muted after playback"
+                    if amp["sd_muted_after"] else "not confirmed muted")
+            else:
+                sd_text = "SD pin unbound (not controlled)"
+            if amp["gain_pin"] >= 0:
+                gain_text = "GAIN GPIO%s %s" % (
+                    amp["gain_pin"], amp["gain_mode"])
+            else:
+                gain_text = "GAIN pin unbound"
+            return ToolResult(
+                True,
+                "Spoken %s chars (%d.%03ds, %s PCM bytes; %s Hz/%s-bit mono -> "
+                "stereo; normalized=%s; peak=%s, RMS %s, clipped=%s samples; "
+                "%s). Timings ms: headers=%s, first_pcm=%s, first_i2s_write=%s, "
+                "drain=%s, total=%s. Amp: %s; %s."
+                % (info["chars"], ms // 1000, ms % 1000,
+                   info["audio_bytes"], info["sample_rate_hz"],
+                   info["bits_per_sample"],
+                   "yes" if info["text_normalized"] else "no",
+                   peak_text, rms_text, info["clipped_samples"], cps_text,
+                   timings["headers"], timings["first_pcm"],
+                   timings["first_i2s_write"], timings["drain"],
+                   timings["total"], sd_text, gain_text),
+                "", self._elapsed(started))
+        except LLMStreamCancelled:
+            raise
+        except SpeechError as exc:
+            return ToolResult(False, "", str(exc), self._elapsed(started))
+        except Exception as exc:
+            return ToolResult(
+                False, "", "Speech tool failed: %s" % exc,
+                self._elapsed(started))
 
     def _run_mcp_tool(self, name, args):
         if self.mcp is None:

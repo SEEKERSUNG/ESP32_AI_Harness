@@ -101,6 +101,7 @@ Harness 只提供内置工具，不再支持模型自定义可执行 Tool。内�
 - `__search`：调用当前 AI 提供方的搜索服务并返回网页标题、URL、摘要和答案。`search_provider` 只有 `auto` 和 `bing`。`auto` 跟随模型 API：Anthropic 使用 Messages API 的 `web_search` 服务端工具，OpenAI 官方端点使用 Responses API 的 `web_search`，DeepSeek 直连端点使用 `deepseek_web_search`（Messages 或 Chat Completions 协议，显式关闭 thinking）；这些原生搜索通过一次独立的搜索请求实现，复用同一个 `api_key`，不要求额外的搜索 Key。OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing。原生搜索失败时回退 Bing；Bing 免 Key，先解析 RSS，失败后解析 HTML；
 - `__ask`：向用户提问（问题、标题、0–8 个选项），结束当前回合并等待下一条用户消息；如果模型没有调用工具、而是手写了 `--- question for you:` 文本块（常见于模仿历史中的渲染结果），Harness 会在代码围栏之外识别它并转换为同样的待回答问题，网页仍显示问题卡、串口仍按编号回答；
 - `__http`：GET/HEAD 公共 HTTPS 页面或 JSON API，或下载小文件到 `/workspace`；连接前和每次重定向前校验目标地址，拒绝私有/回环/链路本地/CGNAT/保留地址。
+- `__speak`：仅当管理员在设置中启用且 `tts_url`、独立 `tts_api_key`（无空白/控制字符）、合法数值/音色/GAIN 模式及必需的三根 I2S GPIO（BCLK/LRC/DOUT）校验通过时加入提示词和原生 schema；还可选绑定功放 GAIN 与 SD/EN 引脚（默认 `-1`，完全不触碰），所有已绑定引脚必须互不重复。提示词/schema 动态带上当前 `tts_max_chars` 和是否启用规范化。模型只提供 `text`；`speech.py` 先按 `tts_normalize_text` 规范化常见数字/温度/百分比/单位（业务字段语义如 `is_day=0` 不由工具推断），再以 `POST tts_url`、`Authorization: Bearer` 调用 DeepSeek `/v1/tools/tts`（`voice_id=stella|tide`、`format=pcm`、`filter_markdown` 默认 true），用 `HTTPBodyReader.read_chunk` 流式读取 24 kHz/16-bit/单声道小端 PCM，经固定预缓冲、固定 2048 字节切片、软件音量缩放、PCM 统计（peak/RMS/削波）和左右声道复制后写入 I2S 功放 DMA；SD 绑定时先静音、以 50 ms 静音稳定时钟后在第一块真实音频前使能，末尾发 10 ms 静音并等待约 221 ms 让 DMA 队列播空后才把 SD 拉回静音并反初始化端口；GAIN 绑定则按 high/float/low 配置，不绑定不驱动。超时、非 PCM/压缩响应、规范化后字符/音频字节/时长上界、提前断开、空音频、奇数半样本、引脚或 I2S 错误和取消都在 `finally` 中静音 SD、关闭 HTTP 流并反初始化 I2S；不回传音频、原文或密钥。结果包含数字格式/峰值/RMS/削波、实测语速和各阶段毫秒时序；数字电平不证明物理发声。使用 `I2S(0)`，与生成代码共享端口时不能并发访问。第一版同步阻塞播放，不启用 WebSocket 实时合成分片或后台语音队列。
 - `__time`：读取 `machine.RTC().datetime()`，把 RTC 的 UTC 值转换为 `timezone_offset_minutes` 指定的固定偏移，同时返回 UTC、epoch、星期和有效性标记；用于模型回答当前日期/时间，避免猜测。
 
 Wi-Fi 连通后 `TimeSync` 自动执行 NTP 校时；串口主线程的空闲维护在连接成功后立即尝试，此后按 `ntp_sync_interval_s`（默认 6 小时，0 表示仅首次）刷新，失败后 60 秒再试。NTP 写入的 RTC 始终是 UTC，`__time` 只负责显示时区换算，不改变 RTC 基准。`tls_verify` 开启但 RTC 年份仍无效且 NTP 失败时，云端请求会被拒绝，避免用错误时间验证 TLS 证书。
@@ -204,6 +205,7 @@ thinking 级别只有四档：`disabled`（关闭）、`low`、`high`、`max`；
 | `llm_anthropic.py` | Anthropic Messages 请求、SSE 事件、adaptive thinking/effort、stop_reason 映射 |
 | `mcp.py` | MCP Streamable HTTP 客户端、服务器存储、工具目录、确认和结果格式化 |
 | `http_tool.py` | 公共 HTTP(S) 抓取/下载、SSRF 地址校验、重定向校验、大小限制 |
+| `speech.py` | `__speak` 配置校验、本地文本规范化、DeepSeek TTS POST 请求、固定缓冲流式 PCM 解码、软件音量与 peak/RMS/削波/时序统计、可选 SD/GAIN 控制和 DMA 清理 |
 | `conversation.py` | 有界、原子的对话、摘要和多后台任务记录持久化 |
 | `background.py` | 多后台任务表、worker 线程、并发上限/排队、停止、备注、视图、有界持久化 |
 | `schedule.py` | 定时任务校验/状态机、UTC epoch 与本地时间换算、一次性/间隔/每日排期、失败重试、`/state/schedules.json` 持久化和有界视图 |
@@ -229,6 +231,7 @@ ESP32-S3 N16R8 约有 8.3 MB GC 空闲堆和 14 MB 文件系统。代码仍保�
 - `__search` 的结果数量、响应体、输出正文和答案分别受 `search_max_results`、`search_response_limit`、`search_output_limit`、`search_answer_limit` 限制；原生搜索的生成 token 受 `search_native_max_tokens` 限制；Bing RSS/HTML 另受 `search_html_limit`（默认 262144 字节）限制；
 - `__ask` 的问题最多 1000 字符、8 个选项、总文本 2400 字符，选项标签 80 字符、描述 200 字符；
 - `__http` 受 `http_tool_response_limit`、`http_tool_output_limit`、`http_tool_download_limit`、`http_tool_max_redirects`、`http_tool_max_url_chars`、`http_tool_max_headers` 和允许端口限制；
+- `__speak` 受 `tts_timeout_s`（默认 120 秒）、`tts_max_chars`（默认 300，最大 10000，按规范化后的送读文本计）、`tts_max_duration_s`（默认 120 秒，最大 1800）及请求体 64 KiB 上限约束；播放端只保留固定读取块、约 10 KiB 预缓冲、固定 2048 原始字节切片、4 KiB 立体声输出块和 16 KiB I2S DMA 缓冲，内存不随文本或音频长度增长；默认 `.mpy` 部署用 `mpy-cross -march=xtensawin` 预编译 Viper 转换/统计函数，源码模式首次使用时安装并允许失败后重试；统计的 RMS 用 5-bit 移位平方和保持 32 位 Viper 安全，分辨率约 -60 dBFS；
 - MCP 受 `mcp_max_servers`、`mcp_tool_limit`、`mcp_prompt_chars`、`mcp_args_limit`、`mcp_output_limit`、`mcp_response_limit`、每服务器 `max_tools` 和 `mcp_refresh_budget_s` 限制；
 - 持久对话受 `conversation_max_chars` 和 `conversation_max_messages` 限制；
 - 后台任务受 `background_max_jobs`（默认 4，最多 4 个 worker）、`background_thread_stack_kb`（默认 32，范围 8–64）和 `background_max_records`（默认 8 条，每条输出 4096 字符）限制；网页回合 worker 受 `web_turn_thread_stack_kb`（默认 32，范围 16–64）限制；

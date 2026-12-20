@@ -269,6 +269,54 @@ class WebUiTests(unittest.TestCase):
         self.assertNotIn("search_api_key_clear", APP_JS)
         self.assertIn("http_tool_enabled", APP_JS)
 
+    def test_tts_settings_controls(self):
+        for control in (
+            "cfgTtsEnabled", "cfgTtsUrl", "cfgTtsApiKey",
+            "cfgTtsApiKeyClear", "cfgTtsVoice", "cfgTtsFilterMarkdown",
+            "cfgTtsNormalizeText",
+            "cfgTtsTimeout", "cfgTtsMaxChars", "cfgTtsMaxDuration",
+            "cfgTtsVolume", "cfgI2sBclk", "cfgI2sLrc", "cfgI2sDout",
+            "cfgI2sGain", "cfgI2sSd", "cfgI2sGainMode", "cfgI2sSdActiveLow",
+            "ttsSaveBtn",
+        ):
+            self.assertIn('id="%s"' % control, INDEX_HTML)
+        self.assertIn('id="settingsPanelVoice"', INDEX_HTML)
+        self.assertIn('data-nav="settings-voice"', INDEX_HTML)
+        self.assertIn('id="cfgTtsApiKey" type="password"', INDEX_HTML)
+        self.assertIn('id="cfgTtsApiKeyClear" type="checkbox"', INDEX_HTML)
+        panel = INDEX_HTML[INDEX_HTML.index('id="settingsPanelVoice"'):]
+        panel = panel[:panel.index("</section>")]
+        self.assertIn('<option value="stella"', panel)
+        self.assertIn('<option value="tide"', panel)
+        self.assertIn('<option value="float"', panel)
+        self.assertIn('<option value="low"', panel)
+        self.assertIn("DeepSeek TTS", panel)
+        self.assertIn("24 kHz/16-bit/单声道 PCM", panel)
+        self.assertIn("三线 I2S", panel)
+        self.assertNotIn("cfgTtsSpeed", panel)
+        self.assertNotIn("cfgTtsFormat", panel)
+        for field in (
+            "tts_enabled", "tts_url", "tts_api_key", "tts_api_key_clear",
+            "tts_voice_id", "tts_filter_markdown", "tts_normalize_text",
+            "tts_timeout_s",
+            "tts_max_chars", "tts_max_duration_s", "tts_volume",
+            "i2s_bclk_pin", "i2s_lrc_pin", "i2s_dout_pin", "i2s_gain_pin",
+            "i2s_sd_pin", "i2s_sd_active_low", "i2s_gain_mode",
+        ):
+            self.assertIn(field, APP_JS)
+        self.assertIn("GAIN 与 SD/EN 为可选功放控制脚", panel)
+        self.assertIn("默认 -1 表示完全不触碰", panel)
+        self.assertIn("SD/EN 低电平使能", panel)
+        self.assertIn("cfgTtsApiKeyClear", APP_JS)
+        self.assertIn("ttsSaveBtn", APP_JS)
+        self.assertIn("tts_api_key_set", APP_JS)
+        self.assertIn("if(!valid){toast(t('请输入有效的整数'));return;}", APP_JS)
+        self.assertIn("/^-?[0-9]+$/", APP_JS)
+        self.assertNotIn("语音设置已保存", APP_JS)
+        self.assertIn("I2S(0) 与生成代码共用", panel)
+        self.assertIn("优先 HTTPS", panel)
+        self.assertIn("voice:'语音朗读'", APP_JS)
+
     def test_web_command_confirmation_flow(self):
         self.assertIn("function runCommand", APP_JS)
         self.assertIn("data.code==='confirm'", APP_JS)
@@ -405,13 +453,14 @@ class WebUiTests(unittest.TestCase):
         for nav in (
             "status", "chat", "background", "schedules", "skills", "files",
             "settings-network", "settings-model", "settings-mcp",
-            "settings-search", "settings-behavior", "settings-security",
+            "settings-voice", "settings-search", "settings-behavior",
+            "settings-security",
             "settings-factory",
         ):
             self.assertIn('data-nav="%s"' % nav, INDEX_HTML)
         for panel in (
-            "network", "model", "mcp", "search", "behavior", "security",
-            "factory",
+            "network", "model", "mcp", "voice", "search", "behavior",
+            "security", "factory",
         ):
             self.assertIn('data-settings-panel="%s"' % panel, INDEX_HTML)
         self.assertNotIn('id="settingsView"', INDEX_HTML)

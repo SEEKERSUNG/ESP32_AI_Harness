@@ -40,7 +40,7 @@
 
 **交互与控制**
 
-- **双控制台**：串口 `esp32>` 自然语言任务和 `/` 命令；设备内置 Web 控制台，可登录对话（输入框直接执行 `/` 命令）、停止流式回答、查看历史和文件、浏览 Skill、修改 Wi-Fi/模型/API Key/CA/管理密码和恢复出厂设置。模型回合运行在独立 worker 上，长回复期间状态、设置、任务和文件页面仍可打开；回合中的设置保存会暂存到回合结束再生效，输入框和 AUTO/Thinking 开关保持禁用。对话按事件拆成独立紧凑气泡，不再把所有内容塞进一个卡片。网页支持简中/English 切换并记住选择，顶部栏提供 GitHub 仓库入口。
+- **双控制台**：串口 `esp32>` 自然语言任务和 `/` 命令；设备内置 Web 控制台，可登录对话（输入框直接执行 `/` 命令）、停止流式回答、查看历史和文件、浏览 Skill、修改 Wi-Fi/模型/API Key/CA/语音/管理密码和恢复出厂设置。模型回合运行在独立 worker 上，长回复期间状态、设置、任务和文件页面仍可打开；回合中的设置保存会暂存到回合结束再生效，输入框和 AUTO/Thinking 开关保持禁用。对话按事件拆成独立紧凑气泡，不再把所有内容塞进一个卡片。网页支持简中/English 切换并记住选择，顶部栏提供 GitHub 仓库入口。
 - **AP 配网**：首次使用或 Wi-Fi 连接失败时自动开启 WPA2 AP（`ESP32-Harness-XXXX` / `esp32setup`），手机或电脑连接后即可设置 Wi-Fi、模型和管理密码。
 - **流式响应**：默认 SSE 流式，reasoning 和正文实时输出；思考级别为关闭/Low/High/Max，默认 High 并持久化。`show_thinking` 默认开启，可用 `/thinking show off` 隐藏。
 - **上下文持久化与回退**：已提交对话、压缩摘要和首个用户请求锚点保存在 `/state/conversation.json` 基础快照中，新消息追加到同目录的 `.log` 日志，避免每个回合重写整份 JSON；复位后先读快照再重放日志。压缩不会让模型忘记最初的任务目标，`/clear` 才会重置锚点。`/undo [N]`（别名 `/rewind`）和网页回退只删除对话上下文，不回滚设备副作用。后台任务运行期间拒绝回退并提示先停止并丢弃；只有完成待续的结果时，确认后才丢弃，不会静默丢失。
@@ -48,10 +48,11 @@
 **模型与工具**
 
 - **双 API 协议与原生工具调用**：侧边栏“设置 → 模型”、`/setup` 和 `/model` 可选择 OpenAI 兼容（`chat/completions`）或 Anthropic Messages（`/v1/messages`）。内置工具优先通过原生 function calling 发送（OpenAI `tools` / Anthropic `input_schema`），端点拒绝原生工具时自动回退到文本 `tool` 块。
-- **内置工具**：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time`、`__schedule`；不再加载模型自定义可执行 Tool。
+- **内置工具**：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time`、`__schedule`；配置并启用 TTS 后还会向模型提供 `__speak`。不再加载模型自定义可执行 Tool。
 - **Workspace 大文件与检索**：工作区不再限制单文件大小、总空间或文件数量，写入只受 VFS 剩余空间限制；`__workspace read` 支持 `offset`/`limit` 分页（按块流式读取）和 `match` 过滤，`find` 支持跨文件字面/正则搜索、行号、上下文行和明确的命中总数，并在读取第一个文件前检查字节预算。路径字符规则与网页文件管理器一致（允许空格/非 ASCII，拒绝控制字符、`..` 和反斜杠），`/workspace/tmp` 容器本身不能删除。网页文件页的 512 KB 查看/编辑/下载和 1 MB 上传请求体是内存边界，不是存储配额；超过 512 KB 的查看会直接返回 413。
 - **Skills 与 Memory**：Skill 是 Markdown `SKILL.md` 指令包，永不执行；`MEMORY.md` 始终加载，支持读取、追加、删除和替换。
 - **公共网络抓取**：`__http` 支持 GET/HEAD 公共 HTTPS 页面、JSON API 和小文件下载；私有、回环、链路本地、CGNAT 和保留地址在连接前及每次重定向前都会被拒绝，校验后的 DNS 地址固定用于实际连接，跨源重定向不转发调用方 Header。
+- **DeepSeek 语音朗读（`__speak`）**：管理员在网页“设置 → 语音朗读”配置 DeepSeek TTS 端点（默认 `https://api.deepseek.com/v1/tools/tts`，可改自定义兼容地址）、独立 API Key、音色、音量、文本规范化，以及 I2S 必需的 BCLK、LRC/WS、DOUT/DIN 和可选的功放 GAIN、SD/EN 引脚（可选脚默认 `-1`，不绑定就完全不触碰）。模型只在用户明确要求朗读或语音回答时调用 `__speak(text)`，Harness 以 `format=pcm` 流式接收 24 kHz/16-bit/单声道 PCM 并写入 I2S 功放；固定小缓冲播放、不缓存整段语音，播完释放 HTTP 流与 I2S。文本字符数（提示词中提供当前上限）、音频时长、请求超时和音频字节均有上界，支持停止并清理；工具返回实际语速、格式、PCM peak/RMS/削波、首包/首写/总耗时及 SD 是否已静音，帮助定位“没声音”和延迟来源。数字电平不等于物理发声验证；错误不回显 Key。第一版使用同步 HTTP POST，不启用 WebSocket 实时通道。
 - **模型提问**：模型可通过 `__ask` 提交问题和最多 8 个选项；串口打印编号选项，网页显示问题卡，回答作为下一条用户消息发送。
 - **自动校时与时间工具**：联网成功后自动通过 NTP 校时，默认每 6 小时刷新，断线重连后到期也会重新同步；`__time` 读取板载 RTC，按可配置的固定时区偏移（默认 UTC+8）同时返回本地时间和 UTC。用户明确要求时，模型也可通过 `__time action=set` 写入 UTC 时间（输入按本地时间换算），或用 `action=timezone` 修改显示时区。
 - **MCP 远程工具**：支持 Streamable HTTP 和无状态协议，兼容 `tools/list`、`tools/call`、分页、JSON/SSE 响应和静态 Header；非只读工具默认需要确认。
@@ -243,6 +244,12 @@ URL:  http://192.168.4.1/
 侧边栏“设置 → 恢复出厂设置”提供恢复出厂设置：需勾选确认并输入当前管理密码，删除配置、秘密、`MEMORY.md`、recovery 文件、Skill、旧版 Tool 目录、Workspace 和对话状态后重启；固件、启动文件和公共 CA 保留。串口等价命令是 `/factory-reset`，需要输入 `RESET` 二次确认。
 
 完整说明、API、NDJSON 事件、AP 状态机和安全边界见 [Web 控制台](docs/web.md)。
+
+### 语音朗读（可选）
+
+登录网页后进入“设置 → 语音朗读”，填写 DeepSeek TTS 端点（默认官方地址）、独立 TTS API Key、音色（`stella`/`tide`）、软件音量，按需启用本地数字/单位规范化，并绑定 I2S 必需的 BCLK、LRC/WS、DOUT/DIN（避开启动、USB、UART 和 Flash/PSRAM 保留引脚）。MAX98357A 等功放板若把 GAIN、SD/EN 接到 GPIO，再填写可选的 `i2s_gain_pin`、`i2s_sd_pin`、增益模式和 SD 有效电平；没有这些引脚就保持 `-1`，Harness 不会驱动它们。绑定 SD 时播放前先静音等待时钟稳定，播完 DMA 播空后拉回静音；绑定 GAIN 按所选模式驱动。勾选启用并保存后，系统提示词和原生工具 schema 才会出现 `__speak` 和当前 `tts_max_chars` 上限；只有 URL、Key、引脚等由管理员设置，模型不能传 URL、Key 或语速。默认关闭；API Key 只保存在 `/secrets.json`，网页和接口只显示是否已设置。
+
+示例：对助手说“语音读一下：设备已就绪”。播放为同步工具调用，期间可点击停止（下一检查点回收 HTTP 流和 I2S）。固定使用 PCM 24 kHz、16-bit、单声道原始流，不接收 WAV/MP3；`__speak` 使用独立的 `I2S(0)`，不能与工作区 `Amp` 等仍占用同一端口/引脚的代码并发使用，首音延迟和当前同步/GIL 限制见 [命令手册的 `__speak` 章节](docs/commands.md#语音朗读__speak)。
 
 ## 代码执行与后台任务
 

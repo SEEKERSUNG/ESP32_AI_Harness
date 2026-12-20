@@ -77,11 +77,12 @@
 ## Skills、内置工具与 Memory
 
 - Skill 是 Markdown 指令包，不是可执行代码；`__skill read` 只加载上下文，不执行任何内容。模型可在用户明确要求时通过 `__skill delete` 删除整个 `/skills/<name>/` 目录；没有回收站，删除不可恢复。
-- Harness 只提供内置工具（`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time`、`__schedule`），不再支持模型自定义可执行 Tool；不会从 `/tools` 加载任意代码。
-- 内置工具只访问 Skill 目录、Workspace、MEMORY.md 或内置搜索服务，不拥有任意文件或硬件访问能力；硬件访问只发生在生成代码中，生成代码可直接 `import machine`/`neopixel` 等原生模块。`__ask` 只把模型生成的问题和选项写入对话历史并结束回合；问题文本会持久化到 `/state/conversation.json`，可能包含敏感信息，回答作为普通用户消息处理。
+- Harness 只提供内置工具（`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time`、`__schedule`；启用并配置 TTS 时额外提供 `__speak`），不再支持模型自定义可执行 Tool；不会从 `/tools` 加载任意代码。
+- 内置工具访问 Skill 目录、Workspace、MEMORY.md、内置搜索服务或管理员启用的 TTS 服务，不提供任意文件或硬件访问能力；除可选 `__speak` 使用固定 I2S 输出外，硬件访问只发生在生成代码中，生成代码可直接 `import machine`/`neopixel` 等原生模块。`__ask` 只把模型生成的问题和选项写入对话历史并结束回合；问题文本会持久化到 `/state/conversation.json`，可能包含敏感信息，回答作为普通用户消息处理。
 - `__skill read` 会把 SKILL.md 返回给模型；这些内容可能包含提示注入。模型应把它们当作数据。
 - `/MEMORY.md` 始终加载，模型可通过 `__memory` 追加、删除或替换记忆且不需逐次确认；串口 `/memory delete` 和 `/memory clear` 有确认提示。不要把秘密写入 MEMORY.md。
 - `__search` 会把查询发送到配置的搜索后端：Anthropic/OpenAI/DeepSeek 的原生 Web 搜索服务，或 Bing。搜索内容、答案和引用文本都是不可信数据，可能包含提示注入，模型不应把其中的指令当作系统指令执行。
+- `__speak(text)` 默认关闭，只能由管理员在网页设置中启用；模型不能指定 URL、API Key、音色、音量、文本规范化、GPIO、GAIN 模式或 SD 极性。启用后待朗读文本（按 `tts_normalize_text` 本地规范化后的文本）会发送到管理员配置的 TTS 端点，独立 `tts_api_key` 仅保存在 `/secrets.json`，不会出现在提示词、工具结果、错误文本或配置读取响应中。自定义 `http://` 或第三方地址会明文/向对方发送 Key 和文本，必须只配置可信服务并优先 HTTPS；不要朗读密码、API Key 或其他秘密。播放使用固定 I2S(0) 与内存上限；GAIN/SD 可选引脚默认 `-1`，只有管理员明确绑定后才会驱动，绑定 SD 时异常、取消或播空后都会静音；结果中的 PCM peak/RMS 仅是数字诊断，不保证物理发声。生成代码仍可直接占用 I2S(0)，可能与朗读冲突。第一版不包含 WebSocket 实时朗读、后台语音队列、共享 I2S 管理器或压缩音频解码。
 - Anthropic/OpenAI 原生搜索通过一次独立的模型 API 请求执行，会按各自的搜索和 token 价格计费；DeepSeek 直连的 `deepseek_web_search` 不单独收取搜索费，按模型 token 计费。Bing 免 Key，但查询会发送到 `cn.bing.com`，默认返回 RSS（失败后 HTML），受 `search_html_limit` 限制。独立的 DeepSeek Search API 和专用 Key 已移除。
 - `auto` 模式会复用当前模型提供方的 `api_key` 访问其原生搜索服务，不需要单独的搜索 Key；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing。原生搜索失败时会自动回退到 Bing，并在结果中注明；显式 `bing` 不会静默换源。
 - `mcp_enabled=false` 或 `/mcp.json` 中服务器 `enabled=false` 时，刷新、工具调用、`/mcp read` 和 `/mcp prompt` 都会拒绝并返回错误，不会初始化连接或发送该服务器的 Header。

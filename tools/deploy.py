@@ -28,6 +28,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEVICE = ROOT / "device"
 CA_BUNDLE = ROOT / "certs" / "ca-bundle.pem"
 BUILD = ROOT / "build" / "mpy" / "harness"
+# ESP32-S3 uses the Xtensa windowed ABI. mpy-cross needs an explicit target
+# whenever a module contains @micropython.viper/@micropython.native code
+# (harness/speech.py uses viper for per-sample software volume scaling).
+MPY_CROSS_ARCH_FLAGS = ("-march=xtensawin",)
 # Manifests are per port, deployment mode and compiler version. A host-global
 # file made --changed skip a second board (or a factory-reset board) whose
 # files were never deployed by this host.
@@ -545,8 +549,13 @@ def build_mpy(sources, command=None):
     for source in sources:
         target = BUILD / (source.stem + ".mpy")
         subprocess.run(
-            command + ["-o", str(target), str(source)], check=True)
-        print(f"compiled {source.name} -> {target.relative_to(ROOT)}")
+            command + list(MPY_CROSS_ARCH_FLAGS)
+            + ["-o", str(target), str(source)], check=True)
+        try:
+            shown = target.relative_to(ROOT)
+        except ValueError:
+            shown = target
+        print(f"compiled {source.name} -> {shown}")
     return BUILD
 
 

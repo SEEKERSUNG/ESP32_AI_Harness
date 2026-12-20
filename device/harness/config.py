@@ -74,6 +74,29 @@ DEFAULTS = {
     "http_tool_max_headers": 8,
     "http_tool_header_chars": 512,
     "http_tool_download_limit": 65536,
+    # DeepSeek speech synthesis through the built-in __speak tool. The model
+    # only supplies the text; endpoint, credential and I2S wiring stay in
+    # administrator settings. -1 means an unbound three-wire I2S pin.
+    "tts_enabled": False,
+    "tts_url": "https://api.deepseek.com/v1/tools/tts",
+    "tts_voice_id": "stella",
+    "tts_filter_markdown": True,
+    "tts_timeout_s": 120,
+    "tts_max_chars": 300,
+    "tts_max_duration_s": 120,
+    "tts_volume": 80,
+    "tts_normalize_text": True,
+    "i2s_bclk_pin": -1,
+    "i2s_lrc_pin": -1,
+    "i2s_dout_pin": -1,
+    # Optional MAX98357A-style amplifier control pins. -1 leaves the pin
+    # completely untouched (for modules that strap GAIN or tie SD/SHUTDOWN on
+    # the board). SD is driven muted during setup and after playback; GAIN
+    # follows i2s_gain_mode. Values match Amp's high=3 dB, float=9 dB, low=12 dB.
+    "i2s_gain_pin": -1,
+    "i2s_sd_pin": -1,
+    "i2s_sd_active_low": False,
+    "i2s_gain_mode": "high",
     "search_bing_url": "https://cn.bing.com/search?q=",
     "search_bing_rss": True,
     "search_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -172,10 +195,104 @@ def normalize_thinking_level(value, default=None):
     return level if level in THINKING_LEVELS else default
 
 
+TTS_VOICES = ("stella", "tide")
+I2S_GAIN_MODES = ("high", "float", "low")
+# ESP32-S3 GPIOs that must not be assigned to the I2S amplifier: strapping
+# pins 0/3/45/46, native USB 19/20, flash/PSRAM 26-37, console UART 43/44 and
+# the unbonded 22-25 pins.
+I2S_BLOCKED_PINS = (
+    0, 3, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    36, 37, 43, 44, 45, 46,
+)
+
+
+def normalize_tts_voice(value, default="stella"):
+    voice = str(value or "").strip().lower()
+    return voice if voice in TTS_VOICES else default
+
+
+def normalize_i2s_gain_mode(value, default="high"):
+    mode = str(value or "").strip().lower()
+    return mode if mode in I2S_GAIN_MODES else default
+
+
+def validate_tts_url(value):
+    """Validate an administrator-configured DeepSeek-compatible TTS URL."""
+    if not isinstance(value, str):
+        raise ConfigError("TTS URL must be text")
+    value = value.strip()
+    if not value or len(value) > 512:
+        raise ConfigError("TTS URL must be 1-512 characters")
+    if not (value.startswith("https://") or value.startswith("http://")):
+        raise ConfigError("TTS URL must start with http:// or https://")
+    authority = value.split("://", 1)[1]
+    if not authority or authority[0] in "/?#":
+        raise ConfigError("TTS URL requires a host")
+    for char in value:
+        if ord(char) < 33 or ord(char) == 127:
+            raise ConfigError("TTS URL contains whitespace or control characters")
+    # Reuse the HTTP client's exact authority/port rules so an endpoint that
+    # passes validation is one the streaming request can actually parse.
+    from .http_client import HTTPError, split_url
+    try:
+        split_url(value)
+    except HTTPError as exc:
+        raise ConfigError("Invalid TTS URL: %s" % exc)
+    return value
+
+
+def validate_i2s_pin(value, name="I2S pin"):
+    """Return -1 for unbound, otherwise a safe ESP32-S3 GPIO number."""
+    if value is None or value == "":
+        return -1
+    if isinstance(value, bool):
+        raise ConfigError("%s must be a GPIO number" % name)
+    if isinstance(value, int):
+        pin = value
+    elif isinstance(value, str):
+        try:
+            pin = int(value.strip())
+        except (TypeError, ValueError):
+            raise ConfigError("%s must be a GPIO number" % name)
+    else:
+        raise ConfigError("%s must be a GPIO number" % name)
+    if pin == -1:
+        return -1
+    if pin < 0 or pin > 48:
+        raise ConfigError("%s must be -1 or GPIO 0-48" % name)
+    if pin in I2S_BLOCKED_PINS:
+        raise ConfigError(
+            "%s GPIO%s is reserved or unavailable on ESP32-S3" % (name, pin))
+    return pin
+
+
+def validate_i2s_pins(bclk, lrc, dout, gain=-1, sd=-1, require=True):
+    """Validate I2S data/clock and optional amplifier GAIN/SD pins.
+
+    Unbound optional pins are -1 and are never touched at runtime. Bound pins
+    must be usable and distinct from every other bound I2S/amplifier pin.
+    """
+    pins = (
+        validate_i2s_pin(bclk, "I2S BCLK"),
+        validate_i2s_pin(lrc, "I2S LRC/WS"),
+        validate_i2s_pin(dout, "I2S DOUT"),
+        validate_i2s_pin(gain, "I2S GAIN"),
+        validate_i2s_pin(sd, "I2S SD"),
+    )
+    used = [pin for pin in pins if pin >= 0]
+    if len(used) != len(set(used)):
+        raise ConfigError(
+            "I2S BCLK, LRC/WS, DOUT, GAIN and SD pins must be distinct")
+    if require and -1 in pins[:3]:
+        raise ConfigError("I2S BCLK, LRC/WS and DOUT pins must be configured")
+    return pins
+
+
 SECRET_DEFAULTS = {
     "wifi_ssid": "",
     "wifi_password": "",
     "api_key": "",
+    "tts_api_key": "",
     "web_password_hash": "",
     "web_password_salt": "",
     "ap_password": "esp32setup",
@@ -598,6 +715,10 @@ class Config:
             ("http_tool_max_url_chars", 512, 64, 4096),
             ("http_tool_max_headers", 8, 0, 32),
             ("http_tool_header_chars", 512, 16, 4096),
+            ("tts_timeout_s", 120, 1, 1800),
+            ("tts_max_chars", 300, 1, 10000),
+            ("tts_max_duration_s", 120, 1, 1800),
+            ("tts_volume", 80, 0, 100),
             ("schedule_max_tasks", 8, 1, 64),
             ("schedule_min_interval_s", 30, 1, 86400),
         ):
@@ -606,6 +727,22 @@ class Config:
             except (TypeError, ValueError):
                 value = default
             self.values[name] = max(minimum, min(maximum, value))
+        try:
+            self.values["tts_url"] = validate_tts_url(
+                self.values.get("tts_url", DEFAULTS["tts_url"]))
+        except ConfigError:
+            self.values["tts_url"] = DEFAULTS["tts_url"]
+        self.values["tts_voice_id"] = normalize_tts_voice(
+            self.values.get("tts_voice_id", DEFAULTS["tts_voice_id"]))
+        self.values["i2s_gain_mode"] = normalize_i2s_gain_mode(
+            self.values.get("i2s_gain_mode", DEFAULTS["i2s_gain_mode"]))
+        for key in ("i2s_bclk_pin", "i2s_lrc_pin", "i2s_dout_pin",
+                    "i2s_gain_pin", "i2s_sd_pin"):
+            try:
+                self.values[key] = validate_i2s_pin(
+                    self.values.get(key, -1), key)
+            except ConfigError:
+                self.values[key] = -1
         self.secrets = dict(SECRET_DEFAULTS)
         stored_secrets, _ = self._load_json_file("secrets.json")
         self.secrets.update(stored_secrets)

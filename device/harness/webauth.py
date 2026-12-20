@@ -148,9 +148,50 @@ def iterated_password_hash(password, salt, rounds=PASSWORD_ROUNDS):
     except ImportError:
         raise auth_error(
             "hashlib is unavailable; web login is disabled", "internal", 500)
-    digest = (salt + ":" + password).encode()
-    for _ in range(max(1, int(rounds))):
-        digest = hashlib.sha256(digest).digest()
+    rounds = max(1, int(rounds))
+    seed = (salt + ":" + password).encode()
+    digest = seed
+    # This loop allocates two short-lived objects per round. On the board the
+    # application heap is large and fragmented, so automatic collection can
+    # run dozens of times while scanning it and turn a ~0.5 s login into 10 s.
+    # Pause cyclic GC only for the bounded default-sized loop (<= 20000
+    # rounds); always restore its previous state, and retry with normal GC if
+    # memory is tight so turning GC off can never turn into a login failure.
+    gc_module = None
+    gc_disabled = False
+    if rounds <= 20000:
+        try:
+            import gc as gc_module
+            is_enabled = getattr(gc_module, "isenabled", None)
+            enabled = True if is_enabled is None else bool(is_enabled())
+            if enabled:
+                gc_module.disable()
+                gc_disabled = True
+        except Exception:
+            gc_module = None
+            gc_disabled = False
+    try:
+        try:
+            for _ in range(rounds):
+                digest = hashlib.sha256(digest).digest()
+        except MemoryError:
+            if not gc_disabled:
+                raise
+            try:
+                gc_module.enable()
+            except Exception:
+                pass
+            gc_disabled = False
+            gc_module.collect()
+            digest = seed
+            for _ in range(rounds):
+                digest = hashlib.sha256(digest).digest()
+    finally:
+        if gc_disabled:
+            try:
+                gc_module.enable()
+            except Exception:
+                pass
     return _hex(digest)
 
 
