@@ -10,6 +10,7 @@
 | `machine.SPI` / `SoftSPI` | 硬件/软件 SPI |
 | `machine.I2C` / `SoftI2C` | 硬件/软件 I2C |
 | `machine.UART` | 串口 |
+| `machine.I2S` | I2S 数字音频输入/输出（`__speak` 同步使用 `I2S(0)`） |
 | `machine.PWM` | PWM 输出 |
 | `machine.ADC` | ADC 采样 |
 | `machine.TouchPad` | 电容触摸 |
@@ -152,6 +153,12 @@ print(pulse_us)            # -2 表示超时
 ```
 
 ADC 输入电压必须在 0–3.3 V 范围内；不要接入负电压或超过 3.3 V 的信号。触摸只使用 ESP32-S3 的 GPIO1–GPIO14 通道。
+
+## I2S 语音功放
+
+生成代码可以直接使用 `machine.I2S(0, ...)` 驱动 MAX98357A 等 I2S 功放模块，但 `__speak` 也会同步占用 `I2S(0)` 并配置为 24 kHz/16-bit 单声道输入、双声道输出。播放期间不要让生成代码、显示刷新线程或后台任务初始化和写入同一个 I2S 端口；需要自己播放提示音时请先停止朗读并自行 `deinit()`，或只用不占用 I2S 的声源。
+
+如果功放模块的 GAIN 和 SD/EN 接到了可用 GPIO，管理员可在网页“设置 → 语音朗读”绑定 `i2s_gain_pin`、`i2s_sd_pin`、`i2s_gain_mode` 和 `i2s_sd_active_low`，由 Harness 在播放前后接管静音/使能；固定接法或没有这两根线时保持默认 `-1`，Harness 不会驱动它们。功放电源请按模块要求接入（例如 MAX98357A 通常接 5 V 或模块允许的电源），确保与开发板共地，并确认开发板稳压输出和 GPIO 的电流/电压能力足够；喇叭功率、SD/GAIN 电平和 dB 以具体模块规格书为准。协议、时序、诊断字段和并发边界见 [命令手册的语音朗读章节](commands.md#语音朗读__speak)。
 
 ## 板载信息
 

@@ -5,7 +5,7 @@
 ## 初次使用
 
 1. [部署和初始化](setup.md)：固件、依赖、部署、串口、Wi-Fi/模型/CA。
-2. [命令手册](commands.md)：串口和网页命令、确认规则、典型流程。
+2. [命令手册](commands.md)：串口和网页命令、确认规则、典型流程；含 [`__speak` 语音朗读](commands.md#语音朗读__speak) 的 TTS 配置、功放 GAIN/SD 控制、规范化、时序统计与限制。
 3. [Web 控制台与 AP 配网](web.md)：登录、AP 配网、HTTP API、NDJSON 事件。
 
 ## 理解实现

@@ -1,5 +1,20 @@
 # Changelog
 
+## 未发布
+
+### Added
+
+- 新增管理员可选的 `__speak` 语音朗读工具：通过 DeepSeek `/v1/tools/tts`（`format=pcm`，24 kHz/16-bit/单声道）流式接收音频并写入 `I2S(0)`；提供固定缓冲、超时/字符/时长/请求体上限和取消清理，第一版保持同步 HTTP POST，不启用 WebSocket、压缩音频解码、自动朗读或后台语音队列；
+- 新增 `tts_enabled`、`tts_url`、`tts_api_key`（仅保存于 `/secrets.json`）、`tts_voice_id`、`tts_filter_markdown`、`tts_normalize_text`、`tts_timeout_s`、`tts_max_chars`、`tts_max_duration_s`、`tts_volume` 配置及网页“设置 → 语音朗读”面板；提示词与原生工具描述会带出当前 `tts_max_chars` 和规范化状态，文本上限按规范化后的实际送读文本判断且不静默截断；
+- 新增可选功放控制 `i2s_gain_pin`、`i2s_sd_pin`、`i2s_sd_active_low`、`i2s_gain_mode`（`high`/`float`/`low`），默认 `-1` 完全不触碰；绑定 SD 时先静音、以 50 ms 静音稳定 I2S 时钟、在真实音频前使能，播空 DMA 后在 `finally` 恢复静音并先于 I2S `deinit`，异常/取消同样静音；绑定 GAIN 时按模式驱动；
+- `__speak` 返回 PCM 格式、peak/peak_dbfs/rms_dbfs/clipped_samples、规范化前后字符数、实测语速、`timings_ms`（`headers`/`first_pcm`/`first_i2s_write`/`drain`/`total`）及 SD/GAIN 处理结果；明确数字电平不能证明物理发声；
+- 新增本地通用文本规范化：覆盖负数/小数、`°C`/`°F`/`℃`/`℉`/`°`、`%`、`hPa`/`kPa`、`mm`/`cm`/`km`/`kg`/`m/s`/`km/h` 等常见测量读法，不推断 `is_day=0 → 傍晚` 等业务语义；
+- 更新中文/英文 README、命令手册、Web API/设置文档、架构、硬件接线、安全边界、开发测试说明、AGENTS 不变式和 `config.example.json` 示例；主机测试增至 921 项，并补充 `tests/test_speech.py` 与语音/API/界面/部署测试覆盖；
+
+### Fixed
+
+- 网页登录慢：`webauth.iterated_password_hash()` 在默认 10000 轮迭代 SHA-256 期间临时暂停自动 GC（最多 20000 轮）并在 `finally` 恢复，避免应用堆增大后反复全堆扫描把登录拖到 10–20 秒；MemoryError 时恢复 GC 重试。真机登录接口实测从约 10.17 秒降到约 0.41 秒；
+
 ## 0.6.13 - 2026-12-16
 
 ### Fixed

@@ -19,6 +19,7 @@ A local MicroPython agent harness that runs entirely on an **ESP32-S3 N16R8 (16 
 - [Hardware and firmware](#hardware-and-firmware)
 - [Quick start](#quick-start)
 - [Web console](#web-console)
+- [Voice playback (optional)](#voice-playback-optional)
 - [Code execution and background jobs](#code-execution-and-background-jobs)
 - [Common commands](#common-commands)
 - [Project layout](#project-layout)
@@ -48,11 +49,12 @@ A local MicroPython agent harness that runs entirely on an **ESP32-S3 N16R8 (16 
 **Models and tools**
 
 - **Two API protocols with native tool calling** — choose OpenAI-compatible (`chat/completions`) or Anthropic Messages (`/v1/messages`) in setup, `/model` or the web UI. Built-in tools are sent through native function calling (OpenAI `tools` / Anthropic `input_schema`), with an automatic fallback to a textual `tool` block when an endpoint rejects native tools.
-- **Built-in tools** — `__skill`, `__workspace`, `__memory`, `__search`, `__ask`, `__http`, `__background`, `__time`, `__schedule`. Model-defined executable tools are no longer loaded.
+- **Built-in tools** — `__skill`, `__workspace`, `__memory`, `__search`, `__ask`, `__http`, `__background`, `__time`, `__schedule`, and `__speak` only when configured. Model-defined executable tools are no longer loaded.
 - **Workspace paging and search** — `__workspace read` supports `offset`/`limit` (chunked, without loading the whole file) and `match`; `find` checks a byte budget before reading the first file. Path rules match the web file manager (spaces and non-ASCII allowed; control characters, `..` and backslashes rejected), and the `/workspace/tmp` container cannot be removed. The web editor returns 413 before loading files over 512 KB.
 - **Skills and memory** — skills are Markdown `SKILL.md` instruction packages and are never executed. `MEMORY.md` is always loaded and supports read, append, delete and replace.
 - **Public HTTP fetching** — `__http` supports GET/HEAD for public HTTPS pages, JSON APIs and small downloads. Private, loopback, link-local, CGNAT and reserved addresses are rejected before connecting and again on every redirect; the validated DNS address is pinned for the actual connection, and caller headers are dropped on cross-origin redirects.
 - **Model questions** — `__ask` lets the model submit a question with up to eight options. The serial console prints numbered options; the web UI renders a question card. The answer is sent as the next user message.
+- **DeepSeek speech output (`__speak`)** — administrators configure the TTS endpoint (default `https://api.deepseek.com/v1/tools/tts`), a separate API key, voice, software volume, optional local text normalization, the required I2S BCLK/LRC/DOUT pins and optional amplifier GAIN/SD pins (default `-1`, completely untouched when unbound). The model may call `__speak(text)` only when the user explicitly asks for speech; the harness streams 24 kHz/16-bit mono `format=pcm` into I2S with bounded buffers and releases HTTP and I2S resources on finish, error or cancel. The result includes audio format, PCM peak/RMS/clipping, measured speech rate, phase timings and bound SD/GAIN handling; digital levels do not prove physical speaker output. Character, duration, timeout and byte limits apply. This first version is synchronous HTTP POST, not WebSocket streaming, auto-speak or a shared workspace audio manager.
 - **Automatic time sync and time tool** — after Wi-Fi connects the harness synchronizes the RTC over NTP, refreshes it every six hours by default and again after a reconnect once due. `__time` reads the board RTC and returns both local time (configurable fixed UTC offset, default UTC+8) and UTC, so the model can answer time/date questions directly. On an explicit user request, `__time action=set` writes the UTC clock (local input is converted first) and `action=timezone` changes the display offset.
 - **Remote MCP tools** — Streamable HTTP and stateless protocols, `tools/list`, `tools/call`, pagination, JSON/SSE responses and static headers. Non-read-only tools require confirmation by default.
 
@@ -243,6 +245,16 @@ Web and serial share history; only one model turn runs at a time. When changing 
 The settings page ends with “Factory reset”: check the confirmation and enter the current admin password. It deletes configuration, secrets, `MEMORY.md`, recovery files, skills, the legacy tool directory, the workspace and conversation state, then reboots. Firmware, boot files and the public CA are kept. The serial equivalent is `/factory-reset`, which requires typing `RESET`.
 
 For the full API, NDJSON events, AP state machine and security boundaries, see [Web console](docs/web.md).
+
+### Voice playback (optional)
+
+Open **Settings → Voice playback** in the web console and fill in the DeepSeek TTS endpoint (default is the official API), the separate TTS API key, voice (`stella`/`tide`), software volume and, if desired, local normalization of common numbers, temperatures, percentages, units and symbols. Bind the required I2S BCLK, LRC/WS and DOUT/DIN GPIOs; avoid strapping, USB, UART and Flash/PSRAM reserved pins. If your amplifier board connects GAIN and SD/EN to GPIOs (for example MAX98357A modules), you may optionally set `i2s_gain_pin`, `i2s_sd_pin`, `i2s_gain_mode` (`high`/`float`/`low`) and `i2s_sd_active_low`; leave them at `-1` when they are fixed in hardware, and the harness will never drive them.
+
+When SD is bound, it stays muted while the I2S clocks settle (50 ms of silence), is enabled just before real audio, and is muted again only after the DMA tail has drained; errors and cancellation also mute in `finally`. A bound GAIN is driven according to the selected mode and left at that setting; an unbound GAIN is untouched. All bound pins must be distinct. Only after enabling and saving speech output do the system prompt and native tool schema include `__speak` and the current `tts_max_chars` limit; only administrators set URL, key, pins and limits, and the model cannot pass them. API keys stay only in `/secrets.json` and are never returned by the web API.
+
+The character limit applies to normalized text; overlong requests fail before any network call and are never silently truncated. Generic normalization handles forms such as `-1.7°C` → “minus one point seven degrees Celsius” in spoken Mandarin, `68%` → “sixty-eight percent” and `1.6 km/h` → “one point six kilometers per hour”; domain semantics such as `is_day=0` → dusk remain the caller’s responsibility. `__speak` receives 24 kHz/16-bit mono PCM only; WAV/MP3 are not accepted. It uses `I2S(0)` synchronously with ~10 KiB prebuffer, 4 KiB stereo output blocks, ~221 ms DMA drain wait and a fixed 16 KiB DMA buffer. Do not let generated code (for example a workspace `Amp` class on `I2S(0)` at 22050 Hz) play at the same time, and expect display/other threads to be affected by firmware GIL scheduling during playback. The first-audio wait depends on the TTS service; `timings_ms` reports `headers`, `first_pcm`, `first_i2s_write`, `drain` and `total` so service latency can be distinguished from local buffering.
+
+Example: ask the assistant “Read this aloud: Device ready.” Playback is synchronous and can be stopped at the next cancellation checkpoint. See the [`__speak` section of the command reference](docs/commands.md#语音朗读__speak) for the full protocol, configuration table, timing/statistics semantics, error handling and wiring boundaries.
 
 ## Code execution and background jobs
 
