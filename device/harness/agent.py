@@ -10,14 +10,21 @@ from .llm import (
     normalize_thinking_level,
 )
 from .skills import SkillError, validate_name
-from .speech import (
-    TTS_MAX_REQUEST_BYTES,
-    SpeechError,
-    require_tts_settings,
-    speak_text,
-    tts_available,
-)
 from .workspace import WorkspaceError
+
+
+def _speech_module():
+    # Speech is optional. Importing it lazily keeps its bytecode (~18 KB) and
+    # normalization tables out of RAM when TTS is disabled; enabling TTS loads
+    # it on the first prompt/config check and MicroPython caches it normally.
+    from . import speech
+    return speech
+
+
+def _tts_available(config):
+    if not config.get("tts_enabled", False):
+        return False
+    return _speech_module().tts_available(config)
 
 
 # More than Claude Code's four is useful for tools that naturally have many
@@ -30,6 +37,20 @@ MAX_QUESTION_OPTIONS = 8
 # web search with the same api_key, direct DeepSeek uses deepseek_web_search,
 # and everything else uses keyless Bing.
 SEARCH_PROVIDERS = ("auto", "bing")
+
+# Live config values that alter the system/tool prompt or native tool schemas.
+# Keep this in sync with system_prompt(), _native_tool_prompt(),
+# builtin_tool_prompt(), native_tool_definitions() and the TTS validation path.
+_PROMPT_CONFIG_KEYS = (
+    "auto_run", "auto_feedback", "background_execution", "code_timeout_s",
+    "code_timeout_max_s", "code_limit", "search_enabled", "http_tool_enabled",
+    "skills_in_prompt", "native_tools", "mcp_enabled", "mcp_prompt_chars",
+    "mcp_tool_limit", "tts_enabled", "tts_url", "tts_voice_id",
+    "tts_filter_markdown", "tts_normalize_text", "tts_timeout_s",
+    "tts_max_chars", "tts_max_duration_s", "tts_volume", "i2s_bclk_pin",
+    "i2s_lrc_pin", "i2s_dout_pin", "i2s_gain_pin", "i2s_sd_pin",
+    "i2s_sd_active_low", "i2s_gain_mode",
+)
 
 
 class AgentError(Exception):
@@ -401,7 +422,7 @@ def parse_tool_call(text, args_limit=2048, large_args_limit=None,
         # Speech text may be up to tts_max_chars (10,000 characters) and is
         # JSON-escaped inside the fence; the runtime still enforces the same
         # 64 KiB body, character and duration limits before any network I/O.
-        limit = max(args_limit, TTS_MAX_REQUEST_BYTES)
+        limit = max(args_limit, _speech_module().TTS_MAX_REQUEST_BYTES)
     elif name == "__background" and background_args_limit:
         action = str(args.get("action", "list")).lower()
         limit = (background_args_limit
@@ -1273,9 +1294,12 @@ def _tool_schema(name, description, properties, required=None):
 
 def _tts_prompt_details(config):
     """Expose the configured speech bounds without exposing any credential."""
+    if not config.get("tts_enabled", False):
+        return ""
+    speech = _speech_module()
     try:
-        settings = require_tts_settings(config)
-    except SpeechError:
+        settings = speech.require_tts_settings(config)
+    except speech.SpeechError:
         return ""
     return (
         "Configured tts_max_chars=%d normalized characters; longer text is "
@@ -1422,7 +1446,7 @@ def native_tool_definitions(config, skills=None, workspace=None, memory=None,
             ["action"],
         ),
     ]
-    if tts_available(config):
+    if _tts_available(config):
         tools.append(_tool_schema(
             "__speak",
             "Speak text aloud through the administrator-configured DeepSeek "
@@ -1691,7 +1715,7 @@ def _native_tool_prompt(config, skills=None, workspace=None, memory=None):
         lines.append(
             "__http only accepts public HTTPS targets; downloads are bounded and "
             "written under /workspace.")
-    if tts_available(config):
+    if _tts_available(config):
         lines.append(
             "Use __speak only when the user explicitly asks to read text "
             "aloud, speak a reply or answer by voice. It sends the text to "
@@ -1823,7 +1847,7 @@ def builtin_tool_prompt(config, skills=None, workspace=None, memory=None):
         "mode is enabled. List tasks before editing, running or deleting; never "
         "guess ids. The RTC must be valid (make sure NTP has synchronized).",
     ])
-    if tts_available(config):
+    if _tts_available(config):
         lines.extend([
             "\n\nSpeech output (configured):",
             '- speak: ```tool {"name":"__speak","args":{"text":"Hello."}}```',
@@ -1968,7 +1992,7 @@ def builtin_tool_prompt(config, skills=None, workspace=None, memory=None):
         available.append("__memory")
     if config.get("search_enabled", True):
         available.append("__search")
-    if tts_available(config):
+    if _tts_available(config):
         available.append("__speak")
     lines.extend([
         "\n\nBuilt-in tool protocol:",
@@ -2197,6 +2221,16 @@ class Agent:
         self._usage_cache = None
         self._usage_cache_key = None
         self._native_tools_failed = False
+        # Model turns call _system_content() several times per round (budget,
+        # message build, compaction/status) and rebuild native schemas every
+        # round. Cache both against config and mutable-store revisions.
+        self._system_cache_key = None
+        self._system_cache_content = ""
+        self._system_exact_key = None
+        self._system_exact_content = None
+        self._system_exact_tokens = None
+        self._tool_defs_cache_key = None
+        self._tool_defs_cache = None
         self._last_reasoning = ""
         self._context_warned = False
         self._reset_turn_effects()
@@ -2805,11 +2839,10 @@ class Agent:
             "role": "system",
             "content": self._system_content(),
         }
-        extra_tokens = self._messages_tokens(extra_messages)
-        extra_chars = self._message_chars(extra_messages)
+        extra_chars, extra_tokens = self._messages_usage(extra_messages)
         reserved_output = self.config.get("max_tokens", 32768) + 128
         input_budget = context_limit - reserved_output
-        base_tokens = self._messages_tokens([system_message])
+        base_tokens = self._system_tokens_exact()
         if base_tokens + extra_tokens > input_budget:
             raise AgentError("Current exchange exceeds the model context budget")
 
@@ -2822,15 +2855,20 @@ class Agent:
         # A new task may replace old context to fit its budget. Feedback for the
         # current execution keeps recent task/source/observation messages.
         preserve_context = 0 if extra_messages else min(4, allowed_messages)
-        context_chars = self._message_chars(context)
-        context_tokens = self._messages_tokens(context)
+        if not dropped and len(context) == len(self.history):
+            cached_history = self._cached_history_usage()
+            context_chars = cached_history["chars"]
+            context_tokens = cached_history["tokens"]
+        else:
+            context_chars, context_tokens = self._messages_usage(context)
         while (context and (context_chars + extra_chars > max_chars
                             or base_tokens + context_tokens + extra_tokens > input_budget)
                and len(context) > preserve_context):
             removed = context.pop(0)
             dropped += 1
-            context_chars -= self._message_chars([removed])
-            context_tokens -= self._messages_tokens([removed])
+            removed_chars, removed_tokens = self._message_usage(removed)
+            context_chars -= removed_chars
+            context_tokens -= removed_tokens
         self.last_omitted_messages = dropped
         if dropped and not self._context_fit_warned:
             self._context_fit_warned = True
@@ -3340,6 +3378,7 @@ class Agent:
                 self._native_tools_failed = True
                 self._system_tokens = None
                 self._system_tokens_at = None
+                self._reset_prompt_caches()
                 self._notice(
                     "Native tool calling was rejected by the model endpoint; "
                     "falling back to textual tool blocks."
@@ -3360,10 +3399,46 @@ class Agent:
 
     def _native_tool_definitions(self):
         if not self._native_tools_enabled():
+            self._tool_defs_cache_key = None
+            self._tool_defs_cache = None
             return []
-        return native_tool_definitions(
+        cacheable = True
+        parts = [
+            self._prompt_config_signature(),
+            self.skills is not None,
+            self.workspace is not None,
+            self.memory is not None,
+            self.mcp is not None,
+        ]
+        mcp = self.mcp
+        if mcp is not None:
+            revision = getattr(mcp, "revision", None)
+            if revision is None:
+                cacheable = False
+            else:
+                try:
+                    tools = getattr(mcp, "tools", None)
+                    if tools is None:
+                        tools = []
+                    parts.append((
+                        id(mcp), revision, id(tools), len(tools),
+                        tuple((item.get("exposed", ""),
+                               len(str(item.get("description", ""))))
+                              for item in tools),
+                    ))
+                except Exception:
+                    cacheable = False
+        key = tuple(parts) if cacheable else None
+        if key is not None and key == self._tool_defs_cache_key:
+            return list(self._tool_defs_cache)
+        definitions = native_tool_definitions(
             self.config, self.skills, self.workspace, self.memory, self.mcp
         )
+        if key is not None:
+            self._tool_defs_cache_key = key
+            self._tool_defs_cache = definitions
+            return list(definitions)
+        return definitions
 
     def _tool_output_limit(self, name):
         if name == "__skill":
@@ -4143,13 +4218,14 @@ class Agent:
 
     def _run_speak_tool(self, args):
         started = self._ticks()
+        speech = _speech_module()
         try:
             text = args.get("text")
             if not isinstance(text, str) or not text.strip():
                 return ToolResult(
                     False, "", "__speak requires a non-empty text string",
                     self._elapsed(started))
-            info = speak_text(
+            info = speech.speak_text(
                 self.config, self.http, text,
                 i2s_factory=self.i2s_factory)
             ms = info["played_ms"]
@@ -4196,7 +4272,7 @@ class Agent:
                 "", self._elapsed(started))
         except LLMStreamCancelled:
             raise
-        except SpeechError as exc:
+        except speech.SpeechError as exc:
             return ToolResult(False, "", str(exc), self._elapsed(started))
         except Exception as exc:
             return ToolResult(
@@ -5605,7 +5681,7 @@ class Agent:
         reserved = self._int_config("max_tokens", 32768) + 128
         target_tokens = (
             context_limit - reserved
-            - (estimate_tokens(self._system_content()) + 4)
+            - self._system_tokens_exact()
             - self._summary_budget_tokens())
         if target_tokens < 1024:
             target_tokens = 1024
@@ -5621,7 +5697,7 @@ class Agent:
         return max(64, limit // 4) + 8
 
     def _system_tokens_now(self):
-        tokens = estimate_tokens(self._system_content()) + 4
+        tokens = self._system_tokens_exact()
         self._system_tokens = tokens
         self._system_tokens_at = _ticks_ms()
         return tokens
@@ -5650,9 +5726,10 @@ class Agent:
         )
         if self._usage_cache_key == key:
             return self._usage_cache
+        chars, tokens = self._messages_usage(history)
         usage = {
-            "tokens": self._messages_tokens(history),
-            "chars": self._message_chars(history),
+            "tokens": tokens,
+            "chars": chars,
         }
         self._usage_cache = usage
         self._usage_cache_key = key
@@ -5662,8 +5739,7 @@ class Agent:
         system_tokens = (
             self._system_tokens_now() if fresh else self._cached_system_tokens())
         if fresh:
-            history_tokens = self._messages_tokens(self.history)
-            history_chars = self._history_chars()
+            history_chars, history_tokens = self._messages_usage(self.history)
         else:
             cached = self._cached_history_usage()
             history_tokens = cached["tokens"]
@@ -5693,6 +5769,7 @@ class Agent:
         self._compact_resume = None
         self._system_tokens = None
         self._system_tokens_at = None
+        self._reset_prompt_caches()
         self.pending_source = None
         self.pending_skill = None
         self.pending_timeout = None
@@ -5729,8 +5806,7 @@ class Agent:
         max_chars = self.config.get("history_chars", 900000)
         context_tokens = self.config.get("context_tokens", 200000)
         preserve = min(4, max_messages)
-        chars = self._history_chars()
-        tokens = self._messages_tokens(self.history)
+        chars, tokens = self._messages_usage(self.history)
         removed_count = 0
         while (len(self.history) > preserve
                and (len(self.history) > max_messages
@@ -5744,8 +5820,9 @@ class Agent:
                 # last-resort trim must not turn partial coverage into loss.
                 break
             removed = self.history.pop(0)
-            chars -= self._message_chars([removed])
-            tokens -= self._messages_tokens([removed])
+            removed_chars, removed_tokens = self._message_usage(removed)
+            chars -= removed_chars
+            tokens -= removed_tokens
             removed_count += 1
         self.last_trimmed_messages = removed_count
         if removed_count:
@@ -5762,7 +5839,96 @@ class Agent:
             if not any(message is cursor_message for message in self.history):
                 self._compact_resume = None
 
+    def _prompt_config_signature(self):
+        config = self.config
+        values = [config.get(key) for key in _PROMPT_CONFIG_KEYS]
+        try:
+            values.append(config.secret("tts_api_key", ""))
+        except Exception:
+            values.append(None)
+        return tuple(values)
+
+    def _system_cache_signature(self):
+        """Cheap key covering every input that can change the system prompt.
+
+        Returns None for injected/custom stores without a revision counter so
+        those callers keep the uncached, always-fresh behaviour.
+        """
+        parts = [
+            self._prompt_config_signature(),
+            self._native_tools_enabled(),
+            self.original_request,
+            self.summary,
+        ]
+        for store in (self.skills, self.memory, self.mcp):
+            if store is None:
+                continue
+            revision = getattr(store, "revision", None)
+            if revision is None:
+                return None
+            parts.append((id(store), revision))
+        mcp = self.mcp
+        if mcp is not None:
+            try:
+                tools = getattr(mcp, "tools", None)
+                if tools is None:
+                    tools = []
+                errors = getattr(mcp, "errors", None)
+                if errors is None:
+                    errors = {}
+                parts.append((
+                    bool(mcp.enabled()),
+                    bool(getattr(mcp, "loaded", False)),
+                    id(tools),
+                    len(tools),
+                    tuple((item.get("exposed", ""),
+                           len(str(item.get("description", ""))))
+                          for item in tools),
+                    tuple((name, len(str(errors[name]))) for name in errors),
+                ))
+            except Exception:
+                return None
+        return tuple(parts)
+
+    def _system_tokens_exact(self):
+        content = self._system_content()
+        key = self._system_cache_key
+        if (key is not None and self._system_exact_key == key
+                and self._system_exact_content is content
+                and self._system_exact_tokens is not None):
+            return self._system_exact_tokens
+        tokens = estimate_tokens(content) + 4
+        if key is not None:
+            self._system_exact_key = key
+            self._system_exact_content = content
+            self._system_exact_tokens = tokens
+        return tokens
+
+    def _reset_prompt_caches(self):
+        self._system_cache_key = None
+        self._system_cache_content = ""
+        self._system_exact_key = None
+        self._system_exact_content = None
+        self._system_exact_tokens = None
+        self._tool_defs_cache_key = None
+        self._tool_defs_cache = None
+
     def _system_content(self):
+        key = self._system_cache_signature()
+        if key is not None and key == self._system_cache_key:
+            return self._system_cache_content
+        content = self._build_system_content()
+        if key is not None:
+            self._system_cache_key = key
+            self._system_cache_content = content
+            self._system_exact_key = None
+            self._system_exact_content = None
+            self._system_exact_tokens = None
+        else:
+            self._reset_prompt_caches()
+        return content
+
+    def _build_system_content(self):
         if self._native_tools_enabled():
             tool_prompt = _native_tool_prompt(
                 self.config, self.skills, self.workspace, self.memory
@@ -5811,12 +5977,13 @@ class Agent:
 
     def _maybe_auto_compact(self, extra_messages=None):
         extra_messages = extra_messages or []
-        system_tokens = estimate_tokens(self._system_content()) + 4
-        extra_tokens = self._messages_tokens(extra_messages)
-        history_tokens = self._messages_tokens(self.history)
+        system_tokens = self._system_tokens_exact()
+        extra_chars, extra_tokens = self._messages_usage(extra_messages)
+        history_usage = self._cached_history_usage()
+        history_chars = history_usage["chars"]
+        history_tokens = history_usage["tokens"]
         tokens = system_tokens + history_tokens + extra_tokens
-        history_chars = self._history_chars()
-        chars = history_chars + self._message_chars(extra_messages)
+        chars = history_chars + extra_chars
         context_limit = self.config.get("context_tokens", 200000)
         auto_compact = bool(self.config.get("auto_compact", True))
         threshold = self._int_config("auto_compact_tokens", 150000)
@@ -6345,6 +6512,21 @@ class Agent:
             except Exception:
                 content += str(thinking)
         return content
+
+    @staticmethod
+    def _message_usage(message):
+        text = Agent._message_text(message)
+        return len(text), estimate_tokens(text) + 4
+
+    @staticmethod
+    def _messages_usage(messages):
+        chars = 0
+        tokens = 0
+        for message in messages:
+            item_chars, item_tokens = Agent._message_usage(message)
+            chars += item_chars
+            tokens += item_tokens
+        return chars, tokens
 
     @staticmethod
     def _message_chars(messages):

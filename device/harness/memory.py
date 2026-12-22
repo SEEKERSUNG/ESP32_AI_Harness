@@ -15,6 +15,8 @@ class MemoryStore:
     def __init__(self, root="/", config=None):
         self.config = config
         self.path = join_path(root, "MEMORY.md")
+        # Mutations bump this so a cached system prompt knows when to rebuild.
+        self.revision = 0
         try:
             read_text(self.path)
         except OSError:
@@ -44,6 +46,7 @@ class MemoryStore:
             current += "\n"
         updated = current + text + "\n"
         write_text(self.path, updated)
+        self.revision += 1
         return {
             "chars": len(text),
             "total": len(updated),
@@ -74,6 +77,7 @@ class MemoryStore:
             raise MemoryError("No memory line contains: %s" % match)
         updated = self._join_lines(kept, current)
         write_text(self.path, updated)
+        self.revision += 1
         return {
             "removed": removed,
             "total": len(updated),
@@ -94,6 +98,7 @@ class MemoryStore:
             )
         updated = current.replace(match, replacement, 1)
         write_text(self.path, updated)
+        self.revision += 1
         return {
             "before": match,
             "after": replacement,
@@ -103,6 +108,7 @@ class MemoryStore:
 
     def clear(self):
         write_text(self.path, TEMPLATE)
+        self.revision += 1
         return TEMPLATE
 
     def _line_text(self, value, name):

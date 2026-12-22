@@ -1,6 +1,8 @@
 import http.client
 import json
+import pathlib
 import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -225,6 +227,53 @@ class WriterTests(unittest.TestCase):
             writer.send_response(200, "x")
         self.assertTrue(writer.closed)
         self.assertFalse(writer.event({"t": "x"}))
+
+    def test_send_file_streams_bounded_chunks_with_content_length(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "asset.js"
+            payload = ("var text = '你好';\n" * 900).encode("utf-8")
+            path.write_bytes(payload)
+            conn = FakeConn()
+            writer = WebWriter(conn)
+            writer.send_file(str(path), "application/javascript; charset=utf-8",
+                             chunk_size=1024)
+            raw = conn.response()
+            head, body = raw.split(b"\r\n\r\n", 1)
+            text = head.decode()
+            self.assertIn("HTTP/1.1 200 OK", text)
+            self.assertIn("Content-Type: application/javascript; charset=utf-8", text)
+            self.assertIn("Content-Length: %d" % len(payload), text)
+            self.assertEqual(payload, body)
+            self.assertTrue(writer.headers_sent)
+            # Header write plus bounded data writes, never one giant bytes copy.
+            self.assertGreater(len(conn.sent), 5)
+            self.assertTrue(all(len(part) <= 1024 for part in conn.sent[1:]))
+            self.assertEqual([10], conn.timeouts)
+            self.assertFalse(conn.closed)
+            writer.close()
+            self.assertTrue(conn.closed)
+
+    def test_send_file_missing_asset_does_not_send_headers(self):
+        conn = FakeConn()
+        writer = WebWriter(conn)
+        with self.assertRaises(OSError):
+            writer.send_file("/definitely/missing/asset.js", "text/javascript")
+        self.assertEqual([], conn.sent)
+        self.assertFalse(writer.headers_sent)
+
+    def test_send_not_modified_and_revalidation_headers(self):
+        conn = FakeConn()
+        writer = WebWriter(conn)
+        writer.send_not_modified(extra=(("ETag", '"v1-10-20"'),))
+        raw = conn.response()
+        head, body = raw.split(b"\r\n\r\n", 1)
+        text = head.decode()
+        self.assertEqual(b"", body)
+        self.assertIn("HTTP/1.1 304 Not Modified", text)
+        self.assertIn("Cache-Control: no-cache", text)
+        self.assertIn('ETag: "v1-10-20"', text)
+        self.assertIn("Content-Length: 0", text)
+        self.assertTrue(writer.headers_sent)
 
 
 class EchoApp:

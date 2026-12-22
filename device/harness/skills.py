@@ -57,6 +57,9 @@ def _skill_text(name, description, body):
 class SkillStore:
     def __init__(self, root="/"):
         self.root = join_path(root, "skills")
+        # Bumped by every mutation so Agent can cache its prompt text without
+        # rescanning skill files on each model round.
+        self.revision = 0
         try:
             os.mkdir(self.root)
         except OSError:
@@ -112,6 +115,7 @@ class SkillStore:
         except OSError:
             pass
         write_text(path, _skill_text(name, description, body))
+        self.revision += 1
         return {
             "name": name,
             "description": description,
@@ -147,6 +151,7 @@ class SkillStore:
         if not self.exists(name):
             raise SkillError("Skill not found: %s" % name)
         self._remove_tree(directory)
+        self.revision += 1
 
     @staticmethod
     def _remove_tree(path):

@@ -115,6 +115,8 @@ GET /app.js    脚本
 GET /favicon.ico
 ```
 
+静态网页源码保存在设备的 `/harness/webui_index.html`、`/harness/webui_app.css`、`/harness/webui_app.js`（主机源文件在 `device/harness/`），由 Web 线程按固定 32 KB 缓冲直接读 Flash 发送，不把约 193 KB 文本导入 MicroPython 堆。三个响应带由版本、文件大小和 mtime 生成的 `ETag` 及 `Cache-Control: no-cache`；浏览器再次请求时带 `If-None-Match`，文件未变只返回空 `304 Not Modified`。`/` 页面和 `/app.js` 首包仍需从设备读取/传输，但之后刷新通常只剩小请求校验。
+
 公开接口：
 
 ```text

@@ -1,6 +1,7 @@
 """Small HTTP/1.1 server and request/response helpers for the web console."""
 
 import json
+import os
 import select
 import socket
 import sys
@@ -15,7 +16,7 @@ from .threads import start_thread
 
 
 STATUS_TEXT = {
-    200: "OK", 201: "Created", 204: "No Content", 302: "Found",
+    200: "OK", 201: "Created", 204: "No Content", 302: "Found", 304: "Not Modified",
     400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
     404: "Not Found", 405: "Method Not Allowed", 408: "Request Timeout", 409: "Conflict",
     411: "Length Required", 413: "Payload Too Large",
@@ -145,12 +146,13 @@ class WebWriter:
                 raise OSError("client closed")
             sent += count
 
-    def _headers(self, status, content_type, length, extra=None):
+    def _headers(self, status, content_type, length, extra=None,
+                 cache_control="no-store"):
         lines = [
             "HTTP/1.1 %s %s" % (status, STATUS_TEXT.get(status, "Error")),
             "Content-Type: %s" % content_type,
             "Connection: close",
-            "Cache-Control: no-store",
+            "Cache-Control: %s" % cache_control,
         ]
         if length is not None:
             lines.append("Content-Length: %s" % length)
@@ -173,6 +175,39 @@ class WebWriter:
 
     def send_json(self, status, value, extra=None):
         self.send_response(status, json.dumps(value), extra=extra)
+
+    def send_file(self, path, content_type, chunk_size=32768, extra=None,
+                  cache_control="no-store"):
+        """Send a static file with a fixed-size read buffer.
+
+        Opening/stat-ing happens before any header is written so a missing
+        asset can still become a normal JSON error response. Large UI assets
+        are never held in RAM as whole bytes objects.
+        """
+        stream = open(path, "rb")
+        try:
+            size = os.stat(path)[6]
+            self.conn.settimeout(10)
+            self.send_all(self._headers(
+                200, content_type, size, extra=extra,
+                cache_control=cache_control))
+            self.headers_sent = True
+            remaining = size
+            while remaining > 0:
+                chunk = stream.read(min(chunk_size, remaining))
+                if not chunk:
+                    raise OSError("static asset changed while sending")
+                self.send_all(chunk)
+                remaining -= len(chunk)
+        finally:
+            stream.close()
+
+    def send_not_modified(self, extra=None):
+        self.conn.settimeout(10)
+        self.send_all(self._headers(
+            304, "text/plain; charset=utf-8", 0, extra=extra,
+            cache_control="no-cache"))
+        self.headers_sent = True
 
     def start_stream(self, content_type="application/x-ndjson; charset=utf-8"):
         if self.closed:

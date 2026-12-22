@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -21,10 +22,14 @@ from harness.agent import (
     _summary_goal,
     system_prompt,
 )
+from harness import agent as agent_module
 from harness.device import Board
+from harness.config import Config
 from harness.executor import ExecutionResult, Executor
 from harness.llm import LLMError, LLMStreamCancelled, llm_error
+from harness.mcp import MCPManager, MCPStore
 from harness.memory import MemoryStore
+from harness.skills import SkillStore
 from harness.workspace import Workspace
 from tests.support import DummyBoard, DummyConfig
 
@@ -1079,13 +1084,13 @@ class CompactionTests(unittest.TestCase):
             {"role": "assistant", "content": "efgh"},
         ]
         calls = []
-        original = agent._messages_tokens
+        original = agent._messages_usage
 
         def counted(messages):
             calls.append(1)
             return original(messages)
 
-        agent._messages_tokens = counted
+        agent._messages_usage = counted
         first = agent.context_usage()
         second = agent.context_usage()
         self.assertEqual(1, len(calls))
@@ -1100,6 +1105,93 @@ class CompactionTests(unittest.TestCase):
         agent.clear()
         agent.context_usage()
         self.assertEqual(4, len(calls))
+
+    def test_system_prompt_cache_tracks_config_memory_and_skills(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config(directory)
+            config.values["tts_enabled"] = False
+            skills = SkillStore(directory)
+            memory = MemoryStore(directory, config)
+            llm = FakeLLM()
+            llm.supports_native_tools = True
+            agent = Agent(
+                config, llm, DummyBoard(), skills=skills, memory=memory)
+
+            first = agent._system_content()
+            self.assertIs(first, agent._system_content())
+            skills.save("demo", "first description", "body")
+            second = agent._system_content()
+            self.assertIsNot(first, second)
+            self.assertIn("demo: first description", second)
+            self.assertIs(second, agent._system_content())
+
+            skills.save("demo", "second description", "body")
+            third = agent._system_content()
+            self.assertIn("second description", third)
+            self.assertNotIn("first description", third)
+            memory.append("CACHE_UNIQUE_BEFORE")
+            fourth = agent._system_content()
+            self.assertIn("CACHE_UNIQUE_BEFORE", fourth)
+            memory.replace("CACHE_UNIQUE_BEFORE", "CACHE_UNIQUE_AFTER")
+            fifth = agent._system_content()
+            self.assertIn("CACHE_UNIQUE_AFTER", fifth)
+            self.assertNotIn("CACHE_UNIQUE_BEFORE", fifth)
+            memory.delete("CACHE_UNIQUE_AFTER")
+            sixth = agent._system_content()
+            self.assertNotIn("CACHE_UNIQUE_AFTER", sixth)
+
+            self.assertIn("__http only accepts", sixth)
+            config.values["http_tool_enabled"] = False
+            seventh = agent._system_content()
+            self.assertNotIn("__http only accepts", seventh)
+
+            skills.delete("demo")
+            eighth = agent._system_content()
+            self.assertIn("No saved skills yet", eighth)
+            memory.append("CACHE_UNIQUE_LAST")
+            memory.clear()
+            self.assertNotIn("CACHE_UNIQUE_LAST", agent._system_content())
+
+    def test_native_tool_definitions_cache_and_invalidation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config(directory)
+            config.values["tts_enabled"] = False
+            llm = FakeLLM()
+            llm.supports_native_tools = True
+            mcp = MCPManager(config, None, MCPStore(directory, config))
+            agent = Agent(config, llm, DummyBoard(), mcp=mcp)
+            real = agent_module.native_tool_definitions
+            with mock.patch(
+                    "harness.agent.native_tool_definitions",
+                    side_effect=real) as build:
+                first = agent._native_tool_definitions()
+                second = agent._native_tool_definitions()
+                self.assertEqual(1, build.call_count)
+                self.assertIsNot(first, second)
+                self.assertEqual(first, second)
+                self.assertIn("__http", [item["name"] for item in first])
+
+                config.values["http_tool_enabled"] = False
+                third = agent._native_tool_definitions()
+                self.assertEqual(2, build.call_count)
+                self.assertNotIn("__http", [item["name"] for item in third])
+
+                mcp.tools.append({
+                    "exposed": "mcp__server__ping",
+                    "description": "Ping a service",
+                    "input_schema": {"type": "object", "properties": {}},
+                })
+                fourth = agent._native_tool_definitions()
+                self.assertEqual(3, build.call_count)
+                self.assertIn(
+                    "mcp__server__ping", [item["name"] for item in fourth])
+                agent._native_tool_definitions()
+                self.assertEqual(3, build.call_count)
+
+    def test_disabled_tts_does_not_import_optional_speech_module(self):
+        with mock.patch.dict(sys.modules, {"harness.speech": None}):
+            self.assertFalse(agent_module._tts_available(
+                DummyConfig(tts_enabled=False)))
 
     def test_clear_resets_summary(self):
         agent = Agent(DummyConfig(), FakeLLM(), DummyBoard())

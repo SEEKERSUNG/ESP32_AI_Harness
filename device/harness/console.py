@@ -873,6 +873,13 @@ class Application:
             return None
         if self.is_turn_busy():
             return None
+        candidates = getattr(scheduler, "has_due_candidates", None)
+        if candidates is not None:
+            try:
+                if not candidates():
+                    return None
+            except Exception:
+                pass
         agent = self.agent
         try:
             value = clock.snapshot(self.config)

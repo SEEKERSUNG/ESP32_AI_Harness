@@ -688,6 +688,9 @@ class MCPManager:
         self.on_confirm = on_confirm
         self.clients = {}
         self.tools = []
+        # Refresh/reload replaces prompts and native tool definitions; bumping
+        # this lets Agent reuse its cached prompt between tool rounds.
+        self.revision = 0
         self.errors = {}
         self.loaded = False
         self.last_refresh = None
@@ -697,6 +700,7 @@ class MCPManager:
         return bool(self.config.get("mcp_enabled", True))
 
     def refresh(self):
+        self.revision = getattr(self, "revision", 0) + 1
         self.clients = {}
         self.tools = []
         self.errors = {}
@@ -915,6 +919,7 @@ class MCPManager:
         }
 
     def reload(self):
+        self.revision = getattr(self, "revision", 0) + 1
         self.loaded = False
         self.clients = {}
         self.tools = []

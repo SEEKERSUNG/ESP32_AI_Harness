@@ -29,7 +29,6 @@ from .llm import (
     normalize_api_provider,
     normalize_thinking_level,
 )
-from .speech import SpeechError, require_tts_settings, tts_available
 from .web import WebError
 from .webauth import (
     WebAuthError,
@@ -37,7 +36,6 @@ from .webauth import (
     expired_cookie_header,
     parse_cookie,
 )
-from .webui import APP_CSS, APP_JS, INDEX_HTML
 
 
 # The web file manager can browse the whole MicroPython VFS, but only
@@ -56,6 +54,21 @@ FILE_BODY_LIMIT = 1048576
 
 def _error(message, status=400, code="invalid"):
     return WebError(message, status, code)
+
+
+def _asset_path(name):
+    """Locate a static UI file beside webapp.py/webapp.mpy (or test source)."""
+    path = str(globals().get("__file__", "/harness/webapp.py")).replace("\\", "/")
+    directory = path.rsplit("/", 1)[0] if "/" in path else "/harness"
+    return directory + "/" + name
+
+
+def _tts_available(config):
+    # Do not import the optional speech engine just to report "disabled".
+    if not config.get("tts_enabled", False):
+        return False
+    from .speech import tts_available
+    return tts_available(config)
 
 
 def _boolean(body, key, default=None):
@@ -823,7 +836,7 @@ class WebApp:
                 "i2s_sd_active_low", False) is True,
             "i2s_gain_mode": config.get("i2s_gain_mode", "high"),
             "tts_api_key_set": bool(config.secret("tts_api_key")),
-            "tts_available": tts_available(config),
+            "tts_available": _tts_available(config),
         }
 
     def _history_view(self, limit):
@@ -889,17 +902,66 @@ class WebApp:
             "summary_chars": len(getattr(self.app.agent, "summary", "")),
         }
 
+    def _send_static(self, req, writer, name, content_type):
+        """Stream a static UI asset from flash without caching its text in RAM.
+
+        Each file gets a small validator from version/size/mtime. Browsers
+        revalidate with If-None-Match and receive an empty 304 after the first
+        load, avoiding repeated flash reads and Wi-Fi transfers; changed assets
+        get a new validator and are sent immediately on the next page load.
+        """
+        target = _asset_path(name)
+        try:
+            stat = os.stat(target)
+            etag = '"%s-%s-%s"' % (__version__, stat[6], stat[8])
+        except (OSError, IndexError):
+            raise _error("Static asset unavailable", 500, "internal")
+        extra = (("ETag", etag),)
+        if req.header("if-none-match") == etag:
+            not_modified = getattr(writer, "send_not_modified", None)
+            if not_modified is not None:
+                try:
+                    not_modified(extra=extra)
+                    return
+                except OSError:
+                    if getattr(writer, "headers_sent", False):
+                        raise
+                    raise _error("Static asset unavailable", 500, "internal")
+        sender = getattr(writer, "send_file", None)
+        if sender is not None:
+            try:
+                sender(target, content_type, extra=extra,
+                       cache_control="no-cache")
+                return
+            except OSError:
+                if getattr(writer, "headers_sent", False):
+                    raise
+                raise _error("Static asset unavailable", 500, "internal")
+        try:
+            with open(target, "rb") as stream:
+                body = stream.read().decode("utf-8")
+        except OSError:
+            raise _error("Static asset unavailable", 500, "internal")
+        # Test writers without the streaming API still get the full body.
+        try:
+            writer.send_response(200, body, content_type, extra=extra)
+        except TypeError:
+            writer.send_response(200, body, content_type)
+
     def handle(self, req, writer):
         try:
             self._validate(req)
             path = req.path
             if req.method == "GET" and path in ("/", "/app.css", "/app.js", "/favicon.ico"):
                 if path == "/":
-                    writer.send_response(200, INDEX_HTML, "text/html; charset=utf-8")
+                    self._send_static(req, writer, "webui_index.html",
+                                      "text/html; charset=utf-8")
                 elif path == "/app.css":
-                    writer.send_response(200, APP_CSS, "text/css; charset=utf-8")
+                    self._send_static(req, writer, "webui_app.css",
+                                      "text/css; charset=utf-8")
                 elif path == "/app.js":
-                    writer.send_response(200, APP_JS, "application/javascript; charset=utf-8")
+                    self._send_static(req, writer, "webui_app.js",
+                                      "application/javascript; charset=utf-8")
                 else:
                     writer.send_response(204, b"", "text/plain")
                 return
@@ -1492,6 +1554,7 @@ class WebApp:
                     raise _error("tts_api_key is too long", 400, "invalid")
                 draft.set_secret("tts_api_key", key, save=False)
             if draft.get("tts_enabled", False):
+                from .speech import SpeechError, require_tts_settings
                 try:
                     require_tts_settings(draft)
                 except SpeechError as exc:

@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ESP32 Harness</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<button id="authLangBtn" class="ghost auth-lang" type="button" hidden>EN</button>
+<div id="app">
+  <section id="loginView" class="view auth-view" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">H</span>
+        <div class="auth-brand-text">
+          <h1>ESP32 Harness</h1>
+          <p class="auth-tagline" data-i18n="设备端智能体控制台">设备端智能体控制台</p>
+        </div>
+      </div>
+      <p class="muted auth-copy" data-i18n="登录后即可对话、运行 / 命令和管理设备。">登录后即可对话、运行 / 命令和管理设备。</p>
+      <p id="loginNotice" class="hint" hidden></p>
+      <form id="loginForm" class="auth-form">
+        <label class="field" data-i18n="管理密码">管理密码<input id="loginPassword" type="password" autocomplete="current-password" required></label>
+        <button type="submit" class="btn-block" data-i18n="登录">登录</button>
+        <p id="loginError" class="error" hidden></p>
+      </form>
+      <p class="auth-foot" data-i18n="仅限可信局域网使用 · 请勿映射到公网">仅限可信局域网使用 · 请勿映射到公网</p>
+    </div>
+  </section>
+
+  <section id="setupView" class="view auth-view" hidden>
+    <div class="auth-card auth-card-wide">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">H</span>
+        <div class="auth-brand-text">
+          <h1 data-i18n="首次设置">首次设置</h1>
+          <p class="auth-tagline" data-i18n="连接设备 AP，配置网络与模型">连接设备 AP，配置网络与模型</p>
+        </div>
+      </div>
+      <p id="setupHint" class="muted auth-copy"></p>
+      <form id="setupForm" class="auth-form">
+        <section class="form-section">
+          <h2 class="section-title" data-i18n="管理密码">管理密码</h2>
+          <p class="hint" data-i18n="至少 8 位，用于登录网页控制台。">至少 8 位，用于登录网页控制台。</p>
+          <label class="field" data-i18n="管理密码（至少 8 位）">管理密码（至少 8 位）<input id="setupPassword" type="password" minlength="8" autocomplete="new-password" required></label>
+          <label class="field" data-i18n="重复管理密码">重复管理密码<input id="setupConfirm" type="password" minlength="8" autocomplete="new-password" required></label>
+        </section>
+        <section class="form-section">
+          <h2 class="section-title">Wi-Fi</h2>
+          <p class="hint" data-i18n="ESP32-S3 仅支持 2.4 GHz 网络。">ESP32-S3 仅支持 2.4 GHz 网络。</p>
+          <label class="field">SSID<input id="setupSsid" autocomplete="off" placeholder="家庭 Wi-Fi 名称" data-i18n-placeholder="家庭 Wi-Fi 名称"></label>
+          <label class="field" data-i18n="密码">密码<input id="setupWifiPassword" type="password" autocomplete="off" placeholder="留空表示开放网络" data-i18n-placeholder="留空表示开放网络"></label>
+        </section>
+        <section class="form-section">
+          <h2 class="section-title"><span data-i18n="模型">模型</span> <span class="badge soft" data-i18n="可稍后设置">可稍后设置</span></h2>
+          <label class="field" data-i18n="API 格式">API 格式<select id="setupProvider">
+            <option value="openai" data-i18n="OpenAI 兼容（chat/completions）">OpenAI 兼容（chat/completions）</option>
+            <option value="anthropic">Anthropic Messages</option>
+          </select></label>
+          <label class="field">Base URL<input id="setupBaseUrl" placeholder="https://api.deepseek.com"></label>
+          <label class="field">Model<input id="setupModel" placeholder="deepseek-flash"></label>
+          <label class="field">API Key<input id="setupApiKey" type="password" autocomplete="off"></label>
+        </section>
+        <button type="submit" class="btn-block" data-i18n="保存并进入">保存并进入</button>
+        <p id="setupError" class="error" hidden></p>
+      </form>
+    </div>
+  </section>
+
+  <section id="mainView" class="view app-view" hidden>
+    <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+    <aside id="sidebar" class="sidebar" aria-label="主菜单" data-i18n-aria="主菜单">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span class="brand-mark small" aria-hidden="true">H</span>
+          <span class="brand-name">ESP32 Harness</span>
+        </div>
+        <button id="sidebarCloseBtn" class="icon-btn" type="button" aria-label="收起侧边栏" data-i18n-aria="收起侧边栏">«</button>
+      </div>
+      <nav class="side-nav">
+        <button class="nav-item" data-nav="status" type="button"><span class="nav-dot"></span><span data-i18n="状态">状态</span></button>
+        <button class="nav-item active" data-nav="chat" type="button"><span class="nav-dot"></span><span data-i18n="对话">对话</span></button>
+        <div class="nav-group open" data-group="tasks">
+          <button class="nav-item nav-parent" data-group-toggle="tasks" type="button"><span class="nav-dot"></span><span data-i18n="任务">任务</span><span class="chevron">▸</span></button>
+          <div class="nav-sub" id="navTasksSub">
+            <button class="nav-item sub" data-nav="background" type="button" data-i18n="后台任务">后台任务</button>
+            <button class="nav-item sub" data-nav="schedules" type="button" data-i18n="自动化任务">自动化任务</button>
+          </div>
+        </div>
+        <button class="nav-item" data-nav="skills" type="button"><span class="nav-dot"></span>Skill</button>
+        <button class="nav-item" data-nav="files" type="button"><span class="nav-dot"></span><span data-i18n="文件">文件</span></button>
+        <div class="nav-group" data-group="settings">
+          <button class="nav-item nav-parent" data-group-toggle="settings" type="button"><span class="nav-dot"></span><span data-i18n="设置">设置</span><span class="chevron">▸</span></button>
+          <div class="nav-sub" id="navSettingsSub" hidden>
+            <button class="nav-item sub" data-nav="settings-network" type="button" data-i18n="网络">网络</button>
+            <button class="nav-item sub" data-nav="settings-model" type="button" data-i18n="模型">模型</button>
+            <button class="nav-item sub" data-nav="settings-voice" type="button" data-i18n="语音朗读">语音朗读</button>
+            <button class="nav-item sub" data-nav="settings-mcp" type="button">MCP</button>
+            <button class="nav-item sub" data-nav="settings-search" type="button" data-i18n="网页搜索">网页搜索</button>
+            <button class="nav-item sub" data-nav="settings-behavior" type="button" data-i18n="Harness 行为">Harness 行为</button>
+            <button class="nav-item sub" data-nav="settings-security" type="button" data-i18n="安全">安全</button>
+            <button class="nav-item sub" data-nav="settings-factory" type="button" data-i18n="恢复出厂设置">恢复出厂设置</button>
+          </div>
+        </div>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="side-status">
+          <span id="sideConnDot" class="conn-dot" aria-hidden="true"></span>
+          <span id="sideStatusText" class="status-text"></span>
+        </div>
+        <button id="logoutBtn" class="ghost btn-block" type="button" data-i18n="退出登录">退出登录</button>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="appbar">
+        <button id="sidebarToggleBtn" class="icon-btn" type="button" aria-label="显示或隐藏侧边栏" data-i18n-aria="显示或隐藏侧边栏">☰</button>
+        <div class="appbar-main">
+          <h1 id="screenTitle" class="appbar-title">对话</h1>
+          <span id="autoBadge" class="badge danger" hidden>AUTO</span>
+        </div>
+        <div class="appbar-meta">
+          <span id="connDot" class="conn-dot" aria-hidden="true"></span>
+          <span id="modeText" class="status-text"></span>
+          <button id="langBtn" class="ghost appbar-btn" type="button">EN</button>
+          <a class="ghost appbar-btn appbar-link" href="https://github.com/SEEKERSUNG/ESP32_AI_Harness" target="_blank" rel="noopener noreferrer" title="GitHub" aria-label="GitHub">GitHub</a>
+          <button id="refreshBtn" class="ghost appbar-btn" type="button" data-i18n="刷新">刷新</button>
+        </div>
+      </header>
+
+      <main class="screens">
+        <section id="screenStatus" class="screen" hidden>
+          <div class="screen-inner">
+            <section class="settings-card">
+              <div class="card-head">
+                <h2 data-i18n="状态">状态</h2>
+                <p id="statusLine" class="muted"></p>
+              </div>
+              <div class="stat-grid">
+                <div class="stat-cell"><span class="stat-label" data-i18n="网络模式">网络模式</span><strong id="statusMode" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label">IP</span><strong id="statusIp" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label">Wi-Fi</span><strong id="statusSsid" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="可用堆">可用堆</span><strong id="statusHeap" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="Flash 剩余">Flash 剩余</span><strong id="statusFlash" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="Web 栈">Web 栈</span><strong id="statusWebStack" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="模型">模型</span><strong id="statusModel" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="会话">会话</span><strong id="statusSessions" class="stat-value">-</strong></div>
+              </div>
+              <p id="statusWifiError" class="error" hidden></p>
+              <p id="statusVersion" class="hint"></p>
+            </section>
+            <section class="settings-card">
+              <div class="card-head">
+                <h2 data-i18n="上下文">上下文</h2>
+                <p class="hint" data-i18n="清空会删除全部对话历史；压缩会调用模型生成摘要。">清空会删除全部对话历史；压缩会调用模型生成摘要。</p>
+              </div>
+              <div class="context-meter"><div id="contextBar" class="context-bar"></div></div>
+              <p id="contextText" class="muted"></p>
+              <p id="contextSummary" class="hint"></p>
+              <div class="button-row">
+                <button id="clearBtn" type="button" class="danger" data-i18n="清空对话">清空对话</button>
+                <button id="compactBtn" type="button" data-i18n="压缩上下文">压缩上下文</button>
+                <button id="historyBtn" type="button" class="ghost" data-i18n="刷新历史">刷新历史</button>
+              </div>
+            </section>
+            <section class="settings-card">
+              <div class="card-head"><h2 data-i18n="运行状态">运行状态</h2></div>
+              <div class="stat-grid">
+                <div class="stat-cell"><span class="stat-label" data-i18n="设备回合">设备回合</span><strong id="statusTurn" class="stat-value">空闲</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="后台任务">后台任务</span><strong id="statusBackground" class="stat-value">0</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="实时续答">实时续答</span><strong id="statusLive" class="stat-value">-</strong></div>
+                <div class="stat-cell"><span class="stat-label" data-i18n="版本">版本</span><strong id="statusVersionShort" class="stat-value">-</strong></div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="screenChat" class="screen chat-screen">
+          <div id="chatEmpty" class="empty-state">
+            <span class="empty-icon" aria-hidden="true">H</span>
+            <h2 data-i18n="开始新的对话">开始新的对话</h2>
+            <p data-i18n="发送消息与设备上的 Agent 交流。输入 / 可直接运行命令；思考、工具调用、代码和正文会分别显示。">发送消息与设备上的 Agent 交流。输入 / 可直接运行命令；思考、工具调用、代码和正文会分别显示。</p>
+          </div>
+          <div id="chatLog" class="chat-log"></div>
+          <form id="chatForm" class="composer">
+            <div class="composer-inner">
+              <div class="composer-options" aria-label="对话行为" data-i18n-aria="对话行为">
+                <label class="composer-thinking"><span class="composer-thinking-label">Thinking</span>
+                  <select id="chatThinking" aria-label="Thinking 强度" data-i18n-aria="Thinking 强度">
+                    <option value="disabled" data-i18n="关闭">关闭</option>
+                    <option value="low">Low</option>
+                    <option value="high">High</option>
+                    <option value="max">Max</option>
+                  </select>
+                </label>
+                <label class="check auto-toggle danger-text" title="自动运行模型生成的代码；开启需要确认" data-i18n-title="自动运行模型生成的代码；开启需要确认">
+                  <input id="chatAuto" type="checkbox"> AUTO
+                </label>
+              </div>
+              <textarea id="chatInput" rows="1" placeholder="输入消息，或 / 命令；Enter 发送，Shift+Enter 换行" data-i18n-placeholder="输入消息，或 / 命令；Enter 发送，Shift+Enter 换行"></textarea>
+              <button id="stopBtn" type="button" class="ghost" hidden data-i18n="停止">停止</button>
+              <button id="sendBtn" type="submit" data-i18n="发送">发送</button>
+            </div>
+          </form>
+        </section>
+
+        <section id="screenBackground" class="screen" hidden>
+          <div class="screen-inner">
+            <section class="settings-card">
+              <div class="card-head">
+                <h2 data-i18n="后台任务">后台任务</h2>
+                <p class="hint" data-i18n="后台程序在独立线程运行；完成后可继续对话或丢弃结果。AUTO 模式下设备会自动继续结果。">后台程序在独立线程运行；完成后可继续对话或丢弃结果。AUTO 模式下设备会自动继续结果。</p>
+                <p id="backgroundQuota" class="hint"></p>
+                <div class="button-row"><button id="backgroundClearBtn" type="button" class="ghost" data-i18n="清空已完成结果">清空已完成结果</button></div>
+              </div>
+              <div id="backgroundList" class="background-list"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="screenSchedules" class="screen" hidden>
+          <div class="screen-inner">
+            <section class="settings-card">
+              <div class="card-head">
+                <h2 data-i18n="自动化任务">自动化任务</h2>
+                <p class="hint" data-i18n="按设备 RTC 的本地时间执行。一次性任务重启后仍保留；重复任务错过多次时只补跑一次。提示词任务会让 AI 在指定时间执行，代码任务在后台运行。">按设备 RTC 的本地时间执行。一次性任务重启后仍保留；重复任务错过多次时只补跑一次。提示词任务会让 AI 在指定时间执行，代码任务在后台运行。</p>
+              </div>
+              <div id="scheduleList" class="schedule-list"></div>
+              <details id="scheduleEditor" class="schedule-editor">
+                <summary id="scheduleEditorSummary" data-i18n="新建定时任务">新建定时任务</summary>
+                <p class="hint" data-i18n="时间使用设置页中的时区。代码任务拥有完整设备权限，保存前会再次确认。">时间使用设置页中的时区。代码任务拥有完整设备权限，保存前会再次确认。</p>
+                <label class="field" data-i18n="名称">名称<input id="scheduleName" maxlength="48" autocomplete="off"></label>
+                <label class="field" data-i18n="类型">类型
+                  <select id="scheduleType">
+                    <option value="prompt" data-i18n="提示词（到点后让 AI 执行）">提示词（到点后让 AI 执行）</option>
+                    <option value="code" data-i18n="MicroPython 代码（后台运行）">MicroPython 代码（后台运行）</option>
+                  </select>
+                </label>
+                <label class="field" id="schedulePromptField" data-i18n="提示词">提示词<textarea id="schedulePrompt" rows="3" maxlength="2000"></textarea></label>
+                <label class="field" id="scheduleSourceField" hidden data-i18n="代码">代码<textarea id="scheduleSource" rows="6" maxlength="8192" spellcheck="false"></textarea></label>
+                <label class="field" id="scheduleTimeoutField" hidden data-i18n="代码超时（秒，0 = 不限）">代码超时（秒，0 = 不限）<input id="scheduleTimeout" type="number" min="0" step="1" inputmode="numeric"></label>
+                <label class="field" data-i18n="执行方式">执行方式
+                  <select id="scheduleWhen">
+                    <option value="once" data-i18n="一次性">一次性</option>
+                    <option value="interval" data-i18n="按间隔重复">按间隔重复</option>
+                    <option value="daily" data-i18n="每天固定时间">每天固定时间</option>
+                  </select>
+                </label>
+                <div id="scheduleOnceFields">
+                  <label class="field" data-i18n="延迟（秒）">延迟（秒）<input id="scheduleDelay" type="number" min="1" step="1" inputmode="numeric"></label>
+                  <label class="field" data-i18n="或本地时间（YYYY-MM-DD HH:MM）">或本地时间（YYYY-MM-DD HH:MM）<input id="scheduleAt" autocomplete="off" placeholder="2026-11-27 08:00"></label>
+                </div>
+                <label class="field" id="scheduleIntervalField" hidden data-i18n="间隔（秒，至少 30）">间隔（秒，至少 30）<input id="scheduleEvery" type="number" min="30" step="1" inputmode="numeric"></label>
+                <label class="field" id="scheduleDailyField" hidden data-i18n="每天时间（HH:MM）">每天时间（HH:MM）<input id="scheduleDailyAt" autocomplete="off" placeholder="08:00"></label>
+                <label class="check" data-i18n="启用"><input id="scheduleEnabled" type="checkbox" checked>启用</label>
+                <div class="button-row">
+                  <button id="scheduleSaveBtn" type="button" data-i18n="创建任务">创建任务</button>
+                  <button id="scheduleCancelBtn" type="button" class="ghost" hidden data-i18n="取消编辑">取消编辑</button>
+                </div>
+              </details>
+            </section>
+          </div>
+        </section>
+
+        <section id="screenSkills" class="screen" hidden>
+          <div class="screen-inner">
+            <section class="settings-card">
+              <div class="card-head">
+                <h2>Skill</h2>
+                <p id="skillsStatus" class="hint" data-i18n="Skill 是 Markdown 指令包，不会执行代码。">Skill 是 Markdown 指令包，不会执行代码。</p>
+              </div>
+              <div id="skillsList" class="skills-list"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="screenFiles" class="screen" hidden>
+          <div class="screen-inner">
+            <section class="settings-card">
+              <div class="card-head">
+                <h2 data-i18n="文件">文件</h2>
+                <p class="hint" data-i18n="浏览设备 VFS。只有 /workspace 下的文件可以修改、上传、重命名或删除；系统文件只读，/secrets.json 和 /mcp.json 不会通过网页读取或下载。">浏览设备 VFS。只有 /workspace 下的文件可以修改、上传、重命名或删除；系统文件只读，/secrets.json 和 /mcp.json 不会通过网页读取或下载。</p>
+              </div>
+              <div class="file-toolbar">
+                <button id="fileUpBtn" type="button" class="ghost" data-i18n="上一级">上一级</button>
+                <button id="fileRefreshBtn" type="button" class="ghost" data-i18n="刷新">刷新</button>
+                <button id="fileMkdirBtn" type="button" class="ghost" data-i18n="新建文件夹">新建文件夹</button>
+                <button id="fileNewBtn" type="button" class="ghost" data-i18n="新建文本文件">新建文本文件</button>
+                <button id="fileUploadBtn" type="button" data-i18n="上传文本文件">上传文本文件</button>
+                <input id="fileUploadInput" type="file" hidden>
+              </div>
+              <div id="filePath" class="file-path">/</div>
+              <p id="fileHint" class="hint"></p>
+              <div id="fileList" class="file-list"></div>
+              <section id="fileEditor" class="file-editor" hidden>
+                <div class="card-head">
+                  <h2 id="fileEditorPath" data-i18n="编辑文件">编辑文件</h2>
+                  <p id="fileEditorHint" class="hint"></p>
+                </div>
+                <textarea id="fileEditorText" rows="12" spellcheck="false"></textarea>
+                <div class="button-row">
+                  <button id="fileSaveBtn" type="button" data-i18n="保存">保存</button>
+                  <button id="fileCancelBtn" type="button" class="ghost" data-i18n="取消">取消</button>
+                </div>
+              </section>
+            </section>
+          </div>
+        </section>
+
+        <section id="screenSettings" class="screen" hidden>
+          <div class="screen-inner">
+            <section class="settings-card" data-settings-panel="network" id="settingsPanelNetwork">
+              <div class="card-head">
+                <h2 data-i18n="网络">网络</h2>
+                <p id="netStatus" class="muted"></p>
+              </div>
+              <label class="field">Wi-Fi SSID<input id="cfgSsid" autocomplete="off"></label>
+              <label class="field" data-i18n="Wi-Fi 密码">Wi-Fi 密码<input id="cfgWifiPassword" type="password" autocomplete="off" placeholder="留空保留；勾选清除" data-i18n-placeholder="留空保留；勾选清除"></label>
+              <label class="check" data-i18n="清除 Wi-Fi 密码"><input id="cfgWifiClear" type="checkbox">清除 Wi-Fi 密码</label>
+              <div class="button-row">
+                <button id="wifiSaveBtn" type="button" data-i18n="保存并连接">保存并连接</button>
+                <button id="testWifiBtn" type="button" class="ghost" data-i18n="测试 Wi-Fi">测试 Wi-Fi</button>
+              </div>
+              <p class="hint" data-i18n="修改 Wi-Fi 会先开启 AP；若当前页面断线，请连接设备 AP 后重新打开。">修改 Wi-Fi 会先开启 AP；若当前页面断线，请连接设备 AP 后重新打开。</p>
+            </section>
+
+            <section class="settings-card" data-settings-panel="model" id="settingsPanelModel" hidden>
+              <div class="card-head">
+                <h2 data-i18n="模型">模型</h2>
+                <p class="hint" data-i18n="OpenAI 兼容或 Anthropic Messages；留空的密钥字段会保留原值。">OpenAI 兼容或 Anthropic Messages；留空的密钥字段会保留原值。</p>
+              </div>
+              <label class="field" data-i18n="API 格式">API 格式<select id="cfgProvider">
+                <option value="openai" data-i18n="OpenAI 兼容（chat/completions）">OpenAI 兼容（chat/completions）</option>
+                <option value="anthropic">Anthropic Messages</option>
+              </select></label>
+              <label class="field">Base URL<input id="cfgBaseUrl"></label>
+              <label class="field">Model<input id="cfgModel"></label>
+              <label class="field">API Key<input id="cfgApiKey" type="password" autocomplete="off" placeholder="留空保留；勾选清除" data-i18n-placeholder="留空保留；勾选清除"></label>
+              <label class="check" data-i18n="清除 API Key"><input id="cfgApiClear" type="checkbox">清除 API Key</label>
+              <label class="check" data-i18n="验证 TLS 证书"><input id="cfgTls" type="checkbox">验证 TLS 证书</label>
+              <p id="caStatus" class="hint" data-i18n="不想自定义 CA 时，保持当前路径和 TLS 验证开启即可。">不想自定义 CA 时，保持当前路径和 TLS 验证开启即可。</p>
+              <details id="caAdvanced" class="ca-advanced">
+                <summary data-i18n="高级：自定义 CA（通常无需修改）">高级：自定义 CA（通常无需修改）</summary>
+                <p class="hint" data-i18n="仅私有 CA、企业内网或自建 API 需要修改。修改路径后点“保存模型配置”；上传 PEM 后点“保存 CA”。">仅私有 CA、企业内网或自建 API 需要修改。修改路径后点“保存模型配置”；上传 PEM 后点“保存 CA”。</p>
+                <label class="field" data-i18n="CA 路径">CA 路径<input id="cfgCaFile" value="/ca.pem"></label>
+                <label class="field" data-i18n="CA PEM（粘贴后保存）">CA PEM（粘贴后保存）<textarea id="cfgCaPem" rows="4" placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
+                <button id="caSaveBtn" type="button" class="ghost" data-i18n="保存 CA">保存 CA</button>
+              </details>
+              <div class="button-row">
+                <button id="modelSaveBtn" type="button" data-i18n="保存模型配置">保存模型配置</button>
+                <button id="testApiBtn" type="button" class="ghost" data-i18n="测试 API">测试 API</button>
+              </div>
+            </section>
+
+            <section class="settings-card" data-settings-panel="mcp" id="settingsPanelMcp" hidden>
+              <div class="card-head">
+                <h2 data-i18n="MCP（远程工具）">MCP（远程工具）</h2>
+                <p class="hint" data-i18n="仅支持远程 HTTP/SSE MCP，不支持 stdio 子进程或 OAuth 浏览器登录。Header 值不会回显；省略 headers 字段表示保留原值。">仅支持远程 HTTP/SSE MCP，不支持 stdio 子进程或 OAuth 浏览器登录。Header 值不会回显；省略 headers 字段表示保留原值。</p>
+              </div>
+              <label class="check" data-i18n="启用 MCP"><input id="cfgMcpEnabled" type="checkbox">启用 MCP</label>
+              <label class="field" data-i18n="MCP 服务器 JSON">MCP 服务器 JSON<textarea id="cfgMcpServers" rows="7" spellcheck="false" placeholder='[{"name":"github","url":"https://api.githubcopilot.com/mcp/","auto":false}]'></textarea></label>
+              <div class="button-row">
+                <button id="mcpSaveBtn" type="button" data-i18n="保存 MCP 配置">保存 MCP 配置</button>
+                <button id="mcpRefreshBtn" type="button" class="ghost" data-i18n="刷新 MCP 工具">刷新 MCP 工具</button>
+              </div>
+              <p id="mcpStatus" class="hint"></p>
+            </section>
+
+            <section class="settings-card" data-settings-panel="voice" id="settingsPanelVoice" hidden>
+              <div class="card-head">
+                <h2 data-i18n="语音朗读">语音朗读</h2>
+                <p class="hint" data-i18n="通过管理员配置的 DeepSeek TTS 端点合成 24 kHz/16-bit/单声道 PCM，并流式播放到 I2S 功放。模型只能调用 __speak(text)，不能修改 URL 或 Key。">通过管理员配置的 DeepSeek TTS 端点合成 24 kHz/16-bit/单声道 PCM，并流式播放到 I2S 功放。模型只能调用 __speak(text)，不能修改 URL 或 Key。</p>
+              </div>
+              <label class="check" data-i18n="启用 __speak 语音朗读"><input id="cfgTtsEnabled" type="checkbox">启用 __speak 语音朗读</label>
+              <label class="field" data-i18n="TTS 端点 URL">TTS 端点 URL<input id="cfgTtsUrl" type="text" maxlength="512" spellcheck="false" autocomplete="off"></label>
+              <label class="field" data-i18n="TTS API Key">TTS API Key<input id="cfgTtsApiKey" type="password" autocomplete="off" placeholder="留空保留；勾选清除" data-i18n-placeholder="留空保留；勾选清除"></label>
+              <label class="check" data-i18n="清除 TTS API Key"><input id="cfgTtsApiKeyClear" type="checkbox">清除 TTS API Key</label>
+              <label class="field" data-i18n="TTS 音色">TTS 音色<select id="cfgTtsVoice">
+                <option value="stella" data-i18n="stella（女声）">stella（女声）</option>
+                <option value="tide" data-i18n="tide（男声）">tide（男声）</option>
+              </select></label>
+              <label class="check" data-i18n="朗读前过滤 Markdown"><input id="cfgTtsFilterMarkdown" type="checkbox">朗读前过滤 Markdown</label>
+              <label class="check" data-i18n="朗读前规范化数字、单位和符号"><input id="cfgTtsNormalizeText" type="checkbox">朗读前规范化数字、单位和符号</label>
+              <label class="field" data-i18n="TTS 超时（秒，1-1800）">TTS 超时（秒，1-1800）<input id="cfgTtsTimeout" type="number" min="1" max="1800" step="1"></label>
+              <label class="field" data-i18n="单次最大字符数（1-10000）">单次最大字符数（1-10000）<input id="cfgTtsMaxChars" type="number" min="1" max="10000" step="1"></label>
+              <label class="field" data-i18n="单次最大播放时长（秒，1-1800）">单次最大播放时长（秒，1-1800）<input id="cfgTtsMaxDuration" type="number" min="1" max="1800" step="1"></label>
+              <label class="field" data-i18n="软件音量（0-100）">软件音量（0-100）<input id="cfgTtsVolume" type="number" min="0" max="100" step="1"></label>
+              <label class="field" data-i18n="I2S BCLK GPIO（-1 表示未绑定）">I2S BCLK GPIO（-1 表示未绑定）<input id="cfgI2sBclk" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S LRC/WS GPIO（-1 表示未绑定）">I2S LRC/WS GPIO（-1 表示未绑定）<input id="cfgI2sLrc" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S DOUT GPIO（-1 表示未绑定）">I2S DOUT GPIO（-1 表示未绑定）<input id="cfgI2sDout" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S GAIN GPIO（-1 表示未绑定）">I2S GAIN GPIO（-1 表示未绑定）<input id="cfgI2sGain" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="I2S SD/EN GPIO（-1 表示未绑定）">I2S SD/EN GPIO（-1 表示未绑定）<input id="cfgI2sSd" type="number" min="-1" max="48" step="1"></label>
+              <label class="field" data-i18n="GAIN 驱动模式">GAIN 驱动模式<select id="cfgI2sGainMode">
+                <option value="high" data-i18n="high（高电平，MAX98357A 约 3 dB）">high（高电平，MAX98357A 约 3 dB）</option>
+                <option value="float" data-i18n="float（浮空输入，约 9 dB）">float（浮空输入，约 9 dB）</option>
+                <option value="low" data-i18n="low（低电平，约 12 dB）">low（低电平，约 12 dB）</option>
+              </select></label>
+              <label class="check" data-i18n="SD/EN 低电平使能（默认高电平使能）"><input id="cfgI2sSdActiveLow" type="checkbox">SD/EN 低电平使能（默认高电平使能）</label>
+              <p class="hint" data-i18n="三线 I2S 必需（BCLK、LRC/WS、DOUT/DIN），启用时三项必须填写且不能重复。GAIN 与 SD/EN 为可选功放控制脚，默认 -1 表示完全不触碰；只有功放板确实把这两脚接到可用 GPIO 时才绑定；SD 绑定时播放前先静音、时钟稳定后再使能，播放完再拉回静音；GAIN 绑定后按所选模式驱动，不绑定时保持硬件/外部设置。所有绑定脚必须互不重复并避开 GPIO0/3/19/20/26-37/43/44/45/46。仅 MAX98357A 类功放可参考 high≈3 dB、float≈9 dB、low≈12 dB（以模块为准）。I2S(0) 与生成代码共用，请勿让后台代码同时占用。API Key 只保存在 secrets.json，不会回显。支持 http/https 自定义地址；保存后会向该地址发送朗读文本和 TTS API Key，请仅使用可信服务（优先 HTTPS）。">三线 I2S 必需（BCLK、LRC/WS、DOUT/DIN），启用时三项必须填写且不能重复。GAIN 与 SD/EN 为可选功放控制脚，默认 -1 表示完全不触碰；只有功放板确实把这两脚接到可用 GPIO 时才绑定；SD 绑定时播放前先静音、时钟稳定后再使能，播放完再拉回静音；GAIN 绑定后按所选模式驱动，不绑定时保持硬件/外部设置。所有绑定脚必须互不重复并避开 GPIO0/3/19/20/26-37/43/44/45/46。仅 MAX98357A 类功放可参考 high≈3 dB、float≈9 dB、low≈12 dB（以模块为准）。I2S(0) 与生成代码共用，请勿让后台代码同时占用。API Key 只保存在 secrets.json，不会回显。支持 http/https 自定义地址；保存后会向该地址发送朗读文本和 TTS API Key，请仅使用可信服务（优先 HTTPS）。</p>
+              <div class="button-row"><button id="ttsSaveBtn" type="button" data-i18n="保存语音设置">保存语音设置</button></div>
+            </section>
+
+            <section class="settings-card" data-settings-panel="search" id="settingsPanelSearch" hidden>
+              <div class="card-head">
+                <h2 data-i18n="网页搜索">网页搜索</h2>
+                <p class="hint" data-i18n="auto 会跟随当前模型 API：Anthropic 模型使用内置 web_search，OpenAI 官方端点使用 Responses web_search，DeepSeek 直连端点使用 deepseek_web_search 服务端搜索；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing 免 Key 搜索。原生搜索不可用时自动回退到 Bing。">auto 会跟随当前模型 API：Anthropic 模型使用内置 web_search，OpenAI 官方端点使用 Responses web_search，DeepSeek 直连端点使用 deepseek_web_search 服务端搜索；OpenCode Go 和其他只提供模型推理的兼容端点使用 Bing 免 Key 搜索。原生搜索不可用时自动回退到 Bing。</p>
+              </div>
+              <label class="check" data-i18n="启用 __search"><input id="cfgSearchEnabled" type="checkbox">启用 __search</label>
+              <label class="field" data-i18n="搜索提供方">搜索提供方
+                <select id="cfgSearchProvider">
+                  <option value="auto" data-i18n="auto（跟随模型 API，推荐）">auto（跟随模型 API，推荐）</option>
+                  <option value="bing" data-i18n="Bing（免 Key）">Bing（免 Key）</option>
+                </select>
+              </label>
+              <p id="searchEffective" class="hint"></p>
+              <label class="check" data-i18n="启用 __http 公共网络抓取（HTTPS）"><input id="cfgHttpToolEnabled" type="checkbox">启用 __http 公共网络抓取（HTTPS）</label>
+              <label class="check" data-i18n="允许明文 HTTP（不安全，默认关闭）"><input id="cfgHttpAllowPlain" type="checkbox">允许明文 HTTP（不安全，默认关闭）</label>
+              <div class="button-row"><button id="searchSaveBtn" type="button" data-i18n="保存搜索与网络设置">保存搜索与网络设置</button></div>
+            </section>
+
+            <section class="settings-card" data-settings-panel="behavior" id="settingsPanelBehavior" hidden>
+              <div class="card-head">
+                <h2 data-i18n="Harness 行为">Harness 行为</h2>
+                <p class="hint" data-i18n="Thinking 强度和 AUTO 开关在对话框旁。AUTO 控制是否自动运行模型生成的代码；此处配置思考文本、执行结果自动反馈、后台执行、NTP/RTC 自动校时和显示时区。">Thinking 强度和 AUTO 开关在对话框旁。AUTO 控制是否自动运行模型生成的代码；此处配置思考文本、执行结果自动反馈、后台执行、NTP/RTC 自动校时和显示时区。</p>
+              </div>
+              <label class="check" data-i18n="显示思考文本"><input id="cfgShowThinking" type="checkbox">显示思考文本</label>
+              <label class="check" data-i18n="自动反馈执行结果"><input id="cfgAutoFeedback" type="checkbox">自动反馈执行结果</label>
+              <label class="check" data-i18n="允许后台执行（仅在明确要求时使用）"><input id="cfgBackground" type="checkbox">允许后台执行（仅在明确要求时使用）</label>
+              <label class="field" data-i18n="同时运行的后台程序数（1-4）">同时运行的后台程序数（1-4）<input id="cfgBackgroundMax" type="number" min="1" max="4" step="1"></label>
+              <label class="field" data-i18n="自动反馈最大轮数（1-128）">自动反馈最大轮数（1-128）<input id="cfgMaxTurns" type="number" min="1" max="128" step="1"></label>
+              <label class="field" data-i18n="单回合工具调用上限（1-128）">单回合工具调用上限（1-128）<input id="cfgMaxToolCalls" type="number" min="1" max="128" step="1"></label>
+              <label class="field" data-i18n="上下文长度（tokens，1024-2000000）">上下文长度（tokens，1024-2000000）<input id="cfgContextTokens" type="number" min="1024" max="2000000" step="1024"></label>
+              <label class="field" data-i18n="自动压缩阈值（tokens，需小于上下文长度）">自动压缩阈值（tokens，需小于上下文长度）<input id="cfgAutoCompactTokens" type="number" min="1024" max="2000000" step="1024"></label>
+              <label class="check" data-i18n="启用自动压缩"><input id="cfgAutoCompact" type="checkbox">启用自动压缩</label>
+              <label class="field" data-i18n="NTP 服务器">NTP 服务器<input id="cfgNtpServer" type="text" maxlength="255" autocomplete="off"></label>
+              <label class="field" data-i18n="时区偏移（分钟，UTC+8 = 480）">时区偏移（分钟，UTC+8 = 480）<input id="cfgTimezoneOffset" type="number" min="-720" max="840" step="1"></label>
+              <label class="field" data-i18n="自动校时间隔（小时，0 = 仅首次）">自动校时间隔（小时，0 = 仅首次）<input id="cfgNtpIntervalHours" type="number" min="0" max="24" step="1"></label>
+              <label class="check" data-i18n="保存对话上下文（重启后恢复）"><input id="cfgPersistConversation" type="checkbox">保存对话上下文（重启后恢复）</label>
+              <div class="button-row"><button id="behaviorSaveBtn" type="button" data-i18n="保存行为与时间设置">保存行为与时间设置</button></div>
+            </section>
+
+            <section class="settings-card" data-settings-panel="security" id="settingsPanelSecurity" hidden>
+              <div class="card-head">
+                <h2 data-i18n="安全">安全</h2>
+                <p id="securityStatus" class="muted"></p>
+              </div>
+              <label class="field" data-i18n="当前管理密码">当前管理密码<input id="cfgCurrentPassword" type="password" autocomplete="current-password"></label>
+              <label class="field" data-i18n="新管理密码">新管理密码<input id="cfgNewPassword" type="password" autocomplete="new-password"></label>
+              <label class="field" data-i18n="重复新密码">重复新密码<input id="cfgNewPassword2" type="password" autocomplete="new-password"></label>
+              <div class="button-row"><button id="passwordSaveBtn" type="button" data-i18n="修改管理密码">修改管理密码</button></div>
+              <label class="field" data-i18n="AP 密码（下次 AP 启动生效）">AP 密码（下次 AP 启动生效）<input id="cfgApPassword" type="password" autocomplete="new-password"></label>
+              <div class="button-row"><button id="apPasswordBtn" type="button" data-i18n="修改 AP 密码">修改 AP 密码</button></div>
+            </section>
+
+            <section class="settings-card settings-card-danger" data-settings-panel="factory" id="settingsPanelFactory" hidden>
+              <div class="card-head">
+                <h2 data-i18n="恢复出厂设置">恢复出厂设置</h2>
+                <p class="hint" data-i18n="删除 config.json、secrets.json、MEMORY.md、待恢复代码、Skill、旧版 Tool 目录、工作区和对话记录，然后重启。固件、启动文件和公共 CA 证书保留。重启后 Wi-Fi 配置也会清除，需要连接设备 AP 重新设置。">删除 config.json、secrets.json、MEMORY.md、待恢复代码、Skill、旧版 Tool 目录、工作区和对话记录，然后重启。固件、启动文件和公共 CA 证书保留。重启后 Wi-Fi 配置也会清除，需要连接设备 AP 重新设置。</p>
+              </div>
+              <label class="field" data-i18n="当前管理密码">当前管理密码<input id="factoryPassword" type="password" autocomplete="current-password"></label>
+              <label class="check" data-i18n="我确认删除所有用户数据并重启设备"><input id="factoryConfirm" type="checkbox">我确认删除所有用户数据并重启设备</label>
+              <div class="button-row"><button id="factoryResetBtn" type="button" class="danger" data-i18n="恢复出厂设置">恢复出厂设置</button></div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </section>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

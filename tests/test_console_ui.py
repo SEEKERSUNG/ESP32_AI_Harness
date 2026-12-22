@@ -1476,6 +1476,25 @@ class ApplicationScheduleTests(unittest.TestCase):
     def snapshot(self, epoch, valid=True):
         return {"valid": valid, "epoch": epoch}
 
+    def test_empty_schedule_skips_rtc_snapshot_in_idle_fast_path(self):
+        app = self.make_app()
+        self.assertFalse(app.schedules.has_due_candidates())
+        def fail_snapshot(*args, **kwargs):
+            raise AssertionError("idle must not read the RTC without due candidates")
+        with mock.patch("harness.console.clock.snapshot", side_effect=fail_snapshot):
+            self.assertIsNone(app.service_schedules())
+        self.assertIsNone(app.service_schedules())
+
+    def test_disabled_schedule_skips_rtc_snapshot_in_idle_fast_path(self):
+        app = self.make_app()
+        self.make_due_prompt(app)
+        app.schedules.set_enabled(1, False)
+        self.assertFalse(app.schedules.has_due_candidates())
+        def fail_snapshot(*args, **kwargs):
+            raise AssertionError("disabled schedules need no RTC read")
+        with mock.patch("harness.console.clock.snapshot", side_effect=fail_snapshot):
+            self.assertIsNone(app.service_schedules())
+
     def test_prompt_task_runs_one_agent_turn_and_disables_once(self):
         app = self.make_app()
         self.make_due_prompt(app)

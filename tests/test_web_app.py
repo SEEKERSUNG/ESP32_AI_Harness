@@ -16,6 +16,7 @@ from harness.mcp import MCPManager, MCPStore
 from harness.schedule import ScheduleStore, Scheduler
 from harness.skills import SkillStore
 from harness.web import WebError, WebRequest
+from harness import webapp as webapp_module
 from harness.webapp import (
     FILE_MAX_BYTES,
     CommandCaptureSink,
@@ -3055,6 +3056,53 @@ class WebAppTests(unittest.TestCase):
         with self.assertRaises(WebError) as raised:
             self.call(request("GET", "/missing"))
         self.assertEqual(404, raised.exception.status)
+
+    def test_streaming_static_assets_emit_etag_and_304_on_revalidation(self):
+        class StreamingWriter(FakeWriter):
+            def __init__(self):
+                FakeWriter.__init__(self)
+                self.calls = []
+
+            def send_file(self, path, content_type, extra=None,
+                          cache_control="no-store"):
+                self.calls.append(("file", path, content_type, extra,
+                                   cache_control))
+                self.status = 200
+                self.content_type = content_type
+                self.headers_sent = True
+
+            def send_not_modified(self, extra=None):
+                self.calls.append(("304", extra))
+                self.status = 304
+                self.headers_sent = True
+
+        writer = StreamingWriter()
+        self.web.handle(request("GET", "/app.js"), writer)
+        self.assertEqual(1, len(writer.calls))
+        kind, path, content_type, extra, cache = writer.calls[0]
+        self.assertEqual("file", kind)
+        self.assertTrue(path.endswith("/webui_app.js"))
+        self.assertEqual(
+            "application/javascript; charset=utf-8", content_type)
+        self.assertEqual("no-cache", cache)
+        self.assertEqual("ETag", extra[0][0])
+        etag = extra[0][1]
+        self.assertIn("-%s-" % os.stat(
+            webapp_module._asset_path("webui_app.js")).st_size, etag)
+
+        writer = StreamingWriter()
+        self.web.handle(request(
+            "GET", "/app.js", headers={"if-none-match": etag}), writer)
+        self.assertEqual([("304", extra)], writer.calls)
+        self.assertEqual(304, writer.status)
+
+        writer = StreamingWriter()
+        self.web.handle(request(
+            "GET", "/app.css", headers={"if-none-match": etag}), writer)
+        self.assertEqual(1, len(writer.calls))
+        self.assertEqual("file", writer.calls[0][0])
+        self.assertTrue(writer.calls[0][1].endswith("/webui_app.css"))
+        self.assertNotEqual(etag, writer.calls[0][3][0][1])
 
 
     def test_schedule_api_crud_run_and_code_confirmation(self):

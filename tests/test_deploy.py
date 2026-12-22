@@ -18,6 +18,8 @@ class DeployManifestTests(unittest.TestCase):
         harness.mkdir(parents=True)
         (harness / "__init__.py").write_text("", encoding="utf-8")
         (harness / "agent.py").write_text("value = 1\n", encoding="utf-8")
+        for name in deploy.HARNESS_ASSETS:
+            (harness / name).write_text("/* asset */\n", encoding="utf-8")
         (device / "boot.py").write_text("# boot\n", encoding="utf-8")
         (device / "main.py").write_text("# main\n", encoding="utf-8")
         certs = root / "certs"
@@ -53,7 +55,8 @@ class DeployManifestTests(unittest.TestCase):
         entries = deploy.current_entries()
         self.assertEqual(
             {"harness/__init__.py", "harness/agent.py", "boot.py", "main.py",
-             "ca.pem"},
+             "ca.pem"}
+            | {"harness/" + name for name in deploy.HARNESS_ASSETS},
             set(entries))
 
     def test_changed_deploy_tracks_init_version_file(self):
@@ -86,6 +89,35 @@ class DeployManifestTests(unittest.TestCase):
             args[:2] == ("fs", "cp") and ":harness/agent.py" in args
             for _, args, _ in calls))
 
+    def test_changed_deploy_copies_changed_static_asset_only(self):
+        deploy.save_manifest(
+            deploy.manifest_path("COM0", use_mpy=False),
+            deploy.current_entries())
+        asset = self.device / "harness" / "webui_app.js"
+        asset.write_bytes(asset.read_bytes() + b"// changed\n")
+        calls = []
+
+        def fake_run(port, *args, capture=False):
+            calls.append((port, args, capture))
+            return mock.Mock(stdout="")
+
+        with mock.patch.object(deploy, "run", side_effect=fake_run), \
+                mock.patch("builtins.print"):
+            deploy.deploy("COM0", reset=False, use_mpy=False, changed=True)
+        self.assertIn(
+            ("COM0", ("fs", "cp", str(asset), ":harness/webui_app.js"), False),
+            calls)
+        self.assertFalse(any(
+            args[:2] == ("fs", "cp") and ":harness/agent.py" in args
+            for _, args, _ in calls))
+
+    def test_expected_device_files_keep_static_assets_uncompiled(self):
+        entries = deploy.current_entries()
+        harness, root = deploy.expected_device_files(entries, use_mpy=True)
+        self.assertEqual(set(deploy.HARNESS_ASSETS), harness
+                         - {"__init__.py", "agent.mpy"})
+        self.assertEqual({"boot.py", "main.py"}, root)
+
     def test_changed_noop_clears_the_maintenance_flag(self):
         entries = deploy.current_entries()
         deploy.save_manifest(
@@ -98,7 +130,8 @@ class DeployManifestTests(unittest.TestCase):
 
         def installed(port, path):
             if path == "/harness":
-                return {"__init__.py", "agent.py"}
+                return ({"__init__.py", "agent.py"}
+                        | set(deploy.HARNESS_ASSETS))
             return {"boot.py", "main.py", "ca.pem"}
 
         with mock.patch.object(deploy, "run", side_effect=fake_run), \
@@ -123,8 +156,10 @@ class DeployManifestTests(unittest.TestCase):
             return mock.Mock(stdout="")
 
         def missing_agent(port, path):
-            return {"__init__.py"} if path == "/harness" else {
+            return ({"__init__.py"} | set(deploy.HARNESS_ASSETS)
+                    if path == "/harness" else {
                 "boot.py", "main.py", "ca.pem"}
+            )
 
         with mock.patch.object(deploy, "run", side_effect=fake_run), \
                 mock.patch.object(
@@ -147,7 +182,8 @@ class DeployManifestTests(unittest.TestCase):
 
         def installed(port, path):
             if path == "/harness":
-                return {"__init__.py", "agent.py"}
+                return ({"__init__.py", "agent.py"}
+                        | set(deploy.HARNESS_ASSETS))
             return {"boot.py", "main.py"}
 
         with mock.patch.object(deploy, "run", side_effect=fake_run), \
@@ -646,10 +682,12 @@ class DeployManifestTests(unittest.TestCase):
             deploy.deploy("COM0", reset=False, use_mpy=False)
         cleanup = [
             args[1] for args in calls
-            if args[:1] == ("exec",) and "stem = name[:-3]" in args[1]]
+            if args[:1] == ("exec",) and "key = name[:-3]" in args[1]]
         self.assertEqual(1, len(cleanup))
         self.assertIn("'agent'", cleanup[0])
         self.assertIn("'__init__'", cleanup[0])
+        for name in deploy.HARNESS_ASSETS:
+            self.assertIn("'%s'" % name, cleanup[0])
 
     def test_restore_files_replays_saved_device_copies(self):
         with tempfile.TemporaryDirectory() as root:

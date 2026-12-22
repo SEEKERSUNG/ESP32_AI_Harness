@@ -32,6 +32,10 @@ BUILD = ROOT / "build" / "mpy" / "harness"
 # whenever a module contains @micropython.viper/@micropython.native code
 # (harness/speech.py uses viper for per-sample software volume scaling).
 MPY_CROSS_ARCH_FLAGS = ("-march=xtensawin",)
+# Static web UI sources served directly from /harness at runtime. They are
+# deliberately not Python modules: keeping these bytes on flash instead of
+# importing them avoids ~193 KB of permanent MicroPython heap usage.
+HARNESS_ASSETS = ("webui_index.html", "webui_app.css", "webui_app.js")
 # Manifests are per port, deployment mode and compiler version. A host-global
 # file made --changed skip a second board (or a factory-reset board) whose
 # files were never deployed by this host.
@@ -81,11 +85,17 @@ CLEAN_CODE = (
 HARNESS_CLEAN_CODE = (
     "import os\n"
     "keep = %s\n"
+    "managed_assets = %s\n"
     "for name in os.listdir('/harness'):\n"
-    "    if not (name.endswith('.py') or name.endswith('.mpy')):\n"
+    "    if name.endswith('.py'):\n"
+    "        key = name[:-3]\n"
+    "    elif name.endswith('.mpy'):\n"
+    "        key = name[:-4]\n"
+    "    elif name in managed_assets:\n"
+    "        key = name\n"
+    "    else:\n"
     "        continue\n"
-    "    stem = name[:-3] if name.endswith('.py') else name[:-4]\n"
-    "    if stem in keep:\n"
+    "    if key in keep:\n"
     "        continue\n"
     "    try:\n"
     "        os.remove('/harness/' + name)\n"
@@ -208,17 +218,19 @@ def list_device_dir(port, path):
     return set()
 
 
-def backup_harness(port, modules, directory, all_files=False):
+def backup_harness(port, modules, directory, all_files=False, assets=()):
     """Copy existing harness modules to the host before deleting them."""
     names = list_device_dir(port, "/harness")
     if not names:
         return []
+    asset_names = set(assets)
     if all_files:
         # A full deploy cleans unknown modules; back them up too so a failed
         # deployment can restore the exact previous state.
         files = sorted(
             name for name in names
-            if name.endswith(".py") or name.endswith(".mpy"))
+            if (name.endswith(".py") or name.endswith(".mpy")
+                or name in asset_names))
     else:
         files = []
         for stem in sorted(set(modules)):
@@ -226,6 +238,9 @@ def backup_harness(port, modules, directory, all_files=False):
                 name = stem + ext
                 if name in names:
                     files.append(name)
+        for name in sorted(asset_names):
+            if name in names and name not in files:
+                files.append(name)
     saved = []
     for name in files:
         remote = ":harness/" + name
@@ -301,11 +316,16 @@ def expected_device_files(entries, use_mpy):
     for key in entries:
         if key.startswith("harness/"):
             name = key[len("harness/"):]
-            stem = name.rsplit(".", 1)[0]
-            if use_mpy and stem != "__init__":
-                harness.add(stem + ".mpy")
+            if name in HARNESS_ASSETS:
+                harness.add(name)
+            elif name.endswith(".py"):
+                stem = name[:-3]
+                if use_mpy and stem != "__init__":
+                    harness.add(stem + ".mpy")
+                else:
+                    harness.add(name)
             else:
-                harness.add(stem + ".py")
+                harness.add(name)
         elif key in ("boot.py", "main.py"):
             # /ca.pem is installed by default, but a user may deliberately
             # point ca_file at a private CA and remove it. Its absence must
@@ -569,6 +589,11 @@ def current_entries():
         # __init__.py is small but carries __version__; track it so --changed
         # does not silently skip a version-only update.
         entries["harness/" + source.name] = source_hash(source)
+    for name in HARNESS_ASSETS:
+        path = DEVICE / "harness" / name
+        if not path.is_file():
+            raise FileNotFoundError("Static web asset not found: %s" % path)
+        entries["harness/" + name] = source_hash(path)
     for name in ("boot.py", "main.py"):
         entries[name] = source_hash(DEVICE / name)
     if not CA_BUNDLE.exists():
@@ -667,9 +692,20 @@ def deploy(port, clean=False, reset=True, use_mpy=True, changed=False,
     ]
     modules = [source.stem for source in selected_sources
                if source.name != "__init__.py"]
+    selected_assets = [
+        name for name in HARNESS_ASSETS
+        if not partial or "harness/" + name in selected
+    ]
     removed_modules = [
         key[len("harness/"):].rsplit(".", 1)[0]
-        for key in removed if key.startswith("harness/")
+        for key in removed
+        if key.startswith("harness/") and key.endswith(".py")
+    ]
+    removed_assets = [
+        key[len("harness/"):]
+        for key in removed
+        if key.startswith("harness/")
+        and key[len("harness/"):] in HARNESS_ASSETS
     ]
     # Remove replaced modules (and modules deleted from the source tree) so no
     # stale .py/.mpy survives next to the new file.
@@ -714,7 +750,8 @@ def deploy(port, clean=False, reset=True, use_mpy=True, changed=False,
             if not partial or "harness/__init__.py" in selected:
                 backup_stems.append("__init__")
             saved = backup_harness(
-                port, backup_stems, backup_dir, all_files=not partial)
+                port, backup_stems, backup_dir, all_files=not partial,
+                assets=tuple(selected_assets) + tuple(removed_assets))
             saved += backup_named_files(
                 port, ("boot.py", "main.py", "maintenance.flag", "ca.pem"),
                 backup_dir)
@@ -733,6 +770,10 @@ def deploy(port, clean=False, reset=True, use_mpy=True, changed=False,
         device_touched = True
         if modules:
             run(port, "exec", PREPARE_CODE % (repr(modules),))
+        if removed_assets:
+            run(port, "exec",
+                "import os\nfor name in %r:\n    try:\n        os.remove('/harness/' + name)\n    except OSError:\n        pass\n"
+                % (tuple(removed_assets),))
         if not partial:
             # Full deploys own /harness: drop modules that no longer exist in
             # the source tree so an old .py cannot outlive an upgrade.
@@ -740,7 +781,9 @@ def deploy(port, clean=False, reset=True, use_mpy=True, changed=False,
             for source in sources:
                 if source.name != "__init__.py":
                     keep.append(source.stem)
-            run(port, "exec", HARNESS_CLEAN_CODE % (repr(tuple(keep)),))
+            keep.extend(HARNESS_ASSETS)
+            run(port, "exec", HARNESS_CLEAN_CODE % (
+                repr(tuple(keep)), repr(tuple(HARNESS_ASSETS))))
         if not partial or "harness/__init__.py" in selected:
             copy_to_device(
                 port, DEVICE / "harness" / "__init__.py",
@@ -759,6 +802,11 @@ def deploy(port, clean=False, reset=True, use_mpy=True, changed=False,
                     continue
                 copy_to_device(
                     port, source, ":harness/" + source.name, uploaded)
+
+        for name in selected_assets:
+            copy_to_device(
+                port, DEVICE / "harness" / name,
+                ":harness/" + name, uploaded)
 
         if not partial or "boot.py" in selected:
             copy_to_device(port, DEVICE / "boot.py", ":boot.py", uploaded)

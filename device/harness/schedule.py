@@ -612,6 +612,29 @@ class Scheduler:
             self._release()
 
     # -- execution -------------------------------------------------------
+    def has_due_candidates(self):
+        """Cheap fast-path: can any task possibly be due right now?
+
+        Idle runs every ~100 ms. Reading and formatting the RTC for an empty or
+        entirely disabled schedule was pure waste; only inspect the clock when
+        an enabled/manual task still has a positive next_run timestamp.
+        """
+        self._acquire()
+        try:
+            for task in self.tasks:
+                if ((not task.get("enabled") and not task.get("manual_run"))
+                        or task.get("running_since")):
+                    continue
+                try:
+                    next_run = int(task.get("next_run", 0) or 0)
+                except (TypeError, ValueError):
+                    return True
+                if next_run > 0:
+                    return True
+            return False
+        finally:
+            self._release()
+
     def due(self, now_epoch):
         """Oldest enabled task whose next_run is due, or None."""
         self._acquire()
