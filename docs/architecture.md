@@ -128,15 +128,15 @@ MCP 调用在模型回合线程执行（串口主线程、detached 回合 worker
 
 `Executor` 在编译前对源码做轻量插桩：
 
-- `range(` 替换为 `__harness_range(`（跳过字符串、注释、`obj.range`、`my_range`）；
-- `while True:` / `while (1):` 替换为 `while __h_tick() or True:`；
-- 其他 `while <条件>:` 替换为 `while __h_tick() or (<条件>):`，扫描时跟踪括号、字符串、注释和 `:=`，避免把切片/字典/lambda 中的冒号当成循环头结束；
-- `__h_tick` 是 while 热路径：每轮只做计数比较，按自适应窗口（1–32 轮）才执行一次完整检查；显式 `__harness_check()` 与它共用同一个计数器；
+- 简单 `for <目标> in range(<参数>):`（目标为单个标识符、不含 `break`/`else`、无制表符/三引号/显式续行，支持普通缩进体和单行 suite）改写为 `__h_rN__ = __h_range__(<参数>)`、按 `__h_range__(0, len(__h_rN__), 256)` 遍历原生 `range` 切片、每块先调用 `__h_poll__()` 完整检查；参数只求值一次，目标变量的最后值、空 range、`continue` 语义不变。带 `break`/`else`、单行后接 `else` 或不支持的格式回退到 `__harness_range`（`DeadlineRange`）；原生 `range` 通过捕获的内建 `__h_range__` 提供，不受用户覆盖 `range` 影响；
+- 其他上下文里的 `range(` 替换为 `__harness_range(`（跳过字符串、注释、`obj.range`、`my_range`）；
+- 所有 `while <条件>:` 改写为 `while ((__h__ := __h__ - 1) or __h_poll__()) and (<条件>):`（`while True:` / `while (1):` 使用同一计数门）；快速路径是内联整数减一与真假判断，没有 Python 函数调用。扫描时跟踪括号、字符串、注释、`:=` 和循环头，避免把切片、字典或 lambda 中的冒号当成循环头结束；
+- `__h__` 是存放在执行作用域里的共享自适应预算（1–32 轮），显式 `__harness_check()` 与 while 门共用；预算耗尽时才调用 `__h_poll__()` 完整检查并按实测耗时重置窗口，慢循环立即缩回每轮检查。函数和类体在首次 while 门之前自动插入一条 `global __h__`；末尾双下划线避免类体名字改写；
 - `@micropython.viper` 和 `@micropython.native` 装饰的函数整体原样复制、不插桩：viper 只接受 int/ptr 局部变量，注入的 `__harness_range`/`__harness_check` 对象会让它报 `ViperTypeError`。`from micropython import viper`（或 `native`，含别名和括号多行写法）之后的裸 `@viper`/`@native` 同样跳过；只在 import 语句实际出现后生效，字符串里的 import 文本不计数。这些函数只需看门狗兜底，和阻塞在 C/SPI 调用中的代码相同；
 - 临时把 `sys.modules["time"]`/`["utime"]` 指向代理对象，拦截 `sleep`/`sleep_ms`/`sleep_us`；
-- `scope` 提供 `__harness_check()` 和 `__h_tick`。
+- `scope` 提供 `__harness_check()`、`__h_range__`（捕获的内建 `range`）、`__h_poll__`、`__h__`，并保留 `__harness_range`/`__h_tick` 供回退和兼容旧插桩源码使用。
 
-`__h_tick` 是 while 的协作快路径：时钟函数、取消回调和喂狗回调在每次执行开始时只解析一次，tick 每轮只递增一个计数器并和当前窗口比较，未到窗口就直接返回，不分配对象、不做属性查找。到窗口后才读取 `ticks_ms` 检查截止时间、轮询取消标志（约 25 ms 一次）并调用 `feed_execution()` 喂狗（约 250 ms 一次，仅主线程）；窗口按两次慢检查之间的实测时间自适应，快循环放大到最多 32 轮，循环体变慢时立即缩回每轮一次，避免把停止/超时/喂狗延迟放大到几十轮。显式 `__harness_check()` 与 while 共用同一个计数器；`DeadlineRange` 的 256 轮钩子和 `time.sleep()` 分片才直接执行完整检查。停止抛出 `ExecutionCancelled(BaseException)`，超时抛出 `ExecutionTimeout(BaseException)`，避免被生成代码的 `except Exception` 吞掉；停止时 `finally` 会执行，但被中断循环之后的顶层语句不会执行；执行器捕获后返回 `ExecutionResult(cancelled=True)` 或 `timed_out=True`，观察文本分别为 `status=cancelled`/`status=timeout`，并明确“设备未重启”以及正确的 `timeout=` 写法。`timeout=0`/`infinite` 表示无截止时间。模型应在 python fence 的开围栏同一行写 `timeout=45`；开围栏 info 优先，紧跟在闭合围栏后的独立 `timeout=` 行和代码块首个未再使用的独立 `timeout=N` 行作为兼容形式解析，其他说明文字中的 `timeout=` 不生效。`code_timeout_s` 是默认值，`code_timeout_max_s` 是上限；超时只结束当前 `exec`，先前代码创建的线程仍可能运行。共享 `ExecutionRuntime` 为每个线程维护上下文栈，并临时提供线程级的 `__harness_check`、`print` 和 `time` 路由；因此生成代码通过 `exec(source, separate_globals)` 动态加载 `/workspace` 脚本时仍能协作停止，后台任务之间也不会串输出。最后一个执行结束后恢复所有全局钩子。C/SPI 级阻塞调用、超长非 `range` 的 `for` 循环和单次迭代内长时间阻塞仍由看门狗兜底。
+`__h_poll__()` 是协作快路径里的完整检查：时钟函数、取消回调和喂狗回调在每次执行开始时只解析一次；它读取 `ticks_ms` 检查截止时间、轮询取消标志（约 25 ms 一次）并调用 `feed_execution()` 喂狗（约 250 ms 一次，仅主线程），再按两次检查之间的实测耗时设置自适应窗口（最多 32 轮，循环体变慢时立即缩回每轮一次，避免把停止/超时/喂狗延迟放大到几十轮）。普通 while 轮次只做内联整数减一与条件真假判断，不分配对象、不查找属性、不调用 Python 函数；显式 `__harness_check()` 与 while 共用 `scope["__h__"]`，预算耗尽时完整检查。分块 `range` 每 256 轮、回退 `DeadlineRange` 的 256 轮钩子和 `time.sleep()` 分片直接执行完整检查。停止抛出 `ExecutionCancelled(BaseException)`，超时抛出 `ExecutionTimeout(BaseException)`，避免被生成代码的 `except Exception` 吞掉；停止时 `finally` 会执行，但被中断循环之后的顶层语句不会执行；执行器捕获后返回 `ExecutionResult(cancelled=True)` 或 `timed_out=True`，观察文本分别为 `status=cancelled`/`status=timeout`，并明确“设备未重启”以及正确的 `timeout=` 写法。`timeout=0`/`infinite` 表示无截止时间。模型应在 python fence 的开围栏同一行写 `timeout=45`；开围栏 info 优先，紧跟在闭合围栏后的独立 `timeout=` 行和代码块首个未再使用的独立 `timeout=N` 行作为兼容形式解析，其他说明文字中的 `timeout=` 不生效。`code_timeout_s` 是默认值，`code_timeout_max_s` 是上限；超时只结束当前 `exec`，先前代码创建的线程仍可能运行。共享 `ExecutionRuntime` 为每个线程维护上下文栈，并临时提供线程级的 `__harness_check`、`print` 和 `time` 路由；因此生成代码通过 `exec(source, separate_globals)` 动态加载 `/workspace` 脚本时仍能协作停止，后台任务之间也不会串输出。最后一个执行结束后恢复所有全局钩子。C/SPI 级阻塞调用、超长非 `range` 的 `for` 循环和单次迭代内长时间阻塞仍由看门狗兜底。
 
 ## 硬件外设
 

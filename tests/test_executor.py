@@ -295,6 +295,12 @@ class ExecutorTests(unittest.TestCase):
             "while True:\n    __harness_check()")
         self.assertTrue(result.timed_out)
 
+    def test_explicit_harness_check_works_without_instrumentation(self):
+        result = Executor(DummyBoard(), timeout_s=0).execute(
+            "__harness_check()\nprint('ok')\n")
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("ok", result.output)
+
     def test_timeout_is_not_swallowed_by_except_exception(self):
         result = Executor(DummyBoard(), timeout_s=1).execute(
             "try:\n"
@@ -422,7 +428,9 @@ class ExecutorTests(unittest.TestCase):
             "x = range (5)\n"
         )
         result = instrument_source(source)
-        self.assertIn("for i in __harness_range(3):", result)
+        self.assertIn("__h_r0__ = __h_range__(3)", result)
+        self.assertIn("for __h_i0__ in __h_range__(0, len(__h_r0__), 256):", result)
+        self.assertIn("for i in __h_r0__[__h_i0__:__h_i0__ + 256]:", result)
         self.assertIn("'range( not code'", result)
         self.assertIn("# range(4)", result)
         self.assertIn("obj.range(1)", result)
@@ -453,8 +461,9 @@ class ExecutorTests(unittest.TestCase):
         # The aliased viper function must stay verbatim; a normal while in the
         # same source still gets the cooperative tick.
         self.assertIn("while i < 3:", result)
-        self.assertNotIn("__h_tick() or (i < 3)", result)
-        self.assertIn("while __h_tick() or (ready):", result)
+        self.assertNotIn("__h_poll__()) and (i < 3)", result)
+        self.assertIn(
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and (ready):", result)
 
     def test_instrument_source_skips_viper_and_native_functions(self):
         source = (
@@ -484,8 +493,9 @@ class ExecutorTests(unittest.TestCase):
         native_body = result.split("@micropython.native")[1].split("for j")[0]
         self.assertIn("while total < n:", native_body)
         self.assertNotIn("__harness_check", native_body)
-        self.assertIn("for j in __harness_range(3):", result)
-        self.assertIn("while __h_tick() or (ready):", result)
+        self.assertIn("__h_r0__ = __h_range__(3)", result)
+        self.assertIn(
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and (ready):", result)
 
     def test_instrument_source_keeps_viper_block_with_strings(self):
         source = (
@@ -503,7 +513,8 @@ class ExecutorTests(unittest.TestCase):
         )
         result = instrument_source(source)
         self.assertNotIn("__harness_range(n)", result)
-        self.assertIn("for k in __harness_range(2):", result)
+        self.assertIn("__h_r0__ = __h_range__(2)", result)
+        self.assertIn("for k in __h_r0__[__h_i0__:__h_i0__ + 256]:", result)
 
     def test_instrument_source_handles_indented_viper_function(self):
         source = (
@@ -519,7 +530,8 @@ class ExecutorTests(unittest.TestCase):
         result = instrument_source(source)
         first, second = result.split("def g")
         self.assertNotIn("__harness_range", first)
-        self.assertIn("__harness_range(2)", second)
+        self.assertIn("__h_range__(2)", second)
+        self.assertNotIn("__h_r0__", first)
 
     def test_instrument_source_skips_bare_viper_imports(self):
         source = (
@@ -539,7 +551,7 @@ class ExecutorTests(unittest.TestCase):
         skipped = result.split("for ok")[0]
         self.assertNotIn("__harness_range", skipped)
         self.assertNotIn("__harness_check", skipped)
-        self.assertIn("for ok in __harness_range(2):", result)
+        self.assertIn("__h_r0__ = __h_range__(2)", result)
 
     def test_instrument_source_skips_parenthesised_viper_import(self):
         source = (
@@ -582,8 +594,9 @@ class ExecutorTests(unittest.TestCase):
         )
         result = instrument_source(source)
         self.assertIn("    while a < b:\n", result)
-        self.assertNotIn("while __h_tick() or (a < b)", result)
-        self.assertIn("while __h_tick() or (flag):", result)
+        self.assertNotIn("__h_poll__()) and (a < b)", result)
+        self.assertIn(
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and (flag):", result)
 
     def test_instrument_source_bare_viper_needs_the_import(self):
         source = (
@@ -592,7 +605,7 @@ class ExecutorTests(unittest.TestCase):
             "    for i in range(n):\n"
             "        pass\n"
         )
-        self.assertIn("__harness_range(n)", instrument_source(source))
+        self.assertIn("__h_r0__ = __h_range__(n)", instrument_source(source))
 
     def test_instrument_source_ignores_import_inside_string(self):
         source = (
@@ -604,7 +617,7 @@ class ExecutorTests(unittest.TestCase):
             "    for i in range(n):\n"
             "        pass\n"
         )
-        self.assertIn("__harness_range(n)", instrument_source(source))
+        self.assertIn("__h_r0__ = __h_range__(n)", instrument_source(source))
 
     def test_instrument_source_leaves_other_decorators_alone(self):
         source = (
@@ -613,19 +626,19 @@ class ExecutorTests(unittest.TestCase):
             "    for i in range(2):\n"
             "        pass\n"
         )
-        self.assertIn("__harness_range(2)", instrument_source(source))
+        self.assertIn("__h_r0__ = __h_range__(2)", instrument_source(source))
 
     def test_instrument_source_makes_true_while_cooperative(self):
         self.assertIn(
-            "while __h_tick() or True:",
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and True:",
             instrument_source("while True:\n    pass"),
         )
         self.assertIn(
-            "while __h_tick() or (1):",
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and (1):",
             instrument_source("while (1):\n    pass"),
         )
         self.assertIn(
-            "while __h_tick() or (True and ready):",
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and (True and ready):",
             instrument_source("while True and ready:\n    pass"),
         )
         self.assertNotIn(
@@ -635,33 +648,35 @@ class ExecutorTests(unittest.TestCase):
 
     def test_instrument_source_wraps_general_while_conditions(self):
         result = instrument_source("while flag:\n    pass")
-        self.assertIn("while __h_tick() or (flag):", result)
+        self.assertIn(
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and (flag):", result)
         result = instrument_source(
             "while time.ticks_diff(time.ticks_ms(), started) < 100:\n"
             "    pass")
         self.assertIn(
-            "while __h_tick() or "
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and "
             "(time.ticks_diff(time.ticks_ms(), started) < 100):", result)
         # Nested brackets, slices, dict literals and lambdas keep their colon.
         for source, expected in (
             ("while buf[i:j]:\n    pass",
-             "while __h_tick() or (buf[i:j]):"),
+             "while ((__h__ := __h__ - 1) or __h_poll__()) and (buf[i:j]):"),
             ("while {'x': 1}:\n    pass",
-             "while __h_tick() or ({'x': 1}):"),
+             "while ((__h__ := __h__ - 1) or __h_poll__()) and ({'x': 1}):"),
             ("while (lambda: 1)():\n    pass",
-             "while __h_tick() or ((lambda: 1)()):"),
+             "while ((__h__ := __h__ - 1) or __h_poll__()) and ((lambda: 1)()):"),
             ("while (a and\n       b):\n    pass",
-             "while __h_tick() or ((a and\n       b)):"),
+             "while ((__h__ := __h__ - 1) or __h_poll__()) and ((a and\n       b)):"),
             ("while chunk := read():\n    pass",
-             "while __h_tick() or (chunk := read()):"),
+             "while ((__h__ := __h__ - 1) or __h_poll__()) and (chunk := read()):"),
             ("while a and \\\r\n    b:\r\n    pass\r\n",
-             "while __h_tick() or (a and \\\r\n    b):"),
+             "while ((__h__ := __h__ - 1) or __h_poll__()) and (a and \\\r\n    b):"),
         ):
             self.assertIn(expected, instrument_source(source))
         # A while already using either checkpoint is not double-wrapped.
         for source in (
             "while __harness_check() or done:\n    pass",
             "while __h_tick() or done:\n    pass",
+            "while ((__h__ := __h__ - 1) or __h_poll__()) and done:\n    pass",
         ):
             self.assertEqual(source, instrument_source(source))
         # Strings and comments are untouched.
@@ -695,6 +710,118 @@ class ExecutorTests(unittest.TestCase):
             "while True:\n    pass")
         self.assertTrue(result.timed_out)
         self.assertIn("ExecutionTimeout", result.error)
+
+    def test_chunked_range_preserves_values_and_evaluates_args_once(self):
+        source = (
+            "calls = []\n"
+            "def stop():\n"
+            "    calls.append(1)\n"
+            "    return 600\n"
+            "total = 0\n"
+            "last = None\n"
+            "for i in range(stop()):\n"
+            "    total += i\n"
+            "    last = i\n"
+            "    if i % 3 == 0:\n"
+            "        continue\n"
+            "nested = 0\n"
+            "for a in range(2):\n"
+            "    for b in range(300):\n"
+            "        nested += b\n"
+            "empty = 7\n"
+            "for empty in range(0):\n"
+            "    empty = 99\n"
+            "print(total, last, len(calls), nested, empty)\n"
+        )
+        result = Executor(DummyBoard(), timeout_s=5).execute(source)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(
+            "179700 599 1 89700 7", result.output.strip())
+        transformed = instrument_source(source)
+        self.assertIn("__h_r0__ = __h_range__(stop())", transformed)
+        self.assertIn("__h_poll__()", transformed)
+        self.assertEqual(transformed, instrument_source(transformed))
+
+    def test_range_chunking_falls_back_for_break_else_and_single_line(self):
+        source = (
+            "out = []\n"
+            "for i in range(10):\n"
+            "    if i == 3:\n"
+            "        out.append(i)\n"
+            "        break\n"
+            "else:\n"
+            "    out.append('else')\n"
+            "for j in range(2): out.append(j)\n"
+            "for k in range(2): out.append(k)\n"
+            "else:\n"
+            "    out.append('tail')\n"
+            "print(out)\n"
+        )
+        result = Executor(DummyBoard(), timeout_s=5).execute(source)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual("[3, 0, 1, 0, 1, 'tail']", result.output.strip())
+        transformed = instrument_source(source)
+        self.assertIn("for i in __harness_range(10):", transformed)
+        self.assertIn("__h_r0__ = __h_range__(2)", transformed)
+        self.assertIn("for j in __h_r0__[__h_i0__:__h_i0__ + 256]:", transformed)
+        self.assertIn("for k in __harness_range(2):", transformed)
+        self.assertIn("__h_poll__()", transformed)
+
+    def test_while_gate_in_functions_classes_and_nested_blocks(self):
+        source = (
+            "def count(n):\n"
+            "    \"\"\"doc\"\"\"\n"
+            "    i = 0\n"
+            "    while i < n:\n"
+            "        i += 1\n"
+            "    return i\n"
+            "def nested(n):\n"
+            "    a = 0\n"
+            "    b = 0\n"
+            "    while a < n:\n"
+            "        while b < 2:\n"
+            "            b += 1\n"
+            "        a += 1\n"
+            "    return a * 10 + b\n"
+            "class Holder:\n"
+            "    total = 0\n"
+            "    while total < 3:\n"
+            "        total += 1\n"
+            "def continued(n):\n"
+            "    step = 1 + \\\n"
+            "2\n"
+            "    i = 0\n"
+            "    while i < n:\n"
+            "        i += step\n"
+            "    return i\n"
+            "print(count(5), count.__doc__, nested(3), Holder.total, "
+            "continued(3))\n"
+        )
+        transformed = instrument_source(source)
+        self.assertIn("global __h__", transformed)
+        self.assertIn("while ((__h__ := __h__ - 1) or __h_poll__()) and (i < n):",
+                      transformed)
+        self.assertEqual(transformed, instrument_source(transformed))
+        result = Executor(DummyBoard(), timeout_s=5).execute(source)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual("5 doc 32 3 3", result.output.strip())
+
+    def test_while_gate_times_out_inside_function_and_class(self):
+        for source in (
+            "def spin():\n"
+            "    while True:\n"
+            "        pass\n"
+            "spin()\n",
+            "class Spinner:\n"
+            "    i = 0\n"
+            "    while True:\n"
+            "        i += 1\n",
+        ):
+            result = Executor(DummyBoard(), timeout_s=1).execute(source)
+            self.assertFalse(result.ok)
+            self.assertTrue(result.timed_out)
+            self.assertIn("ExecutionTimeout", result.error)
+            self.assertNotIn("NameError", result.error)
 
 
 class WorkspaceModuleCacheTests(unittest.TestCase):

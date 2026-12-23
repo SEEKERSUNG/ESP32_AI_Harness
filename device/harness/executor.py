@@ -298,9 +298,10 @@ def _line_starts_blank(source, index):
     return True
 
 
-def _line_state(source, start, end, depth, triple):
-    """Update bracket depth and triple-quote state across one line."""
+def _line_state(source, start, end, depth, triple, single):
+    """Update bracket, string and explicit-continuation state for a line."""
     index = start
+    continued = False
     while index < end:
         char = source[index]
         if triple is not None:
@@ -313,30 +314,36 @@ def _line_state(source, start, end, depth, triple):
                 continue
             index += 1
             continue
+        if single is not None:
+            if char == "\\":
+                if index + 1 >= end:
+                    index = end
+                    continue
+                index += 2
+                continue
+            index += 1
+            if char == single:
+                single = None
+            continue
         if char == "'" or char == '"':
             if source.startswith(char * 3, index):
                 triple = char
                 index += 3
                 continue
+            single = char
             index += 1
-            while index < end:
-                inner = source[index]
-                if inner == "\\":
-                    index += 2
-                    continue
-                index += 1
-                if inner == char:
-                    break
             continue
         if char == "#":
             break
-        if char == "(" or char == "[" or char == "{":
+        if char == "\\" and index + 1 == end:
+            continued = True
+        elif char == "(" or char == "[" or char == "{":
             depth += 1
         elif char == ")" or char == "]" or char == "}":
             if depth > 0:
                 depth -= 1
         index += 1
-    return depth, triple
+    return depth, triple, single, continued
 
 
 def _block_end(source, cursor, indent):
@@ -344,6 +351,8 @@ def _block_end(source, cursor, indent):
     length = len(source)
     depth = 0
     triple = None
+    single = None
+    continued = False
     while cursor < length:
         end = source.find("\n", cursor)
         if end < 0:
@@ -353,11 +362,13 @@ def _block_end(source, cursor, indent):
             line_end = end - 1
         line = source[cursor:line_end]
         stripped = line.lstrip(" \t")
-        if triple is None and depth == 0:
+        if (not continued and triple is None and single is None
+                and depth == 0):
             if stripped and stripped[0] != "#":
                 if len(line) - len(stripped) <= indent:
                     return cursor
-        depth, triple = _line_state(source, cursor, line_end, depth, triple)
+        depth, triple, single, continued = _line_state(
+            source, cursor, line_end, depth, triple, single)
         cursor = end + 1
     return length
 
@@ -824,129 +835,537 @@ def forget_workspace_module(path):
     return found
 
 
-def instrument_source(source):
-    """Rewrite range() and while conditions to cooperative checks.
-
-    MicroPython compiles ``for i in range(...)`` against the builtin range even
-    when a globals dict shadows it, so a globals override is not enough. Every
-    ``while <condition>:`` is rewritten to
-    ``while __h_tick() or (<condition>):``. ``__h_tick`` is a
-    single-purpose closure that only increments a counter and calls the full
-    deadline/cancel/watchdog poll every adaptive window (1-32 iterations), so
-    a generated while loop pays for one Python call per iteration instead of
-    the comparatively expensive ``__harness_check`` dispatch. The injected
-    name is intentionally short: MicroPython resolves globals through a
-    hash-dependent map, and ``__harness_tick`` measured about 3.5 us/iteration
-    slower than ``__h_tick`` on the reference board. It returns None normally,
-    so the original truth value is preserved. The scanner skips
-    strings and comments and leaves attribute/method names alone. Functions
-    decorated with ``@micropython.viper`` or ``@micropython.native`` are copied
-    verbatim: viper only accepts int/ptr locals and rejects the injected
-    object calls with ViperTypeError. A ``from micropython import viper`` (or
-    ``native``, optionally aliased) makes the bare ``@viper`` form equivalent
-    and is tracked while scanning.
-    """
-    out = []
-    index = 0
+def _find_matching_paren(source, open_index):
+    """Return the close index of a simple one-line parenthesized call."""
     length = len(source)
+    cursor = open_index
+    depth = 0
     quote = None
     triple = False
-    viper_names = []
-    while index < length:
-        char = source[index]
+    while cursor < length:
+        char = source[cursor]
         if quote is not None:
-            out.append(char)
-            if char == "\\" and index + 1 < length:
-                out.append(source[index + 1])
-                index += 2
+            if char == "\\" and cursor + 1 < length:
+                cursor += 2
                 continue
             if triple:
-                if source.startswith(quote * 3, index):
-                    out.append(source[index + 1:index + 3])
-                    index += 3
+                if source.startswith(quote * 3, cursor):
+                    cursor += 3
                     quote = None
                     triple = False
                     continue
             elif char == quote:
                 quote = None
-            index += 1
+            elif char in "\r\n":
+                return None
+            cursor += 1
             continue
         if char in ("'", '"'):
-            if source.startswith(char * 3, index):
+            if source.startswith(char * 3, cursor):
                 quote = char
                 triple = True
-                out.append(source[index:index + 3])
-                index += 3
+                cursor += 3
                 continue
             quote = char
             triple = False
-            out.append(char)
+            cursor += 1
+            continue
+        if char in "\r\n#":
+            return None
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return cursor
+        cursor += 1
+    return None
+
+
+def _parse_range_for_header(source, index):
+    """Match ``for <identifier> in range(<args>):`` on one header."""
+    length = len(source)
+    cursor = index + 3
+    if cursor >= length or source[cursor] not in " \t":
+        return None
+    cursor = _skip_spaces(source, cursor)
+    if cursor >= length:
+        return None
+    first = source[cursor]
+    if not (first == "_" or ("a" <= first <= "z")
+            or ("A" <= first <= "Z")):
+        return None
+    target_start = cursor
+    while cursor < length and _is_identifier_char(source[cursor]):
+        cursor += 1
+    target = source[target_start:cursor]
+    if cursor >= length or source[cursor] not in " \t":
+        return None
+    cursor = _skip_spaces(source, cursor)
+    if not source.startswith("in", cursor):
+        return None
+    after_in = cursor + 2
+    if after_in >= length or source[after_in] not in " \t":
+        return None
+    cursor = _skip_spaces(source, after_in)
+    if not source.startswith("range", cursor):
+        return None
+    after_range = cursor + 5
+    if after_range < length and _is_identifier_char(source[after_range]):
+        return None
+    cursor = _skip_spaces(source, after_range)
+    if cursor >= length or source[cursor] != "(":
+        return None
+    open_paren = cursor
+    close = _find_matching_paren(source, open_paren)
+    if close is None:
+        return None
+    cursor = _skip_spaces(source, close + 1)
+    if cursor >= length or source[cursor] != ":":
+        return None
+    return target, source[open_paren + 1:close], cursor
+
+
+def _for_body_span(source, for_index, colon):
+    """Return (body_start, body_end, unit) for a simple indented for suite."""
+    length = len(source)
+    line_start = source.rfind("\n", 0, for_index) + 1
+    header_indent = source[line_start:for_index]
+    if "\t" in header_indent:
+        return None
+    cursor = colon + 1
+    while cursor < length and source[cursor] in " \t":
+        cursor += 1
+    if cursor < length and source[cursor] == "\r":
+        cursor += 1
+    if cursor >= length or source[cursor] != "\n":
+        return None
+    body_start = cursor + 1
+    if body_start >= length:
+        return None
+    line_end = source.find("\n", body_start)
+    if line_end < 0:
+        line_end = length
+    raw = source[body_start:line_end]
+    if raw.endswith("\r"):
+        raw = raw[:-1]
+    if "\t" in raw:
+        return None
+    stripped = raw.lstrip(" ")
+    if not stripped or stripped[0] == "#":
+        return None
+    body_indent = raw[:len(raw) - len(stripped)]
+    if (not body_indent.startswith(header_indent)
+            or len(body_indent) <= len(header_indent)):
+        return None
+    unit = body_indent[len(header_indent):]
+    if not unit:
+        return None
+    body_end = _block_end(source, body_start, len(header_indent))
+    if body_end < length:
+        end_line = source.find("\n", body_end)
+        if end_line < 0:
+            end_line = length
+        tail = source[body_end:end_line].lstrip(" \t")
+        if (tail.startswith("else") and len(tail) > 4
+                and tail[4] in " \t:"):
+            return None
+        if tail.startswith("else:"):
+            return None
+    return body_start, body_end, unit
+
+
+def _next_code_is_else(source, cursor):
+    length = len(source)
+    while cursor < length:
+        end = source.find("\n", cursor)
+        if end < 0:
+            end = length
+        raw = source[cursor:end]
+        if raw.endswith("\r"):
+            raw = raw[:-1]
+        stripped = raw.lstrip(" \t")
+        if stripped and stripped[0] != "#":
+            return (stripped.startswith("else")
+                    and (len(stripped) == 4
+                         or stripped[4] in " \t:"))
+        cursor = end + 1
+    return False
+
+
+def _for_inline_suite(source, colon):
+    """Return (suite_text, region_end) for a simple single-line for suite."""
+    length = len(source)
+    cursor = colon + 1
+    while cursor < length and source[cursor] in " \t":
+        cursor += 1
+    end = source.find("\n", cursor)
+    if end < 0:
+        return None
+    raw = source[cursor:end]
+    if raw.endswith("\r"):
+        return None
+    if not raw or raw[0] == "#":
+        return None
+    if raw.rstrip(" \t").endswith("\\"):
+        return None
+    if _next_code_is_else(source, end + 1):
+        return None
+    return raw, end + 1
+
+
+def _contains_break(text):
+    """Conservatively detect a break keyword outside strings/comments."""
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in ("'", '"'):
+            quote = char
+            if text.startswith(char * 3, index):
+                end = text.find(char * 3, index + 3)
+                while end > 0 and text[end - 1] == "\\":
+                    end = text.find(char * 3, end + 3)
+                if end < 0:
+                    return True
+                index = end + 3
+                continue
             index += 1
+            while index < length:
+                char = text[index]
+                if char == "\\":
+                    index += 2
+                    continue
+                index += 1
+                if char == quote or char in "\r\n":
+                    break
             continue
         if char == "#":
-            end = source.find("\n", index)
+            end = text.find("\n", index)
             if end < 0:
-                out.append(source[index:])
-                break
-            out.append(source[index:end])
-            index = end
+                return False
+            index = end + 1
             continue
-        if (char == "f"
-                and source.startswith("from", index)
-                and _line_starts_blank(source, index)):
-            imported = _micropython_imports(source, index)
-            if imported:
-                for name in imported:
-                    if name not in viper_names:
-                        viper_names.append(name)
-        if (char == "i"
-                and source.startswith("import", index)
-                and _line_starts_blank(source, index)):
-            for alias in _module_import_aliases(source, index):
-                for suffix in (".viper", ".native"):
-                    name = alias + suffix
-                    if name not in viper_names:
-                        viper_names.append(name)
-        if char == "@" and _line_starts_blank(source, index):
-            end = _viper_block_end(source, index, viper_names)
-            if end is not None:
-                out.append(source[index:end])
+        if _is_identifier_char(char):
+            start = index
+            while index < length and _is_identifier_char(text[index]):
+                index += 1
+            if text[start:index] == "break":
+                return True
+            continue
+        index += 1
+    return False
+
+
+def _body_allows_chunk(body):
+    if "'''" in body or '"""' in body:
+        return False
+    if "\\\n" in body or "\\\r\n" in body or "\t" in body:
+        return False
+    return not _contains_break(body)
+
+
+def _indent_body(body, unit):
+    lines = body.split("\n")
+    for index in range(len(lines)):
+        if lines[index].strip():
+            lines[index] = unit + lines[index]
+    return "\n".join(lines)
+
+
+def _line_indent(source, index):
+    cursor = index - 1
+    while cursor >= 0 and source[cursor] not in "\r\n":
+        cursor -= 1
+    start = cursor + 1
+    end = start
+    while end < len(source) and source[end] in " \t":
+        end += 1
+    return source[start:end]
+
+
+def _function_body_span(source, index, colon):
+    """Return (body_start, body_end) for a multiline def body, or None."""
+    length = len(source)
+    line_start = source.rfind("\n", 0, index) + 1
+    header_indent = source[line_start:index]
+    if "\t" in header_indent:
+        return None
+    cursor = colon + 1
+    while cursor < length and source[cursor] in " \t":
+        cursor += 1
+    if cursor < length and source[cursor] == "#":
+        newline = source.find("\n", cursor)
+        if newline < 0:
+            return None
+        cursor = newline
+    if cursor < length and source[cursor] == "\r":
+        cursor += 1
+    if cursor >= length or source[cursor] != "\n":
+        return None
+    line_start = cursor + 1
+    while line_start < length:
+        line_end = source.find("\n", line_start)
+        if line_end < 0:
+            line_end = length
+        raw = source[line_start:line_end]
+        if raw.endswith("\r"):
+            raw = raw[:-1]
+        stripped = raw.lstrip(" \t")
+        if stripped and stripped[0] != "#":
+            if "\t" in raw or "\t" in header_indent:
+                return None
+            indent = raw[:len(raw) - len(stripped)]
+            if (len(indent) <= len(header_indent)
+                    or not indent.startswith(header_indent)):
+                return None
+            body_end = _block_end(source, line_start, len(header_indent))
+            return line_start, body_end
+        line_start = line_end + 1
+    return None
+
+
+def instrument_source(source):
+    """Rewrite hot loops to cooperative checks with low per-iteration cost.
+
+    A plain ``for i in range(...)`` loop is split into native ``range``
+    chunks of 256 iterations. ``__h_range__`` is the captured builtin range;
+    ``__h_poll__`` performs one full deadline/cancel/watchdog check per chunk.
+    The loop target keeps its normal last-value/continue semantics. Indented
+    bodies and simple single-line suites are supported; loops with ``break``,
+    ``else``, tabs, multiline strings/continuations or unusual formatting keep
+    the existing ``__harness_range`` (DeadlineRange) fallback.
+
+    Other ``range(...)`` expression uses still become ``__harness_range``.
+    A ``while <condition>:`` gate counts down in the condition itself:
+    ``while ((__h__ := __h__ - 1) or __h_poll__()) and (<condition>):``.
+    The fast path is a single integer decrement/truth test without a Python
+    call; only
+    when the adaptive window reaches zero does ``__h_poll__`` run and reset it.
+    Inside functions/classes the injected ``global __h__`` line keeps that
+    shared gate counter in the exec scope rather than creating a local
+    binding. The trailing double underscores also avoid class name mangling.
+
+    The scanner skips strings/comments and leaves attribute/method names alone.
+    Functions decorated with ``@micropython.viper`` or ``@micropython.native``
+    are copied verbatim: viper only accepts int/ptr locals and rejects the
+    injected object calls with ViperTypeError. ``from micropython import
+    viper``/``native`` aliases are tracked while scanning.
+    """
+    root_source = source
+    temp_counter = [0]
+
+    def transform(text, viper_names, in_function, scope_state):
+        out = []
+        index = 0
+        length = len(text)
+        quote = None
+        triple = False
+        while index < length:
+            char = text[index]
+            if quote is not None:
+                out.append(char)
+                if char == "\\" and index + 1 < length:
+                    out.append(text[index + 1])
+                    index += 2
+                    continue
+                if triple:
+                    if text.startswith(quote * 3, index):
+                        out.append(text[index + 1:index + 3])
+                        index += 3
+                        quote = None
+                        triple = False
+                        continue
+                elif char == quote:
+                    quote = None
+                index += 1
+                continue
+            if char in ("'", '"'):
+                if text.startswith(char * 3, index):
+                    quote = char
+                    triple = True
+                    out.append(text[index:index + 3])
+                    index += 3
+                    continue
+                quote = char
+                triple = False
+                out.append(char)
+                index += 1
+                continue
+            if char == "#":
+                end = text.find("\n", index)
+                if end < 0:
+                    out.append(text[index:])
+                    break
+                out.append(text[index:end])
                 index = end
                 continue
-        if source.startswith("range", index):
-            previous = source[index - 1] if index > 0 else ""
-            if not (_is_identifier_char(previous) or previous == "."):
-                cursor = index + 5
-                while cursor < length and source[cursor] in " \t":
-                    cursor += 1
-                if cursor < length and source[cursor] == "(":
-                    out.append("__harness_range")
-                    index += 5
+            if (char == "f"
+                    and text.startswith("from", index)
+                    and _line_starts_blank(text, index)):
+                imported = _micropython_imports(text, index)
+                if imported:
+                    for name in imported:
+                        if name not in viper_names:
+                            viper_names.append(name)
+            if (char == "i"
+                    and text.startswith("import", index)
+                    and _line_starts_blank(text, index)):
+                for alias in _module_import_aliases(text, index):
+                    for suffix in (".viper", ".native"):
+                        name = alias + suffix
+                        if name not in viper_names:
+                            viper_names.append(name)
+            if char == "@" and _line_starts_blank(text, index):
+                end = _viper_block_end(text, index, viper_names)
+                if end is not None:
+                    out.append(text[index:end])
+                    index = end
                     continue
-        if source.startswith("while", index):
-            previous = source[index - 1] if index > 0 else ""
-            if not _is_identifier_char(previous) and previous != ".":
-                cursor = index + 5
-                if cursor < length and source[cursor] in " \t(":
-                    cursor = _skip_spaces(source, cursor)
-                    if _is_true_while_condition(source, cursor):
-                        out.append("while __h_tick() or ")
-                        index = cursor
-                        continue
-                    colon = _find_while_colon(source, cursor)
+            if (char in ("d", "a", "c") and _line_starts_blank(text, index)):
+                is_def = False
+                if (char == "d" and text.startswith("def", index)
+                        and index + 3 < length
+                        and text[index + 3] in " \t"):
+                    is_def = True
+                elif (char == "a" and text.startswith("async", index)
+                        and index + 5 < length
+                        and text[index + 5] in " \t"):
+                    cursor = _skip_spaces(text, index + 5)
+                    if (text.startswith("def", cursor)
+                            and cursor + 3 < length
+                            and text[cursor + 3] in " \t"):
+                        is_def = True
+                elif (char == "c" and text.startswith("class", index)
+                        and index + 5 < length
+                        and text[index + 5] in " \t"):
+                    # Class bodies have their own namespace and name-mangle
+                    # double-underscore identifiers; __h__ ends with two
+                    # underscores, so it stays unmangled in the injected
+                    # global binding.
+                    is_def = True
+                if is_def:
+                    scan_start = index + (5 if char == "c" else 3)
+                    colon = _find_while_colon(text, scan_start)
                     if colon is not None:
-                        condition = source[cursor:colon]
-                        stripped = condition.lstrip()
-                        if not (stripped.startswith("__harness_check(")
-                                or stripped.startswith("__h_tick(")):
-                            out.append("while __h_tick() or (")
-                            out.append(condition)
-                            out.append(")")
-                            index = colon
+                        span = _function_body_span(text, index, colon)
+                        if span is not None:
+                            body_start, body_end = span
+                            out.append(text[index:body_start])
+                            out.append(transform(
+                                text[body_start:body_end],
+                                viper_names, True, [False]))
+                            index = body_end
                             continue
-        out.append(char)
-        index += 1
-    return "".join(out)
+            if (char == "f" and text.startswith("for", index)
+                    and _line_starts_blank(text, index)):
+                parsed = _parse_range_for_header(text, index)
+                if parsed is not None:
+                    target, args, colon = parsed
+                    span = _for_body_span(text, index, colon)
+                    inline = (
+                        _for_inline_suite(text, colon)
+                        if span is None else None)
+                    if span is not None or inline is not None:
+                        header_indent = _line_indent(text, index)
+                        eligible = "\t" not in header_indent
+                        if span is not None:
+                            body_start, body_end, unit = span
+                            body_text = text[body_start:body_end]
+                            eligible = (
+                                eligible and _body_allows_chunk(body_text))
+                        else:
+                            suite, body_end = inline
+                            eligible = (
+                                eligible and _body_allows_chunk(suite))
+                        if eligible:
+                            number = temp_counter[0]
+                            while True:
+                                range_name = "__h_r%d__" % number
+                                index_name = "__h_i%d__" % number
+                                if (range_name not in root_source
+                                        and index_name not in root_source):
+                                    break
+                                number += 1
+                            temp_counter[0] = number + 1
+                            out.append("%s = __h_range__(%s)\n" % (
+                                range_name, args))
+                            out.append(header_indent + "for %s in __h_range__(0, len(%s), 256):\n" % (
+                                index_name, range_name))
+                            if span is not None:
+                                transformed_body = transform(
+                                    body_text, viper_names, in_function,
+                                    scope_state)
+                                out.append(header_indent + unit
+                                           + "__h_poll__()\n")
+                                out.append(header_indent + unit
+                                           + "for %s in %s[%s:%s + 256]:\n" % (
+                                               target, range_name,
+                                               index_name, index_name))
+                                out.append(_indent_body(transformed_body,
+                                                        unit))
+                            else:
+                                transformed_suite = transform(
+                                    suite, viper_names, in_function,
+                                    scope_state)
+                                unit = "    "
+                                out.append(header_indent + unit
+                                           + "__h_poll__()\n")
+                                out.append(header_indent + unit
+                                           + "for %s in %s[%s:%s + 256]:\n" % (
+                                               target, range_name,
+                                               index_name, index_name))
+                                out.append(header_indent + unit + unit
+                                           + transformed_suite + "\n")
+                            index = body_end
+                            continue
+            if text.startswith("range", index):
+                previous = text[index - 1] if index > 0 else ""
+                if not (_is_identifier_char(previous) or previous == "."):
+                    cursor = index + 5
+                    while cursor < length and text[cursor] in " \t":
+                        cursor += 1
+                    if cursor < length and text[cursor] == "(":
+                        out.append("__harness_range")
+                        index += 5
+                        continue
+            if text.startswith("while", index):
+                previous = text[index - 1] if index > 0 else ""
+                if not _is_identifier_char(previous) and previous != ".":
+                    cursor = index + 5
+                    if cursor < length and text[cursor] in " \t(":
+                        cursor = _skip_spaces(text, cursor)
+                        if _is_true_while_condition(text, cursor):
+                            if in_function and not scope_state[0]:
+                                scope_state[0] = True
+                                out.append("global __h__\n"
+                                           + _line_indent(text, index))
+                            out.append(
+                                "while ((__h__ := __h__ - 1) or __h_poll__()) and ")
+                            index = cursor
+                            continue
+                        colon = _find_while_colon(text, cursor)
+                        if colon is not None:
+                            condition = text[cursor:colon]
+                            stripped = condition.lstrip()
+                            if not (stripped.startswith("__harness_check(")
+                                    or stripped.startswith("__h_tick(")
+                                    or stripped.startswith("((__h__ :=")):
+                                if in_function and not scope_state[0]:
+                                    scope_state[0] = True
+                                    out.append("global __h__\n"
+                                               + _line_indent(text, index))
+                                out.append(
+                                    "while ((__h__ := __h__ - 1) or __h_poll__()) and (")
+                                out.append(condition)
+                                out.append(")")
+                                index = colon
+                                continue
+            out.append(char)
+            index += 1
+        return "".join(out)
+
+    return transform(source, [], False, [False])
 
 
 class RoutingTime:
@@ -1306,15 +1725,14 @@ class Executor:
         registered = False
 
         # Instrumented while conditions and explicit __harness_check() calls
-        # share one counter-gated check; DeadlineRange's 256-iteration gate
-        # and sleep chunks call poll() directly so those low-frequency hooks
-        # always check in full. The check fast path must not allocate, look up
-        # attributes or call into the scheduler: clock functions, the cancel
-        # callback and the watchdog feed are resolved once per execution, and
-        # a counter decides when to poll. Measured on the reference board: a
-        # Python call costs ~6 us, ticks_ms ~3 us and a bound method ~7 us, so
-        # the old full check (~45-80 us per iteration) dominated every
-        # generated loop.
+        # share the exec-scope budget in gate_scope["__h__"]; DeadlineRange's
+        # 256-iteration gate, chunked range loops and sleep chunks call poll()
+        # directly so those low-frequency hooks always check in full. The
+        # while fast path is an inline integer decrement/truth test with no
+        # Python call; clock functions, the cancel callback and the watchdog
+        # feed are resolved once per execution, and full polling happens only
+        # when the adaptive window expires. Measured on the reference board:
+        # a Python call costs ~6 us, ticks_ms ~3 us and a bound method ~7 us.
         real_time = runtime.real_time
         if (hasattr(real_time, "ticks_ms")
                 and hasattr(real_time, "ticks_diff")):
@@ -1349,7 +1767,6 @@ class Executor:
         feed = self.feed
         cancel_poll_ms = 25
         feed_poll_ms = 250
-        counter = 0
         # Cooperative polls are amortised over loop iterations. The window
         # grows only while checks stay cheap (span <= 2 ms for the whole
         # window) and collapses to one iteration as soon as a loop body is
@@ -1360,6 +1777,7 @@ class Executor:
         polled = clock_now()
         next_cancel = polled
         next_feed = polled
+        gate_scope = {}
 
         def poll():
             nonlocal window, polled, next_cancel, next_feed
@@ -1394,21 +1812,29 @@ class Executor:
                 window = 2
             else:
                 window = 1
+            gate_scope["__h__"] = window
 
         def check():
-            # Every __harness_check() call (explicit or injected) shares this
-            # counter. Only the counter compare runs on the fast path; the
-            # full deadline/cancel/feed poll is amortised over the adaptive
-            # window. Range's 256-iteration gate and sleep chunks call poll()
-            # directly so those low-frequency hooks always check in full.
-            nonlocal counter
-            counter += 1
-            if counter < window:
+            # Explicit __harness_check() and the inline while gate share the
+            # same exec-scope budget in __h__. Only a decrement/compare runs
+            # on the fast path; the full poll is amortised over the adaptive
+            # window. Range's 256-iteration chunk gate and sleep chunks call
+            # poll() directly so those low-frequency hooks always check in
+            # full.
+            remaining = gate_scope["__h__"] - 1
+            if remaining > 0:
+                gate_scope["__h__"] = remaining
                 return
-            counter = 0
+            gate_scope["__h__"] = 0
             poll()
 
         tick = check
+
+        def gate_poll():
+            # Called once per 256-iteration native range chunk, and whenever
+            # an inline while counter reaches zero.
+            poll()
+            return True
 
         # Always use the real time module captured by the runtime. During
         # concurrent executions sys.modules['time'] is the routing proxy, and
@@ -1550,11 +1976,10 @@ class Executor:
                     self.recovery.begin(source)
                     marked = True
                 gc.collect()
-                scope = {
-                    "__name__": "__agent__",
-                    "device": self.device,
-                    "__harness_check": check,
-                }
+                scope = gate_scope
+                scope["__name__"] = "__agent__"
+                scope["device"] = self.device
+                scope["__harness_check"] = check
                 if isolated:
                     scope["print"] = _writer_print(writer)
                 if instrumented:
@@ -1565,6 +1990,12 @@ class Executor:
                     # short form avoids a measured hash-lookup penalty in
                     # MicroPython's exec globals map.
                     scope["__h_tick"] = tick
+                    scope["__h_range__"] = range
+                    scope["__h_poll__"] = gate_poll
+                # Explicit __harness_check() also works without
+                # instrumentation; keep this key last to preserve the
+                # measured global-map layout for the hot while gate.
+                scope["__h__"] = window
                 exec(code, scope)
                 ok = True
             except ExecutionTimeout as exc:
