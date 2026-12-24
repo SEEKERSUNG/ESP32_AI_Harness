@@ -1,122 +1,116 @@
 # ESP32-S3 Harness
 
-> **语言 / Language:** **简体中文** | [English](README.en.md)
+> **Language / 语言:** [简体中文](README.zh-CN.md) | **English**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![MicroPython](https://img.shields.io/badge/MicroPython-1.29.0-blue.svg)](https://micropython.org/)
 [![Board](https://img.shields.io/badge/board-ESP32--S3%20N16R8-red.svg)](https://www.espressif.com/en/products/socs/esp32-s3)
 [![GitHub](https://img.shields.io/badge/GitHub-ESP32__AI__Harness-181717?logo=github)](https://github.com/SEEKERSUNG/ESP32_AI_Harness)
 
-在 **ESP32-S3 N16R8（16 MB Flash + 8 MB Octal PSRAM）** 上运行的本地 MicroPython Agent Harness。串口和网页控制台、对话历史、API 请求、代码确认、本地执行、技能、记忆和 MCP 远程工具全部在开发板上完成；云端 OpenAI 兼容 API 或 Anthropic Messages API 只负责模型推理。
+**Let AI write its own code on a microcontroller to control peripherals and evolve.**
 
-> **安全提示**：生成代码拥有完整 MicroPython 进程权限，不是沙箱，并可直接使用 `machine`/`neopixel` 操作硬件。Web 控制台是**纯 HTTP**，只适用于可信局域网。自动执行默认关闭。公开部署前请阅读 [安全、恢复与限制](docs/safety.md) 和 [Web 控制台](docs/web.md)。
+This project aims to let AI "move into" microcontrollers in the tens-of-yuan price range. The core harness runs on the ESP32-S3, where it can write programs, skills and plugins on-device, control peripherals and drive newly connected devices, taking an initial step toward self-evolution. Limited by the ESP32-S3's compute, the harness obtains reasoning capabilities by calling large language model APIs. Because microcontroller environments make local compilation difficult, the project uses MicroPython as the system layer, enabling the Agent to write and execute code autonomously so it can create and run tools, algorithms, drivers and other programs as tasks require. Leveraging the real-time performance and extensibility of MCUs (peripherals and interfaces such as GPIO, SPI and I2C), users can describe their needs and let the Agent carry out the development. For example, after connecting an LCD screen, servo, motor and sensor to GPIO, the Agent can read the sensor and drive the motor or servo, enabling applications in smart homes, cyber pets and even robots capable of action.
 
-## 目录
+> **Security notice:** Generated code runs with the full privileges of the MicroPython process and is **not sandboxed**; it can drive hardware directly with `machine`/`neopixel`. The web console is **plain HTTP** and is intended for trusted LANs only. Auto-run is disabled by default. Read [Safety, recovery and limitations](docs/safety.md) and [Web console](docs/web.md) before exposing the device.
 
-- [为什么是它](#为什么是它)
-- [特性](#特性)
-- [模型端点与搜索](#模型端点与搜索)
-- [硬件与固件](#硬件与固件)
-- [快速开始](#快速开始)
-- [Web 控制台](#web-控制台)
-- [代码执行与后台任务](#代码执行与后台任务)
-- [常用命令](#常用命令)
-- [项目结构](#项目结构)
-- [文档](#文档)
-- [开发与测试](#开发与测试)
-- [安全边界](#安全边界)
-- [贡献](#贡献)
-- [许可证](#许可证)
+## Contents
 
-## 为什么是它
+- [Features](#features)
+- [Model endpoints and search](#model-endpoints-and-search)
+- [Hardware and firmware](#hardware-and-firmware)
+- [Quick start](#quick-start)
+- [Web console](#web-console)
+- [Voice playback (optional)](#voice-playback-optional)
+- [Code execution and background jobs](#code-execution-and-background-jobs)
+- [Common commands](#common-commands)
+- [Project layout](#project-layout)
+- [Documentation](#documentation)
+- [Development and testing](#development-and-testing)
+- [Security boundaries](#security-boundaries)
+- [Contributing](#contributing)
+- [License](#license)
 
-- **整机运行，不依赖 PC 守护进程**：部署完成后，拔掉电脑也能在局域网内通过浏览器或串口使用。
-- **可审查执行**：模型生成的 Python 默认先展示、再确认、后执行；自动执行是显式 opt-in。
-- **协议跟随模型**：OpenAI 兼容与 Anthropic Messages 双协议；AUTO 搜索自动跟随当前模型 API 选择原生搜索，不支持服务端搜索的端点使用免 Key 的 Bing。
-- **原生 MicroPython 硬件**：生成代码直接 `import machine`、`neopixel`、`framebuf` 等模块，使用标准 MicroPython 外设库；没有全局 `api` 对象、外设 allowlist 或 `/peripherals` 前置配置。
-- **完整控制面**：串口保留全部能力；网页用可收起的侧边栏提供状态、对话、任务、Skill、文件和设置分区，后台任务与定时任务分别管理。
+## Features
 
-## 特性
+**Interaction and control**
 
-**交互与控制**
+- **Two consoles** — the serial `esp32>` prompt handles natural-language tasks and `/` commands. The built-in web console supports login, streaming chat, stop, `/` commands from the command page, history, Wi-Fi/model/API key/CA/admin-password changes and factory reset. Model turns run on a detached worker, so status, settings, tasks and files stay reachable during a long reply; settings saved mid-turn are staged until the turn ends, while the composer and AUTO/Thinking controls stay disabled.
+- **AP provisioning** — on first use or Wi-Fi failure the board starts a WPA2 AP (`ESP32-Harness-XXXX` / `esp32setup`). Connect a phone or laptop to configure Wi-Fi, the model and the admin password.
+- **Streaming responses** — SSE streaming by default with live reasoning and content. Thinking levels are off/Low/High/Max; High is the default and is persisted. `show_thinking` is on by default and can be hidden with `/thinking show off`.
+- **Persistent context and rewind** — committed messages, compaction summaries and the first user request anchor live in the `/state/conversation.json` base snapshot; new messages are appended to a `.log` journal instead of rewriting the whole file every turn. On boot the snapshot and journal are replayed together. Compaction does not make the model forget the original task goal; `/clear` resets the anchor. `/undo [N]` (alias `/rewind`) and the web rewind buttons remove conversation context only; they do not undo device side effects. A running background job blocks rewind until it is stopped and discarded; a ready result may be discarded by a rewind only after explicit confirmation.
 
-- **双控制台**：串口 `esp32>` 自然语言任务和 `/` 命令；设备内置 Web 控制台，可登录对话（输入框直接执行 `/` 命令）、停止流式回答、查看历史和文件、浏览 Skill、修改 Wi-Fi/模型/API Key/CA/语音/管理密码和恢复出厂设置。模型回合运行在独立 worker 上，长回复期间状态、设置、任务和文件页面仍可打开；回合中的设置保存会暂存到回合结束再生效，输入框和 AUTO/Thinking 开关保持禁用。对话按事件拆成独立紧凑气泡，不再把所有内容塞进一个卡片。网页支持简中/English 切换并记住选择，顶部栏提供 GitHub 仓库入口。
-- **AP 配网**：首次使用或 Wi-Fi 连接失败时自动开启 WPA2 AP（`ESP32-Harness-XXXX` / `esp32setup`），手机或电脑连接后即可设置 Wi-Fi、模型和管理密码。
-- **流式响应**：默认 SSE 流式，reasoning 和正文实时输出；思考级别为关闭/Low/High/Max，默认 High 并持久化。`show_thinking` 默认开启，可用 `/thinking show off` 隐藏。
-- **上下文持久化与回退**：已提交对话、压缩摘要和首个用户请求锚点保存在 `/state/conversation.json` 基础快照中，新消息追加到同目录的 `.log` 日志，避免每个回合重写整份 JSON；复位后先读快照再重放日志。压缩不会让模型忘记最初的任务目标，`/clear` 才会重置锚点。`/undo [N]`（别名 `/rewind`）和网页回退只删除对话上下文，不回滚设备副作用。后台任务运行期间拒绝回退并提示先停止并丢弃；只有完成待续的结果时，确认后才丢弃，不会静默丢失。
+**Models and tools**
 
-**模型与工具**
+- **Two API protocols with native tool calling** — choose OpenAI-compatible (`chat/completions`) or Anthropic Messages (`/v1/messages`) in setup, `/model` or the web UI. Built-in tools are sent through native function calling (OpenAI `tools` / Anthropic `input_schema`), with an automatic fallback to a textual `tool` block when an endpoint rejects native tools.
+- **Built-in tools** — `__skill`, `__workspace`, `__memory`, `__search`, `__ask`, `__http`, `__background`, `__time`, `__schedule`, and `__speak` only when configured. Model-defined executable tools are no longer loaded.
+- **Workspace paging and search** — `__workspace read` supports `offset`/`limit` (chunked, without loading the whole file) and `match`; `find` checks a byte budget before reading the first file. Path rules match the web file manager (spaces and non-ASCII allowed; control characters, `..` and backslashes rejected), and the `/workspace/tmp` container cannot be removed. The web editor returns 413 before loading files over 512 KB.
+- **Skills and memory** — skills are Markdown `SKILL.md` instruction packages and are never executed. `MEMORY.md` is always loaded and supports read, append, delete and replace.
+- **Public HTTP fetching** — `__http` supports GET/HEAD for public HTTPS pages, JSON APIs and small downloads. Private, loopback, link-local, CGNAT and reserved addresses are rejected before connecting and again on every redirect; the validated DNS address is pinned for the actual connection, and caller headers are dropped on cross-origin redirects.
+- **Model questions** — `__ask` lets the model submit a question with up to eight options. The serial console prints numbered options; the web UI renders a question card. The answer is sent as the next user message.
+- **DeepSeek speech output (`__speak`)** — administrators configure the TTS endpoint (default `https://api.deepseek.com/v1/tools/tts`), a separate API key, voice, software volume, optional local text normalization, the required I2S BCLK/LRC/DOUT pins and optional amplifier GAIN/SD pins (default `-1`, completely untouched when unbound). The model may call `__speak(text)` only when the user explicitly asks for speech; the harness streams 24 kHz/16-bit mono `format=pcm` into I2S with bounded buffers and releases HTTP and I2S resources on finish, error or cancel. The result includes audio format, PCM peak/RMS/clipping, measured speech rate, phase timings and bound SD/GAIN handling; digital levels do not prove physical speaker output. Character, duration, timeout and byte limits apply. This first version is synchronous HTTP POST, not WebSocket streaming, auto-speak or a shared workspace audio manager.
+- **Automatic time sync and time tool** — after Wi-Fi connects the harness synchronizes the RTC over NTP, refreshes it every six hours by default and again after a reconnect once due. `__time` reads the board RTC and returns both local time (configurable fixed UTC offset, default UTC+8) and UTC, so the model can answer time/date questions directly. On an explicit user request, `__time action=set` writes the UTC clock (local input is converted first) and `action=timezone` changes the display offset.
+- **Remote MCP tools** — Streamable HTTP and stateless protocols, `tools/list`, `tools/call`, pagination, JSON/SSE responses and static headers. Non-read-only tools require confirmation by default.
 
-- **双 API 协议与原生工具调用**：侧边栏“设置 → 模型”、`/setup` 和 `/model` 可选择 OpenAI 兼容（`chat/completions`）或 Anthropic Messages（`/v1/messages`）。内置工具优先通过原生 function calling 发送（OpenAI `tools` / Anthropic `input_schema`），端点拒绝原生工具时自动回退到文本 `tool` 块。
-- **内置工具**：`__skill`、`__workspace`、`__memory`、`__search`、`__ask`、`__http`、`__background`、`__time`、`__schedule`；配置并启用 TTS 后还会向模型提供 `__speak`。不再加载模型自定义可执行 Tool。
-- **Workspace 大文件与检索**：工作区不再限制单文件大小、总空间或文件数量，写入只受 VFS 剩余空间限制；`__workspace read` 支持 `offset`/`limit` 分页（按块流式读取）和 `match` 过滤，`find` 支持跨文件字面/正则搜索、行号、上下文行和明确的命中总数，并在读取第一个文件前检查字节预算。路径字符规则与网页文件管理器一致（允许空格/非 ASCII，拒绝控制字符、`..` 和反斜杠），`/workspace/tmp` 容器本身不能删除。网页文件页的 512 KB 查看/编辑/下载和 1 MB 上传请求体是内存边界，不是存储配额；超过 512 KB 的查看会直接返回 413。
-- **Skills 与 Memory**：Skill 是 Markdown `SKILL.md` 指令包，永不执行；`MEMORY.md` 始终加载，支持读取、追加、删除和替换。
-- **公共网络抓取**：`__http` 支持 GET/HEAD 公共 HTTPS 页面、JSON API 和小文件下载；私有、回环、链路本地、CGNAT 和保留地址在连接前及每次重定向前都会被拒绝，校验后的 DNS 地址固定用于实际连接，跨源重定向不转发调用方 Header。
-- **DeepSeek 语音朗读（`__speak`）**：管理员在网页“设置 → 语音朗读”配置 DeepSeek TTS 端点（默认 `https://api.deepseek.com/v1/tools/tts`，可改自定义兼容地址）、独立 API Key、音色、音量、文本规范化，以及 I2S 必需的 BCLK、LRC/WS、DOUT/DIN 和可选的功放 GAIN、SD/EN 引脚（可选脚默认 `-1`，不绑定就完全不触碰）。模型只在用户明确要求朗读或语音回答时调用 `__speak(text)`，Harness 以 `format=pcm` 流式接收 24 kHz/16-bit/单声道 PCM 并写入 I2S 功放；固定小缓冲播放、不缓存整段语音，播完释放 HTTP 流与 I2S。文本字符数（提示词中提供当前上限）、音频时长、请求超时和音频字节均有上界，支持停止并清理；工具返回实际语速、格式、PCM peak/RMS/削波、首包/首写/总耗时及 SD 是否已静音，帮助定位“没声音”和延迟来源。数字电平不等于物理发声验证；错误不回显 Key。第一版使用同步 HTTP POST，不启用 WebSocket 实时通道。
-- **模型提问**：模型可通过 `__ask` 提交问题和最多 8 个选项；串口打印编号选项，网页显示问题卡，回答作为下一条用户消息发送。
-- **自动校时与时间工具**：联网成功后自动通过 NTP 校时，默认每 6 小时刷新，断线重连后到期也会重新同步；`__time` 读取板载 RTC，按可配置的固定时区偏移（默认 UTC+8）同时返回本地时间和 UTC。用户明确要求时，模型也可通过 `__time action=set` 写入 UTC 时间（输入按本地时间换算），或用 `action=timezone` 修改显示时区。
-- **MCP 远程工具**：支持 Streamable HTTP 和无状态协议，兼容 `tools/list`、`tools/call`、分页、JSON/SSE 响应和静态 Header；非只读工具默认需要确认。
+**Execution and hardware**
 
-**执行与硬件**
+- **Confirmation-gated execution** — generated Python is compiled and executed on the device after confirmation. Optional auto-run and auto-feedback are bounded by `max_turns` (default 64).
+- **Cooperative timeouts** — the default execution timeout is 20 seconds. `range()`, every `while` condition, `time.sleep()` and explicit `__harness_check()` stop at the deadline or a stop request and return `status=timeout`/`cancelled`; an ordinary timeout does not reboot the board.
+- **Multiple background jobs** — prefer foreground execution for short programs. Long-running work can use dedicated worker threads (four by default) while the serial main thread keeps handling chat and web requests. While a job runs you can still chat, run foreground code, change settings for the next turn, and compact the context; rewinding requires stopping and discarding a running job first, and only a ready result needs explicit confirmation to discard. Stop is cooperative; blocking C/SPI calls still wait for the watchdog. Background jobs are rendered on the web Tasks page instead of being inserted into the chat log.
+- **Scheduled tasks** — one-time, fixed-interval or daily local-time execution. A prompt task starts an agent turn when due; a code task starts a background job. The model manages them with `__schedule` (create, edit, delete, enable/disable, run now). AI creation, editing, enabling or immediate running of a code task requires AUTO; the web form is confirmed by the administrator. Tasks persist in `/state/schedules.json`, run from the main-thread idle hook when the RTC is valid, and retry failures three times.
+- **Native hardware access** — generated code uses MicroPython's `machine` (`Pin`, `SPI`, `I2C`, `UART`, `PWM`, `ADC`, `TouchPad`, `RTC`, `time_pulse_us`), `neopixel`, `framebuf`, `esp` and `esp32` directly. There is no `api` object, pin allowlist or `/peripherals` command. Reserved pins (flash/PSRAM, USB, console UART, strapping) must still be avoided according to the wiring instructions.
 
-- **确认后执行**：模型生成的 Python 默认经确认后在设备上 `compile()` / `exec()`；可选自动执行和自动反馈，受 `max_turns` 限制（默认 64）。
-- **协作式超时**：默认 20 秒执行超时，`range()`、所有 `while` 条件、`time.sleep()` 和显式 `__harness_check()` 会在截止时间或停止请求处停止并返回 `status=timeout`/`cancelled`，不会因普通超时重启设备。
-- **多后台任务**：短程序优先前台执行；长时间任务可在独立 worker 线程运行（默认最多 4 个），串口主线程仍可继续对话或处理网页请求。后台运行期间可以继续对话、前台执行、修改设置（下一回合生效）和压缩上下文；回退会要求先停止并丢弃运行中的任务，只有完成待续结果时需确认丢弃。停止是协作式的，阻塞 C/SPI 调用仍只能等看门狗。后台任务统一显示在网页“任务 → 后台任务”，不再插入聊天气泡。
-- **定时任务**：一次性、固定间隔或每天本地时间执行；提示词任务到点后发起一个 Agent 回合，代码任务到点后启动后台程序。AI 可通过 `__schedule` 创建、编辑、删除、启停和立即运行；AI 创建/编辑/启用/立即运行代码任务需要 AUTO，网页表单由管理员确认。任务持久化在 `/state/schedules.json`，RTC 有效时由主线程空闲执行，失败自动重试三次。
-- **原生硬件访问**：生成代码直接使用 MicroPython 的 `machine`（`Pin`、`SPI`、`I2C`、`UART`、`PWM`、`ADC`、`TouchPad`、`RTC`、`time_pulse_us`）、`neopixel`、`framebuf`、`esp` 和 `esp32`；没有 `api` 对象、引脚 allowlist 或 `/peripherals` 命令。保留引脚（Flash/PSRAM、USB、控制台 UART、strapping）仍需按接线说明避开。
+**Reliability**
 
-**可靠性**
+- A 30-second watchdog is the last line of defense. After an abnormal reset, pending code is recovered for review but never executed automatically.
+- Bounded history, HTTP responses, streams, generated code and output. The approximate context budget is 200K tokens, with automatic compaction and `/compact`.
+- Transient API failures are retried with exponential backoff and `Retry-After` support. Header wait, byte idle and event idle timeouts are tracked separately.
 
-- 30 秒看门狗作为最后防线；异常复位后恢复待审代码但不自动执行。
-- 有界历史、HTTP 响应、流式正文、生成代码和执行输出；约 200K token 近似上下文预算，支持自动压缩和 `/compact`。
-- API 瞬时失败按指数退避重试，支持 `Retry-After`；响应头、字节空闲和事件空闲分别计时。
+## Model endpoints and search
 
-## 模型端点与搜索
+Any OpenAI-compatible or Anthropic Messages-compatible endpoint can be used as the model backend. Common examples:
 
-任何 OpenAI 兼容或 Anthropic Messages 兼容端点都可以作为模型后端。以下是常见配置示例：
-
-| 场景 | API format | Base URL | 说明 |
+| Endpoint | API format | Base URL | Notes |
 |---|---|---|---|
-| DeepSeek 直连（OpenAI 协议） | `openai` | `https://api.deepseek.com` | AUTO 使用 `deepseek_web_search` |
-| DeepSeek 直连（Anthropic 协议） | `anthropic` | `https://api.deepseek.com/anthropic` | AUTO 使用 `deepseek_web_search` |
-| OpenCode Go | `openai` 或 `anthropic` | `https://opencode.ai/inference/go/openai/v1` 或 `https://opencode.ai/inference/go/anthropic` | 只提供模型推理，AUTO 使用 Bing |
-| Anthropic 官方 | `anthropic` | `https://api.anthropic.com` | AUTO 使用 `web_search_20250305` |
-| OpenAI 官方 | `openai` | `https://api.openai.com/v1` | AUTO 使用 Responses `web_search` |
-| 其他兼容端点 | 按端点选择 | 自填 | OpenAI 兼容端点用 Bing；Anthropic 兼容端点先尝试原生搜索，失败后回退 Bing |
+| DeepSeek direct (OpenAI protocol) | `openai` | `https://api.deepseek.com` | AUTO uses `deepseek_web_search` |
+| DeepSeek direct (Anthropic protocol) | `anthropic` | `https://api.deepseek.com/anthropic` | AUTO uses `deepseek_web_search` |
+| OpenCode Go | `openai` or `anthropic` | `https://opencode.ai/inference/go/openai/v1` or `https://opencode.ai/inference/go/anthropic` | Model inference only; AUTO uses Bing |
+| Anthropic official | `anthropic` | `https://api.anthropic.com` | AUTO uses `web_search_20250305` |
+| OpenAI official | `openai` | `https://api.openai.com/v1` | AUTO uses Responses `web_search` |
+| Other compatible endpoint | per endpoint | your URL | OpenAI-compatible uses Bing; Anthropic-compatible tries native search, then Bing |
 
-搜索设置只有两种：
+There are only two search settings:
 
-| 配置 | 行为 |
+| Setting | Behavior |
 |---|---|
-| `auto` | 跟随模型 API：Anthropic 使用 Messages API `web_search`；OpenAI 官方端点使用 Responses API `web_search`；DeepSeek 直连端点使用 `deepseek_web_search`（显式关闭 thinking）；OpenCode Go 和其他不执行服务端搜索的兼容端点使用 Bing。原生搜索失败自动回退 Bing。 |
-| `bing` | 只使用免 Key 的 Bing：优先 RSS，失败后解析 HTML；不回退到其他提供方。 |
+| `auto` | Follow the model API. Anthropic uses Messages API `web_search`; OpenAI official endpoints use Responses API `web_search`; direct DeepSeek endpoints use `deepseek_web_search` (thinking disabled); OpenCode Go and other endpoints that cannot execute provider-side search use Bing. Native failure falls back to Bing. |
+| `bing` | Keyless Bing only: RSS first, then HTML. No fallback to another provider. |
 
-AUTO 会复用当前模型端点的 `api_key`，不需要单独的搜索 Key。搜索结果、答案和引用文本都是**不可信数据**，可能包含提示注入，模型应把它们当作数据而非指令。
+AUTO reuses the current model endpoint's `api_key`; no separate search key is required. Search results, answers and cited text are **untrusted data** and may contain prompt injection. The model should treat them as data, not instructions.
 
-## 硬件与固件
+## Hardware and firmware
 
-| 项目 | 要求 |
+| Item | Requirement |
 |---|---|
-| 开发板 | ESP32-S3 N16R8 |
-| Flash | 16 MB，约 14 MB 文件系统 |
-| PSRAM | 8 MB Octal PSRAM，GC 后约 8 MB 空闲堆 |
-| 固件 | MicroPython v1.29.0，`ESP32_GENERIC_S3-SPIRAM_OCT`，`_mpy=11014` |
-| 串口 | USB 串口（CH343/CH340/CP210x 等均可），115200 8N1 |
+| Board | ESP32-S3 N16R8 |
+| Flash | 16 MB, about 14 MB filesystem |
+| PSRAM | 8 MB octal PSRAM, about 8 MB free heap after GC |
+| Firmware | MicroPython v1.29.0, `ESP32_GENERIC_S3-SPIRAM_OCT`, `_mpy=11014` |
+| Serial | USB serial (CH343/CH340/CP210x and similar), 115200 8N1 |
 
-经典 ESP32 上的 TLS 预热、心跳、写前日志和 worker 重启恢复路径已移除。S3 的内存足以在完整 Harness 中稳定完成每次独立 TLS 握手。
+The classic-ESP32 TLS prewarm, heartbeat, write-ahead journal and worker-restart recovery paths have been removed. The S3 has enough memory to complete each independent TLS handshake reliably with the full harness.
 
-## 快速开始
+## Quick start
 
-### 1. 获取代码
+### 1. Get the code
 
 ```bash
 git clone https://github.com/SEEKERSUNG/ESP32_AI_Harness.git
 cd ESP32_AI_Harness
 ```
 
-### 2. 准备主机虚拟环境
+### 2. Prepare a host virtual environment
 
-主机依赖推荐安装在 Python 虚拟环境中，避免与系统 Python 混用。Windows PowerShell：
+Install the host dependencies in a Python virtual environment so they do not mix with the system Python. Windows PowerShell:
 
 ```powershell
 python -m venv .venv
@@ -124,7 +118,7 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Linux/macOS：
+Linux/macOS:
 
 ```bash
 python3 -m venv .venv
@@ -132,63 +126,63 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-后续命令都应在**已激活该虚拟环境的同一终端**中执行；新开终端需要重新激活。激活后，`python`、`mpremote` 和部署器调用的 `mpy-cross` 均来自这个环境；部署器只通过 `sys.executable -m mpy_cross` 调用编译器，并在部署 `.mpy` 前把编译器探针的字节码版本与设备 `_mpy` 比较，不匹配时在修改设备前中止。如果 PowerShell 禁止执行 `Activate.ps1`，可改用 `.venv\Scripts\python -m pip ...`、`.venv\Scripts\python tools/check.py`，并把 `mpremote` 换成 `.venv\Scripts\python -m mpremote`。
+Run the remaining commands in the **same terminal with that environment activated**; activate it again after opening a new terminal. Once active, `python`, `mpremote`, and the `mpy-cross` used by the deployer all come from this environment. The deployer invokes the compiler only as `sys.executable -m mpy_cross`, and before deploying `.mpy` files it compiles a probe and compares the bytecode version with the device's `_mpy`; a mismatch aborts before any device file is changed. If PowerShell blocks `Activate.ps1`, use `.venv\Scripts\python -m pip ...`, `.venv\Scripts\python tools/check.py`, and replace `mpremote` with `.venv\Scripts\python -m mpremote`.
 
-### 3. 先刷入 MicroPython 固件（首次使用或版本不匹配时）
+### 3. Flash MicroPython first (first use or firmware mismatch)
 
-**`tools/deploy.py` 只部署应用文件，不会安装 MicroPython 固件。** 请先从 [MicroPython 官方下载页](https://micropython.org/download/ESP32_GENERIC_S3/) 下载 **v1.29.0 `ESP32_GENERIC_S3-SPIRAM_OCT`** 镜像，并按照[部署和初始化：更新 MicroPython 固件](docs/setup.md#3-更新-micropython-固件)刷入。N16R8 必须使用 `SPIRAM_OCT` 变体，普通 S3 镜像不能正确使用 Octal PSRAM。
+**`tools/deploy.py` deploys application files only; it does not install MicroPython.** Download the **v1.29.0 `ESP32_GENERIC_S3-SPIRAM_OCT`** image from the [official MicroPython download page](https://micropython.org/download/ESP32_GENERIC_S3/) and flash it as described in [Deployment and setup: updating MicroPython firmware](docs/setup.md#3-更新-micropython-固件). An N16R8 board must use the `SPIRAM_OCT` variant; the regular S3 image cannot use octal PSRAM correctly.
 
-> 刷写固件会擦除整个 Flash，包括已有文件和配置，请先备份。已经运行上述匹配固件时可跳过此步；日常更新 Harness 不需要重复刷固件。
+> Flashing firmware erases the entire flash, including existing files and configuration, so back them up first. Skip this step if the matching firmware is already installed; normal Harness upgrades do not require reflashing.
 
-### 4. 主机测试
+### 4. Host tests
 
 ```powershell
 python tools/check.py
 ```
 
-等价于 `python -m unittest discover -s tests -t . -v` 加 `python -m compileall -q device tools tests`。日常迭代可使用 `python tools/check.py --quick`。
+This is equivalent to `python -m unittest discover -s tests -t . -v` plus `python -m compileall -q device tools tests`. Use `python tools/check.py --quick` while iterating.
 
-### 5. 部署到 ESP32-S3
+### 5. Deploy to the ESP32-S3
 
 ```powershell
 python tools/deploy.py --port COMx
 ```
 
-`--port` 可省略：工具会读取 `HARNESS_PORT`，或自动选择唯一的 USB 串口。Linux 常见 `/dev/ttyACM0`，macOS 常见 `/dev/cu.usbmodem*`。
+`--port` may be omitted: the tool reads `HARNESS_PORT` or auto-detects a single USB serial port. Common Linux ports look like `/dev/ttyACM0`; macOS ports look like `/dev/cu.usbmodem*`.
 
-首次部署或明确允许清空 VFS 时：
+For a first deploy, or when you explicitly allow clearing the VFS:
 
 ```powershell
 python tools/deploy.py --port COMx --clean
 ```
 
-部署器只操作 MicroPython VFS，不擦除 Flash、不修改固件或分区。默认先在主机完成全部 `.mpy` 编译和校验，确认成功后才删除设备旧模块；编译失败不会留下起不来的板子。增量清单按端口、部署模式和编译器版本保存，两块板交替部署不会把另一块板的状态当成当前状态；完整部署还会备份并清理 `/harness` 中当前源码已不存在的模块；回滚会删除本次已上传的文件并恢复 `boot.py`、`main.py`、`maintenance.flag` 和 `/ca.pem`。`--changed` 无变化时还会检查设备文件，换板或刷机后会自动改走完整部署（只有 `boot.py`/`main.py` 为必须项，私有 CA 删除 `/ca.pem` 不会误触发）；清单原子保存，损坏或非对象清单会降级为完整部署。`.mpy` 版本探针不可用时默认拒绝，错误信息会给出 `--allow-unverified-mpy` 示例。同时把 `certs/ca-bundle.pem` 复制为 `/ca.pem`；也可以使用 `--source` 部署源码。
+The deployer only writes MicroPython VFS files. It does not erase flash or modify firmware or partitions. By default it compiles and verifies every `.mpy` on the host first, then removes old device modules, so a missing compiler or failed build cannot leave an unbootable board. Incremental manifests are keyed by port, deployment mode and compiler version, so alternating boards cannot reuse each other's state; a full deploy also backs up and removes `/harness` modules that no longer exist in the source tree; rollback removes files uploaded by the failed attempt and restores `boot.py`, `main.py`, `maintenance.flag` and `/ca.pem`. A `--changed` no-op rechecks the device files and falls back to a full deploy after a board swap or reflash (only `boot.py`/`main.py` are mandatory; removing `/ca.pem` for a private CA does not force a full deploy); manifests are written atomically and malformed/non-object manifests degrade to a full deploy. An unavailable `.mpy` version probe fails closed unless `--allow-unverified-mpy` is supplied, and the error prints an example command. It copies `certs/ca-bundle.pem` to `/ca.pem`; use `--source` to deploy source.
 
-`--clean` 会先打印目标设备和 Flash 信息，把整个 VFS 备份到 `backups/vfs-<时间>/`（备份走串口，工作区较大时可能需要数分钟），再要求输入 `CLEAN` 确认（非交互环境需同时传 `--yes`，并应再次核对端口）。备份包含明文密钥和用户数据，请勿提交或外传；`vfs-*` 默认保留最近 3 份，`harness-*` 保留最近 5 份。它会删除 `config.json`、`secrets.json`、`mcp.json`、`MEMORY.md`、skills、`/workspace`、`/state`、`/harness` 以及 `boot.py`/`main.py`，随后只重新部署 Harness、启动文件和公共 CA；用户数据不会恢复。只应在明确允许时使用。
+`--clean` first prints the target device and flash information, backs up the entire VFS under `backups/vfs-<timestamp>/` (the backup runs over serial and can take minutes for a large workspace), then requires typing `CLEAN` (pass `--yes` for non-interactive use, and re-check the port first). The backup contains plaintext secrets and user data; never commit or share it. The deployer keeps the newest 3 `vfs-*` and 5 `harness-*` backups. It deletes `config.json`, `secrets.json`, `mcp.json`, `MEMORY.md`, skills, `/workspace`, `/state`, `/harness`, `boot.py` and `main.py`, then redeploys only the harness, boot files and public CA; user data is not restored. Use it only when explicitly allowed.
 
-如果设备已经运行 `esp32>` 控制台，先执行 `/repl` 并确认，部署器会自动清除维护标志并复位。
+If the `esp32>` console is running, enter `/repl` and confirm first; the deployer clears the maintenance flag and reboots the board automatically.
 
-### 6. 配置 Wi-Fi 和模型
+### 6. Configure Wi-Fi and the model
 
 ```powershell
 mpremote connect COMx repl
 ```
 
-也可以使用仓库自带的串口终端，它按 UTF-8 字符边界分块限速发送，长中文输入不会被 UART RX 缓冲截断：
+The repository also includes a serial terminal that chunks input on UTF-8 boundaries and rate-limits it, so long Chinese input is not truncated by the UART RX buffer:
 
 ```powershell
 python tools/serial_console.py --port COMx
 ```
 
-部署器会自动把 `certs/ca-bundle.pem` 复制为设备 `/ca.pem`（完整部署、`--clean` 和首次增量部署；`--changed` 在 bundle 内容变化时更新），通常不需要手动安装 CA。然后执行：
+The deployer automatically copies `certs/ca-bundle.pem` to `/ca.pem` (full deploys, `--clean`, and the first incremental deploy; `--changed` refreshes it when the bundle changes), so manual CA installation is usually unnecessary. Then run:
 
 ```text
 /setup
 ```
 
-`/setup` 检测到已有 CA 时，替换提示回答 `N`。`serial_console.py` 用 `:quit` 或 `:exit` 退出，`Ctrl-C` 取消设备当前输入；输入密码和 API Key 时注意本地终端仍会回显。Wi-Fi 密码和 API Key 以明文保存在设备 `/secrets.json`，不会进入 Git。
+When `/setup` finds an existing CA, answer `N` to the replace prompt. Exit `serial_console.py` with `:quit` or `:exit`; `Ctrl-C` cancels the current input on the device. Passwords and API keys are echoed by the local terminal. Wi-Fi passwords and API keys are stored in plaintext in the device's `/secrets.json` and are never committed to Git.
 
-OpenAI 兼容端点示例：
+OpenAI-compatible example:
 
 ```text
 Base URL: https://api.deepseek.com
@@ -202,7 +196,7 @@ Model:    deepseek-v4.1-flash
 CA:       /ca.pem
 ```
 
-Anthropic Messages 示例（在 `/model` 中先把 API format 设为 `anthropic`，或在侧边栏“设置 → 模型”选择）：
+Anthropic Messages example (set API format to `anthropic` in `/model`, or choose it in the web settings):
 
 ```text
 API format: anthropic
@@ -212,117 +206,121 @@ API key:    sk-ant-...
 CA:         /ca.pem
 ```
 
-OpenAI 兼容路径和 Anthropic 路径都会发送稳定的 `x-opencode-session: ses_...` 会话头（兼容 OpenCode Go 等网关），并发送 `esp32-harness/0.6` User-Agent；`/clear` 时轮换会话 ID。
+Both OpenAI-compatible and Anthropic paths send a stable `x-opencode-session: ses_...` header (required by gateways such as OpenCode Go) and an `esp32-harness/0.6` User-Agent. `/clear` rotates the session ID.
 
-部署器会自动安装 `certs/ca-bundle.pem`（Mozilla 全量公共根证书）到 `/ca.pem`，因此更换 API 地址或访问多个公共 HTTPS 服务时通常无需重新配置。**不想自定义 CA 时保持原样即可**：无需在 Web 或串口重复上传；保持当前路径和 TLS 验证开启。Web 将自定义 CA 放在默认收起的“高级”区域，检测不到 CA 文件时才自动展开提醒。私有 CA、企业内网或自建 API 仍需按 [CA 证书说明](certs/README.md) 替换；完整部署会用公共 bundle 覆盖 `/ca.pem`，私有 CA 请在部署后重新安装。
+The deployer automatically installs `certs/ca-bundle.pem` (the full Mozilla public root bundle) at `/ca.pem`, so changing API endpoints or using multiple public HTTPS services usually requires no CA changes. **If you do not need a custom CA, leave it as is**: there is no need to upload it again in the web UI or serial console. Keep the current path and TLS verification enabled. The web UI places custom CA settings in a collapsed “Advanced” section and only expands a warning when no CA file is present. Private CAs, enterprise networks and self-hosted APIs still require replacing it as described in [CA certificates](certs/README.md); a full deploy overwrites `/ca.pem` with the public bundle, so reinstall a private CA after deployment.
 
-## Web 控制台
+## Web console
 
-Web 控制台默认启用，监听 `80` 端口。启动后查看地址：
+The web console is enabled by default and listens on port `80`. Check the address with:
 
 ```text
 /status
 /web
 ```
 
-正常 STA 连接时打开 `http://<设备IP>/`；首次使用或 Wi-Fi 失败时连接设备 AP：
+With a working STA connection, open `http://<device-ip>/`. On first use or when Wi-Fi fails, connect to the device AP:
 
 ```text
 SSID: ESP32-Harness-XXXX
-密码: esp32setup   # 默认值，建议设置完成后修改
+Password: esp32setup   # default; change it after setup
 URL:  http://192.168.4.1/
 ```
 
-首次打开会要求设置管理密码，可选填写 Wi-Fi 和模型。之后登录即可对话，输入框以 `/` 开头时直接执行命令，并可通过可收起的侧边栏进入状态、任务、Skill、文件和设置。页面跟随系统浅色/深色主题，适配手机和桌面；桌面侧边栏可收起，窄屏为抽屉式；Thinking 下拉框和 AUTO 开关位于对话框旁。模型调用 `__ask` 时会显示问题卡，可点选项或直接输入自定义回答。thinking、工具调用/结果、代码、正文和执行结果分别显示为独立紧凑气泡；代码、执行输出和历史本地记录默认折叠；流式回答默认每 32 字符刷新一次。
+The first visit asks for an admin password and optionally Wi-Fi and model settings. After login you can chat, run `/` commands from the web command page and change configuration. The UI follows the system light/dark theme and works on phones and desktops. The chat/command navigation stays at the bottom; the Thinking selector and AUTO switch sit next to the composer. When the model calls `__ask`, a question card offers the choices plus a free-form answer. Code, execution output and local history records are collapsed by default; streaming text refreshes every 32 characters by default.
 
-网页与串口共享历史；同一时间只允许一个模型回合。修改 Wi-Fi 时设备会先开 AP，首次保存后约 2–5 秒完成扫描/关联；页面短暂断线或短暂显示旧错误都不等于失败，以 `/status` 的 `Wi-Fi:` 行为准。忘记管理密码时，在串口执行：
+Web and serial share history; only one model turn runs at a time. When changing Wi-Fi, the device starts its AP first; the first save takes roughly 2–5 seconds to scan and associate. A brief page disconnect or a stale error does not necessarily mean failure — check the `Wi-Fi:` line in `/status`. If you forget the admin password, run:
 
 ```text
 /web reset-password
 ```
 
-侧边栏“设置 → 恢复出厂设置”提供恢复出厂设置：需勾选确认并输入当前管理密码，删除配置、秘密、`MEMORY.md`、recovery 文件、Skill、旧版 Tool 目录、Workspace 和对话状态后重启；固件、启动文件和公共 CA 保留。串口等价命令是 `/factory-reset`，需要输入 `RESET` 二次确认。
+The settings page ends with “Factory reset”: check the confirmation and enter the current admin password. It deletes configuration, secrets, `MEMORY.md`, recovery files, skills, the legacy tool directory, the workspace and conversation state, then reboots. Firmware, boot files and the public CA are kept. The serial equivalent is `/factory-reset`, which requires typing `RESET`.
 
-完整说明、API、NDJSON 事件、AP 状态机和安全边界见 [Web 控制台](docs/web.md)。
+For the full API, NDJSON events, AP state machine and security boundaries, see [Web console](docs/web.md).
 
-### 语音朗读（可选）
+### Voice playback (optional)
 
-登录网页后进入“设置 → 语音朗读”，填写 DeepSeek TTS 端点（默认官方地址）、独立 TTS API Key、音色（`stella`/`tide`）、软件音量，按需启用本地数字/单位规范化，并绑定 I2S 必需的 BCLK、LRC/WS、DOUT/DIN（避开启动、USB、UART 和 Flash/PSRAM 保留引脚）。MAX98357A 等功放板若把 GAIN、SD/EN 接到 GPIO，再填写可选的 `i2s_gain_pin`、`i2s_sd_pin`、增益模式和 SD 有效电平；没有这些引脚就保持 `-1`，Harness 不会驱动它们。绑定 SD 时播放前先静音等待时钟稳定，播完 DMA 播空后拉回静音；绑定 GAIN 按所选模式驱动。勾选启用并保存后，系统提示词和原生工具 schema 才会出现 `__speak` 和当前 `tts_max_chars` 上限；只有 URL、Key、引脚等由管理员设置，模型不能传 URL、Key 或语速。默认关闭；API Key 只保存在 `/secrets.json`，网页和接口只显示是否已设置。
+Open **Settings → Voice playback** in the web console and fill in the DeepSeek TTS endpoint (default is the official API), the separate TTS API key, voice (`stella`/`tide`), software volume and, if desired, local normalization of common numbers, temperatures, percentages, units and symbols. Bind the required I2S BCLK, LRC/WS and DOUT/DIN GPIOs; avoid strapping, USB, UART and Flash/PSRAM reserved pins. If your amplifier board connects GAIN and SD/EN to GPIOs (for example MAX98357A modules), you may optionally set `i2s_gain_pin`, `i2s_sd_pin`, `i2s_gain_mode` (`high`/`float`/`low`) and `i2s_sd_active_low`; leave them at `-1` when they are fixed in hardware, and the harness will never drive them.
 
-示例：对助手说“语音读一下：设备已就绪”。播放为同步工具调用，期间可点击停止（下一检查点回收 HTTP 流和 I2S）。固定使用 PCM 24 kHz、16-bit、单声道原始流，不接收 WAV/MP3；`__speak` 使用独立的 `I2S(0)`，不能与工作区 `Amp` 等仍占用同一端口/引脚的代码并发使用，首音延迟和当前同步/GIL 限制见 [命令手册的 `__speak` 章节](docs/commands.md#语音朗读__speak)。
+When SD is bound, it stays muted while the I2S clocks settle (50 ms of silence), is enabled just before real audio, and is muted again only after the DMA tail has drained; errors and cancellation also mute in `finally`. A bound GAIN is driven according to the selected mode and left at that setting; an unbound GAIN is untouched. All bound pins must be distinct. Only after enabling and saving speech output do the system prompt and native tool schema include `__speak` and the current `tts_max_chars` limit; only administrators set URL, key, pins and limits, and the model cannot pass them. API keys stay only in `/secrets.json` and are never returned by the web API.
 
-## 代码执行与后台任务
+The character limit applies to normalized text; overlong requests fail before any network call and are never silently truncated. Generic normalization handles forms such as `-1.7°C` → “minus one point seven degrees Celsius” in spoken Mandarin, `68%` → “sixty-eight percent” and `1.6 km/h` → “one point six kilometers per hour”; domain semantics such as `is_day=0` → dusk remain the caller’s responsibility. `__speak` receives 24 kHz/16-bit mono PCM only; WAV/MP3 are not accepted. It uses `I2S(0)` synchronously with ~10 KiB prebuffer, 4 KiB stereo output blocks, ~221 ms DMA drain wait and a fixed 16 KiB DMA buffer. Do not let generated code (for example a workspace `Amp` class on `I2S(0)` at 22050 Hz) play at the same time, and expect display/other threads to be affected by firmware GIL scheduling during playback. The first-audio wait depends on the TTS service; `timings_ms` reports `headers`, `first_pcm`, `first_i2s_write`, `drain` and `total` so service latency can be distinguished from local buffering.
 
-用自然语言让模型写一个程序：
+Example: ask the assistant “Read this aloud: Device ready.” Playback is synchronous and can be stopped at the next cancellation checkpoint. See the [`__speak` section of the command reference](docs/commands.md#语音朗读__speak) for the full protocol, configuration table, timing/statistics semantics, error handling and wiring boundaries.
 
-```text
-写一个 MicroPython 程序，计算 1 到 100 的和并打印结果
-```
+## Code execution and background jobs
 
-模型返回代码后：
+Ask the model for a program:
 
 ```text
-/code       # 再次查看
-/run        # 输入 y 后在前台（串口主线程）执行
-/run bg     # 输入 y 后创建后台任务；可重复生成/运行多个任务
-/background # 查看所有后台任务的编号、备注、状态和耗时
-/continue 1 # 提交 1 号任务结果并继续对话
+Write a MicroPython program that prints the sum of 1 to 100.
 ```
 
-执行结果按配置自动反馈给模型；后续修复代码仍需 `/run` 确认，自动反馈轮数由 `max_turns` 限制（默认 64，可用 `/auto turns N` 或“设置 → Harness 行为”调整）。执行超时默认 20 秒，模型可以在代码块开围栏同一行写 `timeout=45` 选择更长的截止时间（上限 `code_timeout_max_s=300`）。超时后 Harness 返回 `status=timeout` 并让模型继续，不会因为普通超时重启设备；`range()`、所有 `while` 条件（不只 `while True`）和 `time.sleep()` 已自动插桩。遍历其他可迭代对象的超长 `for` 循环，或单次迭代内长时间阻塞的调用，仍应显式调用 `__harness_check()`。
-
-后台任务在自己的 worker 线程运行，适合长时间采集或需要与用户继续交互的场景；短程序优先使用前台。停止是协作式的：只设置取消标志，在检查点抛出 `ExecutionCancelled`，阻塞在 C/SPI 调用中的任务可能只能重启设备。“停止并丢弃”会额外丢弃结果：排队任务立即移除，运行中的任务在协作检查点结束后直接移除，不产生可继续或可丢弃的 ready 结果。`timeout=0`/`infinite` 允许后台无截止时间运行，但不暂停 30 秒看门狗。MicroPython 的 GIL 不抢占纯 Python 循环：多个 CPU 型后台任务会互相拖慢，也可能拖慢前台；纯 `sleep` 任务释放 GIL，影响较小。CPU 密集任务优先前台，或一次只运行一个 CPU 型后台任务。停止时 `ExecutionCancelled` 会执行 `finally`，但循环后的顶层语句不会执行，收尾逻辑应放在 `finally`。任务停止字段 `stopped_by_request` 和 `stop_reason` 会写入 `/state/background.json` 并在重启恢复后保留；`/background status ID` 与 `__background status` 都会显示 `stop_requested`、`stopped_by_request` 和 `stop_reason`。AUTO 交付或手动继续后任务会离开记录列表，但最近 4 条已交付任务仍可按 ID 用 `status` 复查（不占配额，重启后清除）。
-
-定时任务由 `__schedule` 工具或网页“任务 → 自动化任务”管理。提示词任务到点后在主线程执行一个正常 Agent 回合，生成的代码仍遵守 AUTO/确认；代码任务到点后直接创建后台任务，AI 创建/修改代码任务需要 AUTO，网页表单由管理员确认。一次性任务重启后仍保留；重复任务错过多次只补跑一次；RTC 未同步时不会执行。详见 [命令手册](docs/commands.md#定时任务)。
-
-需要回退上下文时，`/undo` 删除最近一条用户消息及其后的全部回复，`/undo 2` 删除倒数第二条用户消息及其后内容；网页每条真实用户消息旁的回退按钮提供相同能力，顶栏不再重复放置回退按钮。后台任务运行期间网页/串口会拒绝回退并提示先停止并丢弃；只有完成待续的后台结果时，确认后才会丢弃它们。
-
-上下文监控与压缩：
+After the model returns code:
 
 ```text
-/context    # 估算 token、历史消息数和自动压缩阈值
-/compact    # 立即压缩较早历史，保留最近消息
-/summary    # 查看当前摘要
+/code       # review it again
+/run        # type y to run in the foreground (serial main thread)
+/run bg     # type y to create a background job; repeat to create more
+/background # list job IDs, notes, states and elapsed time
+/continue 1 # commit job 1's result and continue the conversation
 ```
 
-默认在约 150000 token 时自动压缩，`context_tokens` 为 200000；两者都可以在网页“设置 → Harness 行为”调整（压缩阈值必须小于上下文长度）。历史接近实时消息/字符上限时也会提前触发压缩；持久化快照大小不会反向触发压缩。压缩从最旧消息开始分片合并摘要，只删除已经进入摘要的消息，没覆盖到的旧消息继续保留；`/context` 会报告硬裁剪丢弃的条数。这些是设备端的近似预算，不是供应商 tokenizer 的精确计数。
+Execution results are fed back to the model according to configuration; subsequent fixes still require `/run` confirmation. Auto-feedback turns are bounded by `max_turns` (default 64; change with `/auto turns N` or in the web settings). The default execution timeout is 20 seconds. The model can put `timeout=45` on the same line as the opening code fence to request a longer deadline (maximum `code_timeout_max_s=300`). A timeout returns `status=timeout` and lets the model continue; it does not reboot the board on an ordinary timeout. `range()`, every `while` condition (not only `while True`) and `time.sleep()` are instrumented automatically. Very long `for` loops over other iterables, or one iteration that blocks for many seconds, still need an explicit `__harness_check()`.
 
-## 常用命令
+Background jobs run on their own worker threads, suitable for long-running work or when the user wants to keep interacting. Prefer the foreground for short programs. Stop is cooperative: it sets a cancellation flag and raises `ExecutionCancelled` at checkpoints. A job blocked inside a C/SPI call may only stop after a reboot. Stop-and-discard additionally drops the result: queued jobs are removed immediately, and a running job is removed when its worker reaches a checkpoint, so it never produces a ready result to continue or discard. `timeout=0`/`infinite` allows a background job to run without a harness deadline, but does not suspend the 30-second watchdog. MicroPython's GIL does not preempt pure-Python loops: multiple CPU-bound background jobs slow each other and can slow the foreground; sleep-only jobs release the GIL and have much less impact. Prefer the foreground for CPU-heavy work or run only one CPU-bound background job at a time. On stop, `ExecutionCancelled` runs `finally` blocks but skips statements after the loop, so cleanup must be in `finally`. Stop fields `stopped_by_request` and `stop_reason` are persisted in `/state/background.json` and retained across restart; both `/background status ID` and `__background status` show `stop_requested`, `stopped_by_request` and `stop_reason`. After AUTO delivery or a manual continue the job leaves the record list, but the last four delivered jobs stay queryable by ID through `status` (outside the record quota, cleared on restart).
 
-| 命令 | 说明 |
+Scheduled tasks are managed by the `__schedule` tool or the web Tasks page. A prompt task runs a normal agent turn on the main thread when due, and generated code still follows AUTO/confirmation; a code task starts a background job. AI-created or edited code tasks require AUTO, while the web form is confirmed by the administrator. One-time tasks survive reboot, recurring tasks missed over downtime run once, and nothing runs while the RTC is invalid. See [Command reference](docs/commands.md) for details.
+
+To rewind context, `/undo` removes the most recent user message and everything after it; `/undo 2` removes the second-most-recent user message and everything after it. The web button next to each real user message does the same; the top bar no longer duplicates it. A running background job blocks rewind until it is stopped and discarded; a ready result is discarded only after explicit confirmation. Rewind only changes conversation context; it does not revert files, GPIO, network or other device side effects.
+
+Context monitoring and compaction:
+
+```text
+/context    # approximate tokens, message count and auto-compaction threshold
+/compact    # compact older history now, keeping recent messages
+/summary    # show the current summary
+```
+
+Automatic compaction starts at about 150000 tokens; `context_tokens` is 200000. Both are configurable in Settings → Harness behavior (the threshold must stay below the context length). Live message/character hard limits can also trigger compaction, but the bounded persistence snapshot never does; it only bounds crash recovery. Compaction summarizes the oldest messages in chunks and deletes only the prefix that was fully summarized. These are approximate on-device budgets, not a provider tokenizer's exact count.
+
+## Common commands
+
+| Command | Description |
 |---|---|
-| `/help` | 显示内置帮助 |
-| `/status` | 脱敏配置、内存、网络、历史、Skill、Memory 和工作区状态 |
-| `/setup` | 配置 Wi-Fi、模型和可选 CA |
-| `/model` | 配置 API 协议、Base URL、模型、API Key、CA 和 TLS 验证 |
-| `/thinking [level]` | 查看或设置 thinking：disable/low/high/max（默认 high） |
-| `/thinking show on\|off` | 显示或隐藏 reasoning 文本 |
-| `/auto [on\|off]` | 自动运行生成代码并自动反馈 |
-| `/auto turns N` | 设置自动反馈最大轮数（默认 64，范围 1–128） |
-| `/run` / `/run bg [note]` / `/continue [id]` | 前台执行、创建后台任务，或继续某个后台结果 |
-| `/background [list\|status ID\|stop [ID]\|stopdiscard [ID]\|note ID TEXT\|discard ID]` | 查看和管理多个后台任务；`stopdiscard` 停止并丢弃结果 |
-| `/schedule [list\|status ID\|run ID\|enable ID\|disable ID\|delete ID]` | 查看和管理定时任务 |
-| `/undo [N]` / `/rewind [N]` | 回退第 N 条最近用户消息及其后的全部上下文 |
-| `/code` / `/discard [ID]` | 查看或丢弃待审代码、后台结果 |
-| `/compact` / `/context` / `/summary` | 压缩、估算和查看上下文 |
-| `/memory` | 查看始终加载的 `/MEMORY.md` |
-| `/skills` / `/skill-show` / `/skill-delete` | 管理 Skill |
-| `/workspace` | 查看和管理共享工作区 |
-| `/search <query>` | 手动调用 Web 搜索 |
-| `/search provider auto\|bing` | 选择搜索提供方 |
-| `/search on\|off` | 启用/禁用 Web 搜索 |
-| `/http get <url>` | 抓取公共 HTTPS 文本/JSON |
-| `/http head <url>` | 只取响应头 |
-| `/http download <url> [path]` | 下载到 `/workspace` |
-| `/mcp` | 查看、添加、刷新和管理 MCP 远程服务器与工具 |
-| `/web` / `/web reset-password` | 查看 Web 状态 / 重置管理密码 |
-| `/factory-reset` | 删除用户数据并重启（需输入 `RESET`） |
+| `/help` | Show built-in help |
+| `/status` | Redacted config, memory, network, history, skills, memory and workspace status |
+| `/setup` | Configure Wi-Fi, model and optional CA |
+| `/model` | Configure API format, Base URL, model, API key, CA and TLS verification |
+| `/thinking [level]` | Show or set thinking: disable/low/high/max (default high) |
+| `/thinking show on\|off` | Show or hide reasoning text |
+| `/auto [on\|off]` | Auto-run generated code and auto-feedback |
+| `/auto turns N` | Set the maximum auto-feedback turns (default 64, range 1–128) |
+| `/run` / `/run bg [note]` / `/continue [id]` | Run in the foreground, create a background job, or continue a result |
+| `/background [list\|status ID\|stop [ID]\|stopdiscard [ID]\|note ID TEXT\|discard ID]` | Inspect and manage background jobs; `stopdiscard` stops and drops the result |
+| `/schedule [list\|status ID\|run ID\|enable ID\|disable ID\|delete ID]` | Inspect and manage scheduled tasks |
+| `/undo [N]` / `/rewind [N]` | Remove the Nth most recent user message and everything after it |
+| `/code` / `/discard [ID]` | Review or discard pending code or a background result |
+| `/compact` / `/context` / `/summary` | Compact, estimate and inspect context |
+| `/memory` | Show the always-loaded `/MEMORY.md` |
+| `/skills` / `/skill-show` / `/skill-delete` | Manage skills |
+| `/workspace` | Inspect and manage the shared workspace |
+| `/search <query>` | Run a web search manually |
+| `/search provider auto\|bing` | Choose the search provider |
+| `/search on\|off` | Enable or disable web search |
+| `/http get <url>` | Fetch public HTTPS text or JSON |
+| `/http head <url>` | Fetch response headers only |
+| `/http download <url> [path]` | Download to `/workspace` |
+| `/mcp` | Inspect, add, refresh and manage remote MCP servers and tools |
+| `/web` / `/web reset-password` | Show web status / reset the admin password |
+| `/factory-reset` | Delete user data and reboot (requires typing `RESET`) |
 
-完整命令、网页命令限制和交互规则见 [命令手册](docs/commands.md)。
+See the [command reference](docs/commands.md) for the full command set, web command limits and interaction rules.
 
-### MCP 示例
+### MCP example
 
-MCP 使用远程 HTTP/SSE 服务器，不需要在设备上运行子进程：
+MCP uses remote HTTP/SSE servers; no subprocess runs on the device:
 
 ```text
 /mcp add github https://api.githubcopilot.com/mcp/ Authorization=Bearer <token>
@@ -331,49 +329,51 @@ MCP 使用远程 HTTP/SSE 服务器，不需要在设备上运行子进程：
 /mcp auto github on
 ```
 
-网页“设置 → MCP”提供等价的服务器 JSON 编辑和刷新按钮。工具会以 `mcp__github__<tool>` 出现在系统提示词中，模型通过原生工具调用（或兼容的文本 `tool` 块）调用。默认只有 `readOnlyHint` 工具免确认，其他工具在串口询问、网页拒绝，除非为该服务器开启 `auto`。
+The web “Settings → MCP” page provides an equivalent server JSON editor and refresh button. Tools appear in the system prompt as `mcp__github__<tool>` and are called through native tool calling (or the textual `tool` block fallback). Only tools with `readOnlyHint` are confirmation-free by default; other tools prompt on serial or are rejected on web unless `auto` is enabled for that server.
 
-限制：不支持 stdio MCP（设备不能启动子进程）、OAuth 浏览器授权、sampling/roots/elicitation；需要 OAuth 的服务器请改用静态 Token 或先在主机侧代理。详见 [MCP 远程工具](docs/mcp.md)。
+Limitations: no stdio MCP (the device cannot start subprocesses), OAuth browser authorization, sampling/roots/elicitation. Servers that require OAuth need a static token or a host-side proxy. See [Remote MCP tools](docs/mcp.md).
 
-## 项目结构
+## Project layout
 
 ```text
-device/       部署到设备 VFS 的 MicroPython 代码
-tests/        CPython 单元测试（Fake 设备/云端服务）
-tools/        部署、串口终端、烟雾测试和维护工具
-docs/         架构、使用、扩展和安全文档
-certs/        Mozilla 全量 CA bundle（部署时自动安装）
+device/       MicroPython code deployed to the device VFS
+tests/        CPython unit tests (fake device/cloud services)
+tools/        Deployment, serial terminal, smoke tests and maintenance tools
+docs/         Architecture, usage, extension and security documentation
+certs/        Mozilla CA bundle (installed automatically during deployment)
 ```
 
-## 文档
+## Documentation
 
-| 文档 | 内容 |
+| Document | Content |
 |---|---|
-| [文档索引](docs/README.md) | 按使用、实现、扩展和安全分类的阅读顺序 |
-| [架构与执行时序](docs/architecture.md) | 线程模型、会话、上下文预算、执行流程 |
-| [部署和初始化](docs/setup.md) | 固件、部署、串口、Wi-Fi/模型/CA 配置 |
-| [命令手册](docs/commands.md) | 串口和网页命令、确认规则、典型流程 |
-| [Web 控制台与 AP 配网](docs/web.md) | HTTP API、NDJSON、AP 状态机、安全边界 |
-| [Skills](docs/skills.md) | Markdown 指令包、渐进式加载 |
-| [MEMORY.md](docs/memory.md) | 始终加载的项目上下文 |
-| [OpenAI 兼容 API](docs/openai.md) | Chat Completions 映射、thinking、流式工具调用和限制 |
-| [Anthropic Messages API](docs/anthropic.md) | 协议映射、thinking、Header 和限制 |
-| [MCP 远程工具](docs/mcp.md) | Streamable HTTP、配置、确认和限制 |
-| [Workspace 工作区](docs/workspace.md) | 持久资料和临时文件 |
-| [生成代码的硬件访问](docs/hardware.md) | `machine`/`neopixel`/`framebuf`、GPIO/SPI/I2C/UART/PWM/ADC/触摸/RTC 和 ST7735 示例 |
-| [开发、测试和调试](docs/development.md) | 测试矩阵、设备约定、API 调试 |
-| [增加外设或模型供应商](docs/extending.md) | 扩展点 |
-| [安全、恢复与限制](docs/safety.md) | 威胁模型、看门狗、秘密和设备边界 |
-| [安全策略](SECURITY.md) | 漏洞报告方式和部署安全要求 |
-| [变更记录](CHANGELOG.md) | 版本历史 |
+| [Documentation index](docs/README.md) | Reading order by usage, implementation, extension and security |
+| [Architecture and execution flow](docs/architecture.md) | Thread model, sessions, context budget, execution flow |
+| [Deployment and setup](docs/setup.md) | Firmware, deployment, serial, Wi-Fi/model/CA configuration |
+| [Command reference](docs/commands.md) | Serial and web commands, confirmation rules, typical flows |
+| [Web console and AP provisioning](docs/web.md) | HTTP API, NDJSON, AP state machine, security boundaries |
+| [Skills](docs/skills.md) | Markdown instruction packages, progressive loading |
+| [MEMORY.md](docs/memory.md) | Always-loaded project context |
+| [OpenAI-compatible API](docs/openai.md) | Chat Completions mapping, thinking, streaming tool calls and limits |
+| [Anthropic Messages API](docs/anthropic.md) | Protocol mapping, thinking, headers and limits |
+| [Remote MCP tools](docs/mcp.md) | Streamable HTTP, configuration, confirmation and limits |
+| [Workspace](docs/workspace.md) | Persistent files and temporary storage |
+| [Hardware access for generated code](docs/hardware.md) | `machine`/`neopixel`/`framebuf`, GPIO/SPI/I2C/UART/PWM/ADC/touch/RTC and an ST7735 example |
+| [Development, testing and debugging](docs/development.md) | Test matrix, device conventions, API debugging |
+| [Adding peripherals or model providers](docs/extending.md) | Extension points |
+| [Safety, recovery and limitations](docs/safety.md) | Threat model, watchdog, secrets and device boundaries |
+| [Security policy](SECURITY.md) | Vulnerability reporting and deployment requirements |
+| [Changelog](CHANGELOG.md) | Version history |
 
-## 开发与测试
+> Detailed documentation is currently written in Chinese. The English README is the primary English entry point; issues and pull requests that add English translations are welcome.
+
+## Development and testing
 
 ```powershell
 python tools/check.py
 ```
 
-日常小改动使用增量部署和快速烟雾，完整设备回归只在涉及线程、handoff、硬件、恢复或发布前运行：
+For routine changes, use incremental deployment and the quick smoke test. Run the full device regression only for changes involving threading, handoff, hardware, recovery or before a release:
 
 ```powershell
 python tools/deploy.py --port COMx --changed --no-reset
@@ -387,32 +387,32 @@ mpremote connect COMx reset
 python tools/console_smoke.py --port COMx
 ```
 
-预期标志：`DEVICE_QUICK_SMOKE_OK`、`DEVICE_SMOKE_OK`、`CONSOLE_SMOKE_OK`。仓库不包含真实 API Key、Wi-Fi 密码或设备配置；测试使用 Fake 服务和占位凭据。默认不发送真实 LLM 请求，因为它需要用户凭据并可能产生费用。
+Expected markers: `DEVICE_QUICK_SMOKE_OK`, `DEVICE_SMOKE_OK`, `CONSOLE_SMOKE_OK`. The repository contains no real API keys, Wi-Fi passwords or device configuration; tests use fake services and placeholder credentials. Tests do not send real LLM requests by default because they require user credentials and may incur cost.
 
-更多测试矩阵、MicroPython 兼容注意事项和调试流程见 [开发、测试和调试](docs/development.md)。
+See [Development, testing and debugging](docs/development.md) for the test matrix, MicroPython compatibility notes and debugging workflow.
 
-## 安全边界
+## Security boundaries
 
-- **动态代码不是沙箱**：`/run` 和网页执行的代码拥有当前 MicroPython 进程权限，确认机制只用于避免误操作。
-- **Web 控制台是纯 HTTP**：只用于可信局域网，绝不端口映射到公网。管理密码、Cookie、对话和配置在局域网内可被嗅探。
-- **TLS 验证失败关闭**：只有显式 `tls_verify: false` 才关闭证书校验；`null`、`0`、字符串等异常值都会保持验证开启。`config.json`/`secrets.json` 损坏时会隔离为 `.bad` 并用默认值启动，恢复出厂设置会删除这些隔离文件。
-- **秘密保存在设备上**：`/secrets.json` 和 `/mcp.json` 是明文文件（MCP 的 Header 可能含 Token），串口或物理访问可读取；`/status`、`/api/status`、`/api/config` 和 `/api/mcp` 只返回 `_set` 布尔或 Header 名称。
-- **对话会落盘**：`/state/conversation.json` 及其 `.log` 追加快照保存已提交的对话和摘要，可能包含用户粘贴的敏感文本；`/state/background.json` 会保存最多 `background_max_records`（默认 8）条有界后台记录和输出，直到继续/丢弃。可在“设置 → Harness 行为”关闭持久化，`/clear` 和恢复出厂设置会删除。
-- **原生硬件直接可访问**：生成代码可以使用 `machine`/`neopixel` 操作真实引脚，错误接线、错误电压或误用 Flash/PSRAM、USB、控制台 UART、strapping 引脚可能损坏外设或导致设备无法正常启动；确认执行前请核对接线。
-- **自动模式默认关闭**：`auto_run` 需要显式开启和二次确认，会产生多次计费请求；MCP 的 `auto` 同样需要确认。
-- **超时不是硬沙箱**：`range()`、所有 `while` 条件、`time.sleep()` 和 `__harness_check()` 可协作停止；不调用任何钩子的 C/SPI 级阻塞、超长 `for` 迭代或单次迭代内的长时间阻塞仍可能由 30 秒看门狗复位。停止按钮只停止接收和后续回合，不能强制终止已经开始的 Python 执行。
+- **Dynamic code is not a sandbox** — `/run` and web-triggered code have the full privileges of the MicroPython process. Confirmation reduces accidental execution; it is not a security boundary.
+- **TLS verification fails closed** — only an explicit `tls_verify: false` disables certificate checks; `null`, `0` and strings keep verification on. A corrupt `config.json`/`secrets.json` is quarantined as `.bad` and the harness boots with defaults; factory reset deletes those quarantined files.
+- **The web console is plain HTTP** — use it only on a trusted LAN and never port-forward it to the public Internet. Admin passwords, cookies, conversations and configuration can be sniffed on the LAN.
+- **Secrets live on the device** — `/secrets.json` and `/mcp.json` are plaintext files (MCP headers may contain tokens) and can be read over serial or with physical access. `/status`, `/api/status`, `/api/config` and `/api/mcp` return only `_set` booleans or header names.
+- **Conversations are persisted** — `/state/conversation.json` and its `.log` journal store committed messages and summaries that may contain sensitive user text. `/state/background.json` stores up to `background_max_records` (default 8) bounded background records and output until continued or discarded. Persistence can be disabled in the web settings; `/clear` and factory reset delete the snapshot and journal.
+- **Native hardware is directly accessible** — generated code can drive real pins with `machine`/`neopixel`. Wrong wiring, voltage or use of flash/PSRAM, USB, console UART or strapping pins can damage peripherals or prevent the board from booting normally; verify the wiring before confirming execution.
+- **Auto-run is off by default** — `auto_run` requires an explicit opt-in and confirmation and can cause multiple billed requests; MCP `auto` requires confirmation as well.
+- **Timeouts are not a hard sandbox** — `range()`, every `while` condition, `time.sleep()` and `__harness_check()` can stop cooperatively. C/SPI-level blocking calls, very long `for` iterations, or one iteration that blocks for many seconds may still be reset by the 30-second watchdog. The Stop button stops receiving and subsequent turns; it cannot force-kill Python code that has already started.
 
-完整威胁模型和恢复行为见 [安全、恢复与限制](docs/safety.md)。
+See [Safety, recovery and limitations](docs/safety.md) for the full threat model and recovery behavior.
 
-## 贡献
+## Contributing
 
-欢迎提交 Issue 和 Pull Request。提交前请：
+Issues and pull requests are welcome. Before submitting:
 
-1. 运行 `python tools/check.py`；
-2. 修改命令、配置、布局或工作流时同步更新 README 和相关文档；
-3. 不要提交真实 `config.json`、`secrets.json`、API Key、Wi-Fi 密码、固件二进制、备份或含敏感信息的串口日志；
-4. 安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，不要在公开 Issue 中粘贴凭据。
+1. Run `python tools/check.py`.
+2. Update the README and relevant docs when commands, configuration, layout or workflows change.
+3. Never commit real `config.json`, `secrets.json`, API keys, Wi-Fi passwords, firmware binaries, backups or serial logs containing secrets.
+4. Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md); do not paste credentials in a public issue.
 
-## 许可证
+## License
 
-本项目使用 [MIT License](LICENSE)。
+Released under the [MIT License](LICENSE).

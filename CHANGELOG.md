@@ -17,6 +17,7 @@
 
 ### Changed
 
+- 默认 README 改为英文（`README.md`），中文版移至 `README.zh-CN.md`；精简中英文 README 开头，以“让 AI 在单片机里自写代码控外设并进化”为主旨介绍项目，并同步文档索引入口；
 - 降低常驻内存与回合 CPU：将网页 UI 的 HTML/CSS/JS 源移到 `device/harness/webui_*.{html,css,js}` 静态文件，运行时流式发送（固定 32 KB 读缓冲），不再把约 193 KB 字符串导入 MicroPython 堆；静态响应带 `ETag`/`If-None-Match` 304 校验并允许浏览器重新验证缓存，部署器清单、`--changed`、完整清理、备份回滚与设备安装检查覆盖这三个文件。真机空闲堆增加约 210–215 KiB（7,474,640 → 约 7.67–7.69 MB，约 +2.8–2.9%，含下列优化）；
 - Agent 在回合同步缓存系统提示词与原生工具定义，缓存键覆盖相关配置、原始请求/摘要、TTS/I2S 字段和 Skill/Memory/MCP revision（含 MCP 工具列表变化），无 revision 的注入式测试桩自动绕过缓存；系统提示词/原生工具定义重建从约 43 ms/32 ms 降到命中约 0.9–2 ms（真机热身后），token 预算改走精确缓存。消息 token/字符统计合并为单次遍历，并用历史缓存避免每轮重复序列化工具调用与 thinking 块；
 - 空闲调度快路径：`Scheduler.has_due_candidates()` 在读取 RTC 前跳过空任务表或全部禁用/无 `next_run` 的任务，真机约 56 µs/次替代约 1.9 ms 的 `clock.snapshot()`（10 Hz 空闲循环约节省 20 ms/s）；仍有候选任务时保持原有时钟/到期语义；

@@ -1,6 +1,6 @@
 # 文档索引
 
-> English entry point: [README.en.md](../README.en.md). The detailed guides below are currently in Chinese.
+> Entry point: [English README](../README.md) · [简体中文 README](../README.zh-CN.md). The detailed guides below are currently in Chinese.
 
 ## 初次使用
 
